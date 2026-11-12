@@ -1,0 +1,93 @@
+import { EventEmitter } from "node:events";
+import { Collection, Events, Status, type Client } from "discord.js";
+import { describe, expect, it, vi } from "vitest";
+import { readHealth, startBot } from "./bot.ts";
+import type { Config } from "./config.ts";
+import { createLogger } from "./log.ts";
+
+const config: Config = {
+  discordBotToken: "test-token",
+  discordClientId: "111111111111111111",
+  discordGuildId: "222222222222222222",
+  siteUrl: "https://www.example.com",
+  botReadKey: undefined,
+  healthPort: 0,
+  logLevel: "debug",
+};
+
+/** Just enough of discord.js's Client for startBot and readHealth. */
+class FakeClient extends EventEmitter {
+  readyAt: Date | null = null;
+  ws = { ping: -1, shards: new Collection([[0, { status: Status.Connecting }]]) };
+  login = vi.fn(async () => "test-token");
+  destroy = vi.fn(async () => {});
+  isReady() {
+    return this.readyAt !== null && this.ws.shards.get(0)?.status === Status.Ready;
+  }
+  connect(guildIds: string[]) {
+    this.readyAt = new Date();
+    this.ws.ping = 40;
+    this.ws.shards.set(0, { status: Status.Ready });
+    this.emit(Events.ClientReady, { guilds: { cache: new Map(guildIds.map((id) => [id, {}])) } });
+  }
+}
+
+async function setup(options: { login?: () => Promise<string> } = {}) {
+  const lines: string[] = [];
+  const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
+  const client = new FakeClient();
+  if (options.login) client.login.mockImplementation(options.login);
+  const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+  const start = () => startBot({ config, log, client: client as unknown as Client });
+  const healthUrl = () => `http://127.0.0.1:${String(entries().find((entry) => entry.msg === "health endpoint listening")?.port)}/health`;
+  return { client, entries, start, healthUrl };
+}
+
+describe("startBot", () => {
+  it("serves health, then logs in with the token", async () => {
+    const { client, entries, start, healthUrl } = await setup();
+    const bot = await start();
+    try {
+      expect(client.login).toHaveBeenCalledWith("test-token");
+      expect(entries().map((entry) => entry.msg)).toEqual(["health endpoint listening"]);
+      expect((await fetch(healthUrl())).status).toBe(503);
+
+      client.connect([config.discordGuildId]);
+      const response = await fetch(healthUrl());
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ status: "ok", gatewayPingMs: 40 });
+      expect(entries().at(-1)).toMatchObject({ msg: "connected to discord", guilds: 1 });
+    } finally {
+      await bot.stop();
+    }
+    expect(client.destroy).toHaveBeenCalledOnce();
+  });
+
+  it("warns when the bot isn't in the configured server", async () => {
+    const { client, entries, start } = await setup();
+    const bot = await start();
+    client.connect(["333333333333333333"]);
+    await bot.stop();
+    expect(entries().at(-1)).toMatchObject({ level: "warn", guildId: config.discordGuildId });
+  });
+
+  it("frees the health port when login fails", async () => {
+    const { start, healthUrl } = await setup({
+      login: () => Promise.reject(Object.assign(new Error("An invalid token was provided."), { code: "TokenInvalid" })),
+    });
+    await expect(start()).rejects.toMatchObject({ code: "TokenInvalid" });
+    await expect(fetch(healthUrl())).rejects.toThrow();
+  });
+});
+
+describe("readHealth", () => {
+  it("is starting before the first connection, then ok, then reconnecting", () => {
+    const client = new FakeClient();
+    const read = () => readHealth(client as unknown as Client, 0, 65_500);
+    expect(read()).toEqual({ status: "starting", gatewayPingMs: null, uptimeSeconds: 65 });
+    client.connect([]);
+    expect(read()).toMatchObject({ status: "ok", gatewayPingMs: 40 });
+    client.ws.shards.set(0, { status: Status.Reconnecting });
+    expect(read()).toMatchObject({ status: "reconnecting" });
+  });
+});

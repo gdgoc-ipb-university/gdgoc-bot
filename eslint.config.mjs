@@ -12,4 +12,9 @@ export default defineConfig([
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },
   },
   { files: ["**/*.mjs"], extends: [tseslint.configs.disableTypeChecked] },
+  {
+    // Mocks stand in for discord.js methods and async callbacks, which these two rules misread.
+    files: ["**/*.test.ts", "src/**/test-*.ts"],
+    rules: { "@typescript-eslint/unbound-method": "off", "@typescript-eslint/require-await": "off" },
+  },
 ]);
