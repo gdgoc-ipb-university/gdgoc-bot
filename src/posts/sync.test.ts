@@ -5,14 +5,16 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Client } from "discord.js";
 import { describe, expect, it, vi, type Mock } from "vitest";
+import type { PostChannels } from "../config.ts";
 import { createLogger } from "../log.ts";
 import { readPost } from "./render.ts";
-import { BLANK, defaultStateFile, syncPosts, type PostMessage, type PostPayload, type SyncOptions } from "./sync.ts";
+import { BLANK, defaultStateFile, syncPosts, type PostMessage, type PostPayload } from "./sync.ts";
 
 const BOT = "100000000000000001";
 const MEMBER = "100000000000000002";
 const RULES = "200000000000000001";
 const WELCOME = "200000000000000002";
+const PERKENALAN = "200000000000000003";
 const BLUE = 0x4285f4;
 const discordError = (message: string, code: number) => Object.assign(new Error(message), { code });
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
@@ -128,10 +130,12 @@ async function setup() {
   const write = (name: string, text: string) => writeFile(join(dir, name), text);
   await write("rules.md", post("Rules\nBe kind"));
   await write("welcome.md", post("Welcome\nHi"));
+  await write("perkenalan.md", post("Perkenalan\nHalo"));
   await write("banner.png", "banner 1");
   const channels = new Map([
     [RULES, fakeChannel(RULES)],
     [WELCOME, fakeChannel(WELCOME)],
+    [PERKENALAN, fakeChannel(PERKENALAN)],
   ]);
   const lines: string[] = [];
   const client = {
@@ -144,10 +148,10 @@ async function setup() {
       }),
     },
   };
-  const sync = (config: SyncOptions["config"] = { rulesChannelId: RULES, welcomeChannelId: WELCOME }, scanLimit?: number) =>
+  const sync = (postChannels: PostChannels = { rules: RULES, welcome: WELCOME, perkenalan: PERKENALAN }, scanLimit?: number) =>
     syncPosts({
       client: client as unknown as Client<true>,
-      config,
+      config: { postChannels },
       log: createLogger({ level: "debug", write: (line) => lines.push(line) }),
       stateFile,
       scanLimit,
@@ -169,6 +173,7 @@ async function setup() {
     entries,
     rules: channels.get(RULES)!,
     welcome: channels.get(WELCOME)!,
+    perkenalan: channels.get(PERKENALAN)!,
   };
 }
 
@@ -188,10 +193,12 @@ describe("syncPosts", () => {
     expect(entries()).toMatchObject([
       { msg: "post synced", post: "rules", posted: 1, edited: 0, unchanged: 0, bannerUploaded: true },
       { msg: "post synced", post: "welcome", posted: 1 },
+      { msg: "post synced", post: "perkenalan", posted: 1 },
     ]);
     expect(await state()).toEqual({
       rules: { channelId: RULES, messageIds: [rules.history[0]?.id], bannerSha256: sha256("banner 1") },
       welcome: { channelId: WELCOME, messageIds: [welcome.history[0]?.id], bannerSha256: sha256("banner 1") },
+      perkenalan: { channelId: PERKENALAN, messageIds: [expect.any(String)], bannerSha256: sha256("banner 1") },
     });
   });
 
@@ -248,7 +255,7 @@ describe("syncPosts", () => {
     const { sync, saveState, rules, state } = await setup();
     const old = rules.add(BOT, "# Rules\nBe kind");
     await saveState({ rules: { channelId: RULES, messageIds: [old.id] } });
-    await sync({ rulesChannelId: RULES, welcomeChannelId: undefined });
+    await sync({ rules: RULES });
     expect(rules.send).not.toHaveBeenCalled();
     expect(old.edit).toHaveBeenCalledExactlyOnceWith({
       content: "",
@@ -277,6 +284,7 @@ describe("syncPosts", () => {
     expect(entries()).toMatchObject([
       { post: "rules", edited: 1, bannerUploaded: true },
       { post: "welcome", edited: 1 },
+      { post: "perkenalan", posted: 1 },
     ]);
   });
 
@@ -338,7 +346,7 @@ describe("syncPosts", () => {
     const { sync, saveState, rules } = await setup();
     const other = rules.add(MEMBER, "# Rules\nBe kind");
     await saveState({ rules: { channelId: RULES, messageIds: [other.id] } });
-    await sync({ rulesChannelId: RULES, welcomeChannelId: undefined });
+    await sync({ rules: RULES });
     expect(other.edit).not.toHaveBeenCalled();
     expect(rules.send).toHaveBeenCalledOnce();
   });
@@ -372,7 +380,7 @@ describe("syncPosts", () => {
       { title: "Short", description: "", color: BLUE, image: null },
     ];
     await saveState({ rules: { channelId: RULES, messageIds: [message.id], bannerSha256: sha256("banner 1") } });
-    await sync({ rulesChannelId: RULES, welcomeChannelId: undefined });
+    await sync({ rules: RULES });
     expect(message.edit).not.toHaveBeenCalled();
     expect(entries().find((entry) => entry.post === "rules")).toMatchObject({
       posted: 0,
@@ -405,10 +413,11 @@ describe("syncPosts", () => {
     for (let i = 0; i < 4; i++) rules.add(MEMBER, `Message ${String(i)}`);
     // 100 per page, so a limit of 1 reads one full page and stops.
     for (let i = 0; i < 100; i++) rules.add(MEMBER, "Hi");
-    await sync({ rulesChannelId: RULES, welcomeChannelId: undefined }, 1);
+    await sync({ rules: RULES }, 1);
     expect(rules.send).not.toHaveBeenCalled();
     expect(entries()).toMatchObject([
       { msg: "post skipped: its channel isn't set", post: "welcome", variable: "WELCOME_CHANNEL_ID" },
+      { msg: "post skipped: its channel isn't set", post: "perkenalan", variable: "PERKENALAN_CHANNEL_ID" },
       {
         level: "error",
         msg: "could not sync post",
@@ -420,19 +429,71 @@ describe("syncPosts", () => {
 
   it("skips a post without a channel, without reading or writing the state file", async () => {
     const { sync, entries, client, stateFile } = await setup();
-    await sync({ rulesChannelId: undefined, welcomeChannelId: undefined });
+    await sync({});
     expect(client.channels.fetch).not.toHaveBeenCalled();
-    expect(entries().map((entry) => entry.variable)).toEqual(["RULES_CHANNEL_ID", "WELCOME_CHANNEL_ID"]);
+    expect(entries().map((entry) => entry.variable)).toEqual(["RULES_CHANNEL_ID", "WELCOME_CHANNEL_ID", "PERKENALAN_CHANNEL_ID"]);
     await expect(readFile(stateFile)).rejects.toThrow();
+  });
+
+  it("skips the introduction post when its channel isn't set, and syncs the other two", async () => {
+    const { sync, entries, client, state } = await setup();
+    await sync({ rules: RULES, welcome: WELCOME });
+    expect(client.channels.fetch.mock.calls).toEqual([[RULES], [WELCOME]]);
+    expect(entries()).toMatchObject([
+      { msg: "post skipped: its channel isn't set", post: "perkenalan", variable: "PERKENALAN_CHANNEL_ID" },
+      { msg: "post synced", post: "rules", posted: 1 },
+      { msg: "post synced", post: "welcome", posted: 1 },
+    ]);
+    expect(Object.keys((await state()) as object)).toEqual(["rules", "welcome"]);
+  });
+
+  it("adopts the introduction template already pinned by its first title, and never unpins it", async () => {
+    const { sync, write, entries, state, perkenalan } = await setup();
+    await write("perkenalan.md", await readFile(new URL("../../content/posts/perkenalan.md", import.meta.url), "utf8"));
+    const [embeds = []] = (await readPost("perkenalan")).messages;
+    perkenalan.add(MEMBER, "Halo semua");
+    // Posted as the bot by hand before this sync knew the post, then pinned; introductions follow it.
+    const pinned = Object.assign(perkenalan.add(BOT, ""), { pinned: true, unpin: vi.fn() });
+    const upload = { id: "300000000000000009", name: "banner.png", data: "banner 1" };
+    pinned.embeds = embeds.map((embed) => ({
+      title: embed.title ?? null,
+      description: embed.description ?? null,
+      color: embed.color ?? null,
+      image: embed.image ? { url: cdnLink(PERKENALAN, upload) } : null,
+    }));
+    pinned.uploads.set(upload.id, upload);
+    perkenalan.add(MEMBER, "Nama: Budi\nPanggilan: Budi");
+    perkenalan.add(BOT, "Another message from the bot");
+    await sync();
+    expect(perkenalan.send).not.toHaveBeenCalled();
+    // The state file doesn't know which banner it shows yet, so it goes up once more.
+    expect(perkenalan.edits()).toEqual([
+      {
+        content: "",
+        embeds,
+        files: [{ attachment: Buffer.from("banner 1"), name: "banner.png" }],
+        attachments: [],
+        allowedMentions: { parse: [] },
+      },
+    ]);
+    expect(pinned.unpin).not.toHaveBeenCalled();
+    expect(pinned.pinned).toBe(true);
+    expect(entries().find((entry) => entry.post === "perkenalan")).toMatchObject({ posted: 0, edited: 1, bannerUploaded: true });
+    expect(await state()).toMatchObject({
+      perkenalan: { channelId: PERKENALAN, messageIds: [pinned.id], bannerSha256: sha256("banner 1") },
+    });
+    await sync();
+    expect(perkenalan.edits()).toHaveLength(1);
+    expect(entries().find((entry) => entry.post === "perkenalan")).toMatchObject({ unchanged: 1, bannerUploaded: false });
   });
 
   it("logs a post it can't send and still syncs the other", async () => {
     const { sync, write, entries, welcome } = await setup();
     await write("rules.md", post("Rules\nAsk {role:nobody}"));
     welcome.send.mockRejectedValueOnce(discordError("Missing Permissions", 50013));
-    await sync({ rulesChannelId: RULES, welcomeChannelId: "200000000000000099" });
+    await sync({ rules: RULES, welcome: "200000000000000099" });
     await sync();
-    expect(entries()).toMatchObject([
+    expect(entries().filter((entry) => entry.level === "error")).toMatchObject([
       {
         level: "error",
         post: "rules",

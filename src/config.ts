@@ -14,9 +14,8 @@ export interface Config {
   siteApi: SiteApiConfig | undefined;
   healthPort: number;
   logLevel: LogLevel;
-  /** Where the bot keeps the rules and the welcome post; a post without a channel is skipped. */
-  rulesChannelId: string | undefined;
-  welcomeChannelId: string | undefined;
+  /** Where the bot keeps each post; a post without a channel is skipped. */
+  postChannels: PostChannels;
   /** Where /umumkan also logs each send; unset, it logs to stdout only. */
   staffLogChannelId: string | undefined;
   /**
@@ -41,6 +40,18 @@ export interface AnnounceConfig {
 }
 
 export const DEFAULT_ANNOUNCE_INTERVAL_MINUTES = 5;
+
+/**
+ * The posts the bot keeps in sync at every start, each from `content/posts/<name>.md`, by
+ * the variable that names its channel. Another post is one more line here.
+ */
+export const POSTS = {
+  rules: "RULES_CHANNEL_ID",
+  welcome: "WELCOME_CHANNEL_ID",
+  perkenalan: "PERKENALAN_CHANNEL_ID",
+} as const;
+export type PostName = keyof typeof POSTS;
+export type PostChannels = Readonly<Partial<Record<PostName, string>>>;
 
 export interface SiteApiConfig {
   /** The Convex deployment's `.convex.site` origin, without a trailing slash. */
@@ -102,8 +113,9 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     problems.push(`LOG_LEVEL is not one of ${LOG_LEVELS.join(", ")}`);
   }
 
-  const rulesChannelId = snowflake("RULES_CHANNEL_ID", optional("RULES_CHANNEL_ID"));
-  const welcomeChannelId = snowflake("WELCOME_CHANNEL_ID", optional("WELCOME_CHANNEL_ID"));
+  const postChannels: PostChannels = Object.fromEntries(
+    Object.entries(POSTS).map(([name, variable]) => [name, snowflake(variable, optional(variable))]),
+  );
   const staffLogChannelId = snowflake("STAFF_LOG_CHANNEL_ID", optional("STAFF_LOG_CHANNEL_ID"));
 
   const memberRoleId = snowflake("MEMBER_ROLE_ID", optional("MEMBER_ROLE_ID"));
@@ -140,8 +152,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     siteApi: siteApiUrl && siteApiKey ? { url: siteApiUrl, key: siteApiKey } : undefined,
     healthPort,
     logLevel: level as LogLevel,
-    rulesChannelId,
-    welcomeChannelId,
+    postChannels,
     staffLogChannelId,
     memberCommandsPublic: publicSwitch === "true",
     memberRoleId,

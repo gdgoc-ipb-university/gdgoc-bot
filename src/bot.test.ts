@@ -20,8 +20,7 @@ const config: Config = {
   siteApi: undefined,
   healthPort: 0,
   logLevel: "debug",
-  rulesChannelId: undefined,
-  welcomeChannelId: undefined,
+  postChannels: {},
   staffLogChannelId: undefined,
   memberCommandsPublic: false,
   memberRoleId: undefined,
@@ -127,13 +126,14 @@ describe("startBot", () => {
   });
 
   it("syncs the posts once connected, logging what fails", async () => {
-    const { client, entries, start } = await setup({ config: { ...config, rulesChannelId: "333333333333333333" } });
+    const { client, entries, start } = await setup({ config: { ...config, postChannels: { rules: "333333333333333333" } } });
     const bot = await start();
     client.connect([config.discordGuildId]);
     await vi.waitFor(() => expect(entries().find((entry) => entry.msg === "could not sync post")).toBeDefined());
     expect(client.channels.fetch).toHaveBeenCalledWith("333333333333333333");
     expect(entries().filter((entry) => entry.post)).toMatchObject([
       { msg: "post skipped: its channel isn't set", post: "welcome" },
+      { msg: "post skipped: its channel isn't set", post: "perkenalan" },
       { msg: "could not sync post", post: "rules", error: { code: 50001 } },
     ]);
     await bot.stop();

@@ -116,7 +116,7 @@ describe("readPost", () => {
 });
 
 describe("the post files", () => {
-  it.each(["rules", "welcome"])("%s renders into one message, every card with its color", async (name) => {
+  it.each(["rules", "welcome", "perkenalan"])("%s renders into one message, every card with its color", async (name) => {
     const { messages, banner } = await readPost(name);
     const [embeds = [], ...rest] = messages;
     expect(rest).toEqual([]);
@@ -129,6 +129,14 @@ describe("the post files", () => {
   it("starts with the titles the plain-text posts had as their first line", async () => {
     expect((await readPost("rules")).messages[0]?.[1]?.title).toBe("📰 Peraturan Server");
     expect((await readPost("welcome")).messages[0]?.[1]?.title).toBe("👋 Selamat datang di GDGoC IPB University!");
+  });
+
+  it("perkenalan starts with the title of the template already pinned, and keeps the template in one code block", async () => {
+    const [, intro, template] = (await readPost("perkenalan")).messages[0] ?? [];
+    expect(intro?.title).toBe("👋 Yuk, kenalan dulu!");
+    const block = /^```\n([^`]*)\n```\n/.exec(template?.description ?? "")?.[1];
+    expect(block).toMatch(/^Nama:\n[^]*\nFun fact tentang aku:$/);
+    expect(block?.split("\n")).toHaveLength(9);
   });
 
   it("welcome carries the Discord flag task's flag exactly, in a code span to copy", async () => {
