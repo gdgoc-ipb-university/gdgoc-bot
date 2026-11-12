@@ -1,66 +1,140 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { APIEmbed } from "discord.js";
 import { REFERENCES, type References } from "./references.ts";
 
 /**
- * Discord's limit on a message's text. String length counts UTF-16 units, which is never
- * less than what Discord counts, so a message that fits here fits there.
+ * Discord's limits on a message's embeds. String length counts UTF-16 units, which is
+ * never less than what Discord counts, so a post that fits here fits there.
  */
-export const MESSAGE_LIMIT = 2000;
+export const LIMITS = { embeds: 10, characters: 6000, title: 256, description: 4096 } as const;
 
-/** The post files, at the repository's root, which is one level up from both src/ and dist/. */
-const CONTENT = new URL("../../content/posts/", import.meta.url);
+/** The Google accents from the chapter's design guidelines, by the names the front matter uses. */
+export const COLORS: Readonly<Record<string, number>> = { blue: 0x4285f4, red: 0xea4335, yellow: 0xfbbc05, green: 0x34a853 };
+
+/** The repository's root, which is two levels up from both src/posts/ and dist/posts/. */
+const ROOT = new URL("../../", import.meta.url);
+const CONTENT = new URL("content/posts/", ROOT);
 
 /** Anything shaped like a placeholder, so a typo in the kind fails too instead of showing braces. */
 const PLACEHOLDER = /\{([a-z]+):([^{}\n]*)\}/g;
-const HEADING = /^#{1,3} /gm;
+const FRONT_MATTER = /^---\n([^]*?)\n---\n/;
+/** A plain file name next to the post, so the banner can't come from anywhere else. */
+const IMAGE = /^[\w-]+\.(?:png|jpe?g|gif|webp)$/;
 
-/** The post's text can't be sent as it is. Fixed in the file, not by retrying. */
+/** The post can't be sent as it is. Fixed in the file, not by retrying. */
 export class PostError extends Error {
   override name = "PostError";
 }
 
-/** Reads `content/posts/<name>.md` and renders it into the messages to send. */
-export async function readPost(name: string, references = REFERENCES): Promise<string[]> {
-  return renderPost(await readFile(new URL(`${name}.md`, CONTENT), "utf8"), references);
+/** A post as the bot sends it: one list of embeds per message, and the banner to upload with the first. */
+export interface Post {
+  messages: APIEmbed[][];
+  banner: { name: string; data: Buffer; sha256: string };
 }
 
-/** Resolves the placeholders and splits the text into messages. */
-export function renderPost(markdown: string, references: References = REFERENCES): string[] {
+/** Reads `content/posts/<name>.md` and its banner. An error names the file. */
+export async function readPost(name: string, references = REFERENCES, dir = CONTENT): Promise<Post> {
+  const file = new URL(`${name}.md`, dir);
+  try {
+    const { banner, messages } = renderPost(await readFile(file, "utf8"), references);
+    const data = await readFile(new URL(banner, dir)).catch((error: unknown) => {
+      throw (error as { code?: unknown }).code === "ENOENT" ? new PostError(`its banner ${banner} is missing`) : error;
+    });
+    return { messages, banner: { name: banner, data, sha256: createHash("sha256").update(data).digest("hex") } };
+  } catch (error) {
+    if (error instanceof PostError) error.message = `${relative(fileURLToPath(ROOT), fileURLToPath(file))}: ${error.message}`;
+    throw error;
+  }
+}
+
+/**
+ * Turns the front matter and each `## ` section into embeds: the banner first, in the
+ * first section's color, then one per section with its heading as the title.
+ */
+export function renderPost(markdown: string, references: References = REFERENCES): { banner: string; messages: APIEmbed[][] } {
+  const text = markdown.replace(/\r\n?/g, "\n");
+  const frontMatter = FRONT_MATTER.exec(text);
+  if (!frontMatter) throw new PostError("it doesn't start with front matter between --- lines");
+  const { banner, colors } = parseFrontMatter(frontMatter[1] ?? "");
+
+  const [before = "", ...parts] = resolvePlaceholders(text.slice(frontMatter[0].length), references).split(/^## /m);
+  if (before.trim()) throw new PostError("it has text before its first ## heading, which no card would show");
+  if (parts.length === 0) throw new PostError("it has no ## sections");
+  if (colors.length !== parts.length) {
+    throw new PostError(`its front matter lists ${colors.length} colors for ${parts.length} sections`);
+  }
+
+  const sections = parts.map((part, i): APIEmbed => {
+    const [heading = "", ...body] = part.split("\n");
+    const title = heading.trim();
+    const description = body.join("\n").trim();
+    if (!title) throw new PostError(`section ${i + 1} has no title`);
+    if (title.length > LIMITS.title) throw new PostError(`the title "${title}" is over ${LIMITS.title} characters`);
+    if (description.length > LIMITS.description) {
+      throw new PostError(`the section "${title}" is over ${LIMITS.description} characters`);
+    }
+    return { title, ...(description && { description }), color: colors[i] };
+  });
+  const cover: APIEmbed = { color: colors[0], image: { url: `attachment://${banner}` } };
+  return { banner, messages: splitMessages([cover, ...sections]) };
+}
+
+/**
+ * One message when the embeds fit. Otherwise as many whole sections in each message as
+ * fit, in order. A section always fits on its own, since a title and a description
+ * together stay under a message's characters.
+ */
+export function splitMessages(embeds: readonly APIEmbed[]): APIEmbed[][] {
+  const messages: APIEmbed[][] = [];
+  let characters = 0;
+  for (const embed of embeds) {
+    const length = (embed.title?.length ?? 0) + (embed.description?.length ?? 0);
+    const current = messages.at(-1);
+    if (current && current.length < LIMITS.embeds && characters + length <= LIMITS.characters) {
+      current.push(embed);
+      characters += length;
+    } else {
+      messages.push([embed]);
+      characters = length;
+    }
+  }
+  return messages;
+}
+
+function parseFrontMatter(block: string) {
+  const fields = new Map<string, string>();
+  for (const line of block.split("\n").filter((line) => line.trim())) {
+    const field = /^(\w+):(.*)$/.exec(line);
+    if (!field?.[1] || !["banner", "colors"].includes(field[1])) {
+      throw new PostError(`its front matter line "${line}" isn't "banner: <file>" or "colors: <one per section>"`);
+    }
+    fields.set(field[1], field[2]?.trim() ?? "");
+  }
+
+  const banner = fields.get("banner") ?? "";
+  if (!IMAGE.test(banner)) throw new PostError(`its banner "${banner}" isn't an image file name next to the post`);
+  const names = (fields.get("colors") ?? "")
+    .split(",")
+    .map((color) => color.trim())
+    .filter(Boolean);
+  const unknown = names.filter((color) => !Object.hasOwn(COLORS, color));
+  if (unknown.length > 0) {
+    throw new PostError(`unknown colors: ${unknown.join(", ")}; the colors are ${Object.keys(COLORS).join(", ")}`);
+  }
+  return { banner, colors: names.map((color) => COLORS[color]) };
+}
+
+function resolvePlaceholders(text: string, references: References): string {
   const unknown = new Set<string>();
-  const text = markdown.replace(/\r\n?/g, "\n").replace(PLACEHOLDER, (match, kind: string, key: string) => {
+  const resolved = text.replace(PLACEHOLDER, (match, kind: string, key: string) => {
     if (kind === "channel" && Object.hasOwn(references.channel, key)) return `<#${references.channel[key]}>`;
     if (kind === "role" && Object.hasOwn(references.role, key)) return `<@&${references.role[key]}>`;
     unknown.add(match);
     return match;
   });
   if (unknown.size > 0) throw new PostError(`unknown placeholders: ${[...unknown].join(", ")}`);
-  return splitMessages(text);
-}
-
-/**
- * One message when the text fits. Otherwise it is cut before headings, with as many
- * whole sections in each message as fit, so the messages read in order as one post.
- */
-export function splitMessages(text: string, limit = MESSAGE_LIMIT): string[] {
-  const trimmed = text.trim();
-  if (trimmed.length <= limit) return [trimmed];
-
-  const starts = [0, ...[...trimmed.matchAll(HEADING)].map((match) => match.index).filter((index) => index > 0)];
-  const messages: string[] = [];
-  let current = "";
-  for (const [i, start] of starts.entries()) {
-    const section = trimmed.slice(start, starts[i + 1]);
-    if (current && (current + section).trim().length > limit) {
-      messages.push(current.trim());
-      current = "";
-    }
-    current += section;
-  }
-  messages.push(current.trim());
-
-  const tooLong = messages.find((message) => message.length > limit);
-  if (tooLong) {
-    throw new PostError(`the section from "${tooLong.split("\n")[0]}" is over ${limit} characters; add a heading to split it`);
-  }
-  return messages;
+  return resolved;
 }

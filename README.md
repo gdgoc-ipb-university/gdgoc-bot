@@ -79,17 +79,34 @@ If registration fails, the bot logs it and keeps running with the commands Disco
 
 ## Posts
 
-The bot keeps two posts in the chapter server. Their text lives in the repository, so a change goes through a pull request and reaches Discord with the next release.
+The bot keeps two posts in the chapter server, each one message: a banner, then a card for each section. Their text and banner live in the repository, so a change goes through a pull request and reaches Discord with the next release.
 
 | File | Channel | Variable |
 | --- | --- | --- |
 | [`content/posts/rules.md`](content/posts/rules.md) | `#「📰」rules` | `RULES_CHANNEL_ID` |
 | [`content/posts/welcome.md`](content/posts/welcome.md) | `#「📢」announcements` | `WELCOME_CHANNEL_ID` |
 
-- **Writing them.** Markdown as Discord renders it. Put links in angle brackets, `<https://…>` or `[text](<https://…>)`, so they don't unfurl; a bare link, like the invite, shows its card. `{channel:<key>}` and `{role:<key>}` become mentions, from the ids in [`src/posts/references.ts`](src/posts/references.ts); add a key there before using it. An unknown key fails `pnpm test`, and at start the bot logs it and leaves that post alone. Mentions never ping.
-- **Length.** A post over Discord's 2,000 characters is cut before headings into several messages, in order. A single section that long fails the test.
-- **At every start**, once connected, the bot edits its messages whose text changed, posts the missing ones and leaves equal ones alone. It finds them through `~/.local/state/gdgoc-bot/posts.json` (under `$XDG_STATE_HOME` when set), which lists each post's channel and message ids. Without that file it looks through the channel's last 1,000 messages for its own that start with one of the post's headings, so its other messages in `#announcements` are left alone. If the channel is longer and nothing matches, it logs an error rather than post twice.
-- **Never anyone else's.** The bot never deletes or pins a message, and never edits one it didn't write. When a post needs fewer messages than before, the extra ones are blanked and reused if it grows again; delete them by hand if they're in the way.
+Both show [`content/posts/banner.png`](content/posts/banner.png) (1360×480), the Figma frame "Discord · Embed banner" scaled 2× with nearest-neighbour so the pixels stay sharp.
+
+- **Writing them.** A post is front matter, then `## ` sections:
+
+  ```md
+  ---
+  banner: banner.png
+  colors: blue, red
+  ---
+
+  ## 📰 First card
+  Markdown as Discord renders it in an embed.
+
+  ## Second card
+  …
+  ```
+
+  `banner` names an image next to the post, shown first in the first card's color. `colors` lists one color per section: `blue`, `red`, `yellow` or `green`, the Google accents from the design guidelines. Each heading becomes its card's title and the rest its text; the message has no text of its own, so nothing goes outside a section. `{channel:<key>}` and `{role:<key>}` become mentions, from the ids in [`src/posts/references.ts`](src/posts/references.ts); add a key there before using it. Mentions never ping, and links in cards don't unfurl, so an invite shows no invite card. A post that breaks one of these rules or the limits below fails `pnpm test` with the file named, and at start the bot logs it and leaves that post alone.
+- **Limits.** A card's title holds 256 characters and its text 4,096. A message holds 10 embeds, the banner included, and 6,000 characters; a longer post continues in another message, split between sections, with the banner on the first only.
+- **At every start**, once connected, the bot edits its messages whose cards changed, posts the missing ones and leaves equal ones alone. It finds them through `~/.local/state/gdgoc-bot/posts.json` (under `$XDG_STATE_HOME` when set), which lists each post's channel, message ids and the sha256 of the banner it uploaded: a text change keeps the uploaded banner, and a new banner file is uploaded again. Without that file it looks through the channel's last 1,000 messages for its own that start with the first section title of one of the post's messages: as their first card's title or, for the plain-text posts from before #22, as a heading on their first line. Its other messages in `#announcements` are left alone, and the banner is uploaded once more, since the bot can't tell which one is shown. If the channel is longer and nothing matches, it logs an error rather than post twice.
+- **Never anyone else's.** The bot never deletes or pins a message, and never edits one it didn't write. When a post needs fewer messages than before, the extra ones lose their cards and are blanked, and are reused if it grows again; delete them by hand if they're in the way.
 - A post whose variable is unset is skipped with a log line. Missing permissions or an unknown channel are logged per post, and the bot keeps running.
 
 ## Health
