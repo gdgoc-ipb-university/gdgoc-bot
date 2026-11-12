@@ -26,10 +26,11 @@ export interface PostMessage {
   id: string;
   author: { id: string };
   content: string;
-  /** As Discord returns them: an uploaded image comes back as a link to the upload. */
-  embeds: readonly { title: string | null; description: string | null; color: number | null; image: object | null }[];
+  /** As Discord returns them: an uploaded image comes back as a CDN link to the upload. */
+  embeds: readonly { title: string | null; description: string | null; color: number | null; image: { url: string } | null }[];
+  /** Leaves out the uploads an embed shows, such as the banner. */
   attachments: ReadonlyMap<string, { name: string }>;
-  edit(options: PostPayload): Promise<unknown>;
+  edit(options: PostPayload): Promise<PostMessage>;
 }
 export interface PostChannel {
   messages: { fetch(options: string | { limit: number; before?: string }): Promise<unknown> };
@@ -110,8 +111,8 @@ export async function syncPosts(options: SyncOptions): Promise<void> {
 /**
  * Edits the post's messages whose embeds changed, sends the missing ones after them, and
  * blanks the ones it no longer needs, which a longer post later reuses. The banner is
- * uploaded again only when the state file doesn't say the first message already shows
- * this one. Only messages the bot wrote are ever edited, and nothing is deleted.
+ * uploaded again only when the first message doesn't show it or the state file doesn't
+ * say it's this one. Only messages the bot wrote are ever edited, and nothing is deleted.
  */
 export async function syncPost(
   channel: PostChannel,
@@ -138,38 +139,50 @@ export async function syncPost(
       continue;
     }
 
-    // The first message keeps its banner only when it is this file; the others keep no uploads.
-    const uploads = [...message.attachments.values()];
-    const upload =
-      i === 0 && !(known?.bannerSha256 === post.banner.sha256 && uploads.some((file) => file.name === post.banner.name));
-    const replace = upload || (i > 0 && uploads.length > 0);
-    if (!replace && message.content === content && sameEmbeds(message.embeds, embeds)) {
+    // Only the first message has an upload: the banner, kept when the state file says it's this one.
+    const first = i === 0;
+    const keepsBanner = first && known?.bannerSha256 === post.banner.sha256 && showsBanner(message, post.banner.name);
+    const uploadsMatch = first ? keepsBanner : message.attachments.size === 0;
+    if (uploadsMatch && message.content === content && sameEmbeds(message.embeds, embeds)) {
       result.unchanged++;
     } else {
-      const attachments = replace ? { ...(upload && { files: banner() }), attachments: [] } : {};
-      await message.edit({ content, embeds, ...attachments, allowedMentions: NO_PINGS });
+      const replace = () => ({ ...(first && { files: banner() }), attachments: [] });
+      const edited = await message.edit({ content, embeds, ...(keepsBanner ? {} : replace()), allowedMentions: NO_PINGS });
+      // A text-only edit relies on Discord to go on showing the upload; if it doesn't, the banner goes up again.
+      const lost = keepsBanner && !showsBanner(edited, post.banner.name);
+      if (lost) await message.edit({ content, embeds, ...replace(), allowedMentions: NO_PINGS });
       result[content === BLANK ? "blanked" : "edited"]++;
-      result.bannerUploaded ||= upload;
+      result.bannerUploaded ||= (first && !keepsBanner) || lost;
     }
     result.messageIds.push(message.id);
   }
   return result;
 }
 
-/** Discord returns an uploaded image as a link, so for the banner only its presence is compared. */
+/**
+ * Compares embeds as Discord returns them: no text and empty text are the same, trailing
+ * whitespace doesn't count, and for the banner only its presence is compared.
+ */
 function sameEmbeds(actual: PostMessage["embeds"], wanted: readonly APIEmbed[]): boolean {
+  const text = (value: string | null | undefined) => (value ?? "").trim();
   return (
     actual.length === wanted.length &&
     wanted.every((embed, i) => {
       const other = actual[i];
       return (
-        (other?.title ?? undefined) === embed.title &&
-        (other?.description ?? undefined) === embed.description &&
+        text(other?.title) === text(embed.title) &&
+        text(other?.description) === text(embed.description) &&
         (other?.color ?? undefined) === embed.color &&
         Boolean(other?.image) === Boolean(embed.image)
       );
     })
   );
+}
+
+/** Whether the first embed shows the uploaded banner, which Discord returns as a CDN link ending in `/<name>?…`. */
+function showsBanner(message: Pick<PostMessage, "embeds">, name: string): boolean {
+  const url = message.embeds[0]?.image?.url;
+  return url !== undefined && URL.parse(url)?.pathname.endsWith(`/${name}`) === true;
 }
 
 /** The messages the state file lists, minus any deleted since. */

@@ -33,35 +33,47 @@ interface Upload {
 interface FakeMessage extends Omit<PostMessage, "embeds" | "attachments" | "edit"> {
   embeds: PostMessage["embeds"][number][];
   attachments: Map<string, Upload>;
+  /** Every upload, including the ones an embed shows, which Discord leaves out of `attachments`. */
+  uploads: Map<string, Upload>;
   edit: Mock<(options: PostPayload) => Promise<FakeMessage>>;
 }
 
+/** How Discord returns an upload an embed shows: a signed CDN link. */
+const cdnLink = (channelId: string, upload: Upload) =>
+  `https://cdn.discordapp.com/attachments/${channelId}/${upload.id}/${upload.name}?ex=6a1b2c3d&is=6a19dabd&hm=0f1e2d3c4b5a&`;
+
 /**
  * A text channel holding messages oldest first, answering fetches newest first like
- * Discord. An edit keeps the uploads unless `attachments` lists which to keep, and an
- * embed can only show an upload the message has.
+ * Discord. An edit keeps the uploads unless `attachments` lists which to keep, an embed
+ * can only show an upload the message has, and `attachments` leaves out the uploads an
+ * embed shows. Whether an edited embed goes on showing an upload kept from before is
+ * `keptUploadsShow`, since that isn't known.
  */
-function fakeChannel() {
+function fakeChannel(channelId: string) {
   let nextId = 300000000000000000n;
   const history: FakeMessage[] = [];
+  const channel = { keptUploadsShow: true };
   const apply = (message: FakeMessage, options: PostPayload) => {
-    if (options.attachments) message.attachments = new Map();
+    if (options.attachments) message.uploads = new Map();
     for (const file of options.files ?? []) {
       const id = String(nextId++);
-      message.attachments.set(id, { id, name: file.name, data: file.attachment.toString() });
+      message.uploads.set(id, { id, name: file.name, data: file.attachment.toString() });
     }
     message.content = options.content;
     message.embeds = options.embeds.map((embed) => {
       const name = embed.image?.url.replace("attachment://", "");
-      const upload = [...message.attachments.values()].find((file) => file.name === name);
+      const upload = [...message.uploads.values()].find((file) => file.name === name);
       if (name && !upload) throw new Error(`the embed shows ${name}, which isn't uploaded`);
+      const shown = upload && (channel.keptUploadsShow || options.files?.some((file) => file.name === name));
       return {
         title: embed.title ?? null,
         description: embed.description ?? null,
         color: embed.color ?? null,
-        image: upload ? { url: `https://cdn.example/${upload.id}/${upload.name}` } : null,
+        image: shown ? { url: cdnLink(channelId, upload) } : null,
       };
     });
+    const shown = new Set(message.embeds.map((embed) => embed.image?.url));
+    message.attachments = new Map([...message.uploads].filter(([, file]) => !shown.has(cdnLink(channelId, file))));
   };
   const add = (authorId: string, content: string) => {
     const message: FakeMessage = {
@@ -70,6 +82,7 @@ function fakeChannel() {
       content,
       embeds: [],
       attachments: new Map(),
+      uploads: new Map(),
       edit: vi.fn(async (options: PostPayload) => {
         apply(message, options);
         return message;
@@ -92,11 +105,11 @@ function fakeChannel() {
         .map((message) => [message.id, message]),
     );
   });
-  return {
+  return Object.assign(channel, {
     history,
     add,
     shown: () => history.map(({ content, embeds }) => (embeds.length > 0 ? embeds : content)),
-    uploads: () => history.map((message) => [...message.attachments.values()].map((file) => `${file.id}:${file.data}`)),
+    uploads: () => history.map((message) => [...message.uploads.values()].map((file) => `${file.id}:${file.data}`)),
     edits: () => history.flatMap((message) => message.edit.mock.calls.map(([options]) => options)),
     isTextBased: () => true,
     isSendable: () => true,
@@ -106,7 +119,7 @@ function fakeChannel() {
       apply(message, options);
       return message;
     }),
-  };
+  });
 }
 
 async function setup() {
@@ -117,8 +130,8 @@ async function setup() {
   await write("welcome.md", post("Welcome\nHi"));
   await write("banner.png", "banner 1");
   const channels = new Map([
-    [RULES, fakeChannel()],
-    [WELCOME, fakeChannel()],
+    [RULES, fakeChannel(RULES)],
+    [WELCOME, fakeChannel(WELCOME)],
   ]);
   const lines: string[] = [];
   const client = {
@@ -170,7 +183,7 @@ describe("syncPosts", () => {
       allowedMentions: { parse: [] },
     });
     expect(welcome.shown()).toMatchObject([
-      [{ image: { url: expect.stringMatching(/banner\.png$/) as string } }, { title: "Welcome" }],
+      [{ image: { url: expect.stringMatching(/\/banner\.png\?ex=/) as string } }, { title: "Welcome" }],
     ]);
     expect(entries()).toMatchObject([
       { msg: "post synced", post: "rules", posted: 1, edited: 0, unchanged: 0, bannerUploaded: true },
@@ -203,6 +216,20 @@ describe("syncPosts", () => {
       { content: "", embeds: cards(["Rules", "Be kind, always"], ["More", "And patient"]), allowedMentions: { parse: [] } },
     ]);
     expect(rules.uploads()).toEqual(uploads);
+  });
+
+  it("uploads the banner again when a text-only edit comes back without it", async () => {
+    const { sync, write, entries, rules } = await setup();
+    await sync();
+    rules.keptUploadsShow = false;
+    await write("rules.md", post("Rules\nBe kind, always"));
+    entries();
+    await sync();
+    const embeds = cards(["Rules", "Be kind, always"]);
+    expect(rules.edits()).toMatchObject([{ embeds }, { embeds, files: [{ name: "banner.png" }], attachments: [] }]);
+    expect(rules.edits()[0]).not.toHaveProperty("files");
+    expect(rules.shown()).toMatchObject([[{ image: { url: expect.stringMatching(/\/banner\.png\?/) as string } }, {}]]);
+    expect(entries()[0]).toMatchObject({ post: "rules", edited: 1, bannerUploaded: true });
   });
 
   it("uploads the banner again when it changed, replacing the old one", async () => {
@@ -283,6 +310,28 @@ describe("syncPosts", () => {
     expect(rules.send).not.toHaveBeenCalled();
     expect(rules.shown()).toMatchObject([[{}, { title: "Rules" }], BLANK]);
     expect(rules.uploads()).toEqual([[expect.stringMatching(/:banner 1$/)], []]);
+    // A blanked message that still holds an upload, as a sync before this one could leave it.
+    const blanked = rules.history[1]!;
+    blanked.uploads.set("1", { id: "1", name: "banner.png", data: "banner 1" });
+    blanked.attachments = new Map(blanked.uploads);
+    await sync();
+    expect(blanked.edit).toHaveBeenLastCalledWith({
+      content: BLANK,
+      embeds: [],
+      attachments: [],
+      allowedMentions: { parse: [] },
+    });
+    expect(rules.uploads()[1]).toEqual([]);
+  });
+
+  it("uploads the banner again when the post names another file", async () => {
+    const { sync, write, rules } = await setup();
+    await sync();
+    await write("cover.png", "banner 1");
+    await write("rules.md", "---\nbanner: cover.png\ncolors: blue\n---\n\n## Rules\nBe kind\n");
+    await sync();
+    expect(rules.edits()).toMatchObject([{ files: [{ name: "cover.png" }], attachments: [] }]);
+    expect(rules.shown()).toMatchObject([[{ image: { url: expect.stringMatching(/\/cover\.png\?/) as string } }, {}]]);
   });
 
   it("never edits a message it didn't write, even one the state file lists", async () => {
@@ -294,14 +343,43 @@ describe("syncPosts", () => {
     expect(rules.send).toHaveBeenCalledOnce();
   });
 
-  it("puts the banner back when its card stopped showing it", async () => {
-    const { sync, rules } = await setup();
+  it("uploads the banner again when its card stopped showing it", async () => {
+    const { sync, entries, rules } = await setup();
     await sync();
     const [message] = rules.history;
     message!.embeds[0]!.image = null;
+    entries();
     await sync();
-    expect(rules.edits()).toEqual([{ content: "", embeds: cards(["Rules", "Be kind"]), allowedMentions: { parse: [] } }]);
+    expect(rules.edits()).toMatchObject([
+      { embeds: cards(["Rules", "Be kind"]), files: [{ name: "banner.png" }], attachments: [] },
+    ]);
     expect(rules.shown()).toMatchObject([[{ image: {} }, { title: "Rules" }]]);
+    expect(entries()[0]).toMatchObject({ post: "rules", edited: 1, bannerUploaded: true });
+  });
+
+  it("leaves alone a post that Discord returns with the banner as a CDN link and no attachments", async () => {
+    const { sync, write, saveState, entries, rules } = await setup();
+    await write("rules.md", post("Rules\nBe kind", "Short"));
+    const message = rules.add(BOT, "");
+    message.embeds = [
+      {
+        title: null,
+        description: null,
+        color: BLUE,
+        image: { url: cdnLink(RULES, { id: "300000000000000009", name: "banner.png", data: "" }) },
+      },
+      { title: "Rules", description: "Be kind \n", color: BLUE, image: null },
+      { title: "Short", description: "", color: BLUE, image: null },
+    ];
+    await saveState({ rules: { channelId: RULES, messageIds: [message.id], bannerSha256: sha256("banner 1") } });
+    await sync({ rulesChannelId: RULES, welcomeChannelId: undefined });
+    expect(message.edit).not.toHaveBeenCalled();
+    expect(entries().find((entry) => entry.post === "rules")).toMatchObject({
+      posted: 0,
+      edited: 0,
+      unchanged: 1,
+      bannerUploaded: false,
+    });
   });
 
   it("adds a message when the post grows past one, blanks it when it shrinks, and reuses it", async () => {
