@@ -199,7 +199,7 @@ Besides the programs and events from the [site API](#site-api), the chat knows w
 
 ### Memory and limits
 
-- **Memory.** The last 3 exchanges per channel or DM, as sent and as answered, in the store's `chat_turns`. Older ones are dropped at once, and anything older than 24 hours is never sent and is deleted within 10 minutes. Nothing is kept per person.
+- **Memory.** The last 3 exchanges per channel or DM, as sent and as answered, in the store's `chat_turns`. Older ones are dropped at once, and anything older than 24 hours is never sent and is deleted within 10 minutes. Nothing is kept per person. Staff can delete all of it sooner on request ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
 - **Rate limits**, in memory: 3 messages a minute and 15 an hour per person, 6 a minute per channel, and 8 a minute for all of them together, under the free tier's per-minute quota. Over one, the bot says so once and then stays quiet, and nothing is sent to Gemini.
 - **Daily limit.** `CHAT_DAILY_LIMIT` requests per quota day, which starts at midnight Pacific time when Google's daily quotas reset, counted in the store's `chat_usage` so a restart doesn't reset it. Once spent, the bot answers that it's resting until tomorrow.
 - **Quota errors.** On a 429 from Gemini the bot answers that it's resting ("… lagi istirahat dulu"), and sends nothing to Gemini until the delay Google gave has passed, a minute without one, or until the next quota day when the day's quota is spent. Other failures get a short apology.
