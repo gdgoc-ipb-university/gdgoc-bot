@@ -17,6 +17,8 @@ export interface Config {
   /** Where the bot keeps the rules and the welcome post; a post without a channel is skipped. */
   rulesChannelId: string | undefined;
   welcomeChannelId: string | undefined;
+  /** Where /umumkan also logs each send; unset, it logs to stdout only. */
+  staffLogChannelId: string | undefined;
 }
 
 /** Lists what is wrong with the environment by variable name, never by value. */
@@ -74,6 +76,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
 
   const rulesChannelId = snowflake("RULES_CHANNEL_ID", optional("RULES_CHANNEL_ID"));
   const welcomeChannelId = snowflake("WELCOME_CHANNEL_ID", optional("WELCOME_CHANNEL_ID"));
+  const staffLogChannelId = snowflake("STAFF_LOG_CHANNEL_ID", optional("STAFF_LOG_CHANNEL_ID"));
 
   if (problems.length > 0) throw new ConfigError(problems);
 
@@ -87,5 +90,6 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     logLevel: level as LogLevel,
     rulesChannelId,
     welcomeChannelId,
+    staffLogChannelId,
   };
 }

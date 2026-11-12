@@ -5,10 +5,14 @@ import type { Command } from "./commands/types.ts";
 import { COMMAND_FAILED, UNKNOWN_COMMAND, createInteractionHandler } from "./interactions.ts";
 import { createLogger } from "./log.ts";
 
-function setup(execute: Command["execute"]) {
+function setup(execute: Command["execute"], handleComponent: Command["handleComponent"] = async () => {}) {
   const lines: string[] = [];
   const log = createLogger({ write: (line) => lines.push(line) });
-  const command: Command = { data: { name: "ping", description: "test" }, execute: vi.fn(execute) };
+  const command: Command = {
+    data: { name: "ping", description: "test" },
+    execute: vi.fn(execute),
+    handleComponent: vi.fn(handleComponent),
+  };
   const handle = createInteractionHandler([command], log);
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   return { command, handle, entries };
@@ -23,10 +27,48 @@ describe("createInteractionHandler", () => {
     expect(entries()).toEqual([expect.objectContaining({ level: "info", msg: "command answered", command: "ping" })]);
   });
 
-  it("ignores interactions that aren't slash commands", async () => {
+  it("ignores interactions that aren't slash commands, buttons or modals", async () => {
     const { command, handle } = setup(async () => {});
-    await handle({ isChatInputCommand: () => false } as unknown as Interaction);
+    const no = () => false;
+    await handle({ isChatInputCommand: no, isButton: no, isModalSubmit: no } as unknown as Interaction);
     expect(command.execute).not.toHaveBeenCalled();
+    expect(command.handleComponent).not.toHaveBeenCalled();
+  });
+
+  it("routes buttons and modals to the command named in their custom id", async () => {
+    const { command, handle, entries } = setup(async () => {});
+    const button = component("button", "ping:again:1");
+    const modal = component("modal", "ping:form:1");
+    await handle(button);
+    await handle(modal);
+    expect(command.handleComponent).toHaveBeenNthCalledWith(1, button, expect.anything());
+    expect(command.handleComponent).toHaveBeenNthCalledWith(2, modal, expect.anything());
+    expect(command.execute).not.toHaveBeenCalled();
+    expect(entries()).toMatchObject([
+      { msg: "command answered", command: "ping", component: "button" },
+      { msg: "command answered", command: "ping", component: "modal" },
+    ]);
+  });
+
+  it("tells the caller when a button's command is unknown or has no handler", async () => {
+    const { handle, entries } = setup(async () => {});
+    const unknown = component("button", "gone:send:1");
+    await handle(unknown);
+    expect(unknown.reply).toHaveBeenCalledWith({ content: UNKNOWN_COMMAND, flags: MessageFlags.Ephemeral });
+    expect(entries()[0]).toMatchObject({ level: "warn", command: "gone", component: "button" });
+
+    const withoutHandler: Command = { data: { name: "ping", description: "test" }, execute: async () => {} };
+    const orphan = component("modal", "ping:form:1");
+    await createInteractionHandler([withoutHandler], createLogger({ write: () => {} }))(orphan);
+    expect(orphan.reply).toHaveBeenCalledWith({ content: UNKNOWN_COMMAND, flags: MessageFlags.Ephemeral });
+  });
+
+  it("apologises when a button's handler fails", async () => {
+    const { handle, entries } = setup(async () => {}, () => Promise.reject(new Error("boom")));
+    const button = component("button", "ping:again:1");
+    await handle(button);
+    expect(button.reply).toHaveBeenCalledWith({ content: COMMAND_FAILED, flags: MessageFlags.Ephemeral });
+    expect(entries()[0]).toMatchObject({ level: "error", msg: "command failed", component: "button" });
   });
 
   it("tells the caller when a command is unknown", async () => {
@@ -62,3 +104,12 @@ describe("createInteractionHandler", () => {
     expect(entries().map((entry) => entry.msg)).toEqual(["command failed", "could not answer the interaction"]);
   });
 });
+
+function component(kind: "button" | "modal", customId: string) {
+  return fakeInteraction({
+    customId,
+    isChatInputCommand: () => false,
+    isButton: () => kind === "button",
+    isModalSubmit: () => kind === "modal",
+  });
+}

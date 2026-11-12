@@ -45,6 +45,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn` or `error`. |
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
 | `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
+| `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs each [`/umumkan`](#umumkan) send. Unset, sends are only in the bot's log. |
 
 ## Logs
 
@@ -55,6 +56,7 @@ The bot writes one JSON object per line to stdout, which journald keeps on the V
 | Command | Who | What it does |
 | --- | --- | --- |
 | `/ping` | Everyone | Answers only the caller with the gateway latency and the round trip of the reply |
+| `/umumkan` | Manage Server (Core Team) | Posts a message as the bot in a chosen channel, after a private preview |
 
 Commands live in `src/commands/`, one file each, listed in `src/commands/index.ts`. At every start the bot replaces its commands on the server named by `DISCORD_GUILD_ID` with that list, in one request:
 
@@ -63,6 +65,17 @@ Commands live in `src/commands/`, one file each, listed in `src/commands/index.t
 - **Within Discord's limits.** Only new commands count against the daily limit of 200 command creations per server; a restart with unchanged commands creates none.
 
 If registration fails, the bot logs it and keeps running with the commands Discord already has. A command used while it isn't known yet, for example during a release, is answered with a short apology.
+
+### `/umumkan`
+
+`/umumkan channel:<text or announcement channel> [gambar:<image>] [ping:<role or @everyone>]` opens a form for the message: up to 2,000 characters, a little less with a ping, with line breaks and Discord Markdown. A preview only the sender sees shows the message as it will be posted, with **Kirim ke #channel** and **Batal**.
+
+- **Who.** It's registered with the default permission Manage Server, so others don't see it. The bot checks again (Administrator includes it), and only the person who opened a preview can send it.
+- **Pings.** None unless `ping` is chosen. The ping goes on the first line, and only that role or `@everyone` is notified: mentions typed in the text show as names and notify no one. With `@everyone` chosen, a typed `@here` notifies too, but only people `@everyone` already reaches.
+- **Permissions.** Before the form and again before sending, the bot checks its permissions in the channel and names any that are missing: View Channel, Send Messages and Embed Links; Attach Files with an image; and Mention @everyone, @here, and All Roles to ping `@everyone` or a role that isn't mentionable.
+- **Image.** Only an image is accepted. It's uploaded again with the message, because attachment links from a command expire.
+- **Drafts** live in the bot's memory: an hour to fill in the form, then 15 minutes for the preview. A restart, such as a release, drops them, and the sender is asked to run the command again.
+- **Log.** Each send logs `announcement sent` with the sender's id, the channel id and the message link, never the text. With `STAFF_LOG_CHANNEL_ID` set, the same line goes to that channel without pings; if that fails, it's logged and the message stays posted.
 
 ## Posts
 
