@@ -10,7 +10,7 @@ const config: CommandsConfig = {
   memberCommandsPublic: false,
   memberRoleId: undefined,
 };
-const MEMBER_COMMANDS = ["profil", "event"];
+const MEMBER_COMMANDS = ["profil", "event", "tugas"];
 
 describe("createCommands", () => {
   it("leaves out the commands that read the site while its API isn't configured", () => {

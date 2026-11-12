@@ -3,6 +3,7 @@ import { createSiteApi, type SiteApi } from "../site/api.ts";
 import { createEvent } from "./event.ts";
 import { ping } from "./ping.ts";
 import { createProfil } from "./profil.ts";
+import { createTugas } from "./tugas.ts";
 import type { Command } from "./types.ts";
 import { createUmumkan } from "./umumkan.ts";
 
@@ -21,6 +22,6 @@ export function createCommands(
     ping,
     createUmumkan({ staffLogChannelId: config.staffLogChannelId }),
     createProfil({ ...member, memberRoleId: config.memberRoleId }),
-    ...(siteApi ? [createEvent({ ...member, siteApi })] : []),
+    ...(siteApi ? [createEvent({ ...member, siteApi }), createTugas({ ...member, siteApi })] : []),
   ];
 }
