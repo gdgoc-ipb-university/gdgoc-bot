@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, DEFAULT_HEALTH_PORT, loadConfig } from "./config.ts";
+import { ConfigError, DEFAULT_ANNOUNCE_INTERVAL_MINUTES, DEFAULT_HEALTH_PORT, loadConfig } from "./config.ts";
 
 const valid = {
   DISCORD_BOT_TOKEN: "test-token-value",
@@ -25,39 +25,70 @@ describe("loadConfig", () => {
       discordClientId: "123456789012345678",
       discordGuildId: "876543210987654321",
       siteUrl: "https://www.example.com",
-      botReadKey: undefined,
+      siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
       rulesChannelId: undefined,
       welcomeChannelId: undefined,
       staffLogChannelId: undefined,
+      memberCommandsPublic: false,
+      memberRoleId: undefined,
+      announce: {
+        eventsChannelId: undefined,
+        tasksChannelId: undefined,
+        eventsPingRoleId: undefined,
+        tasksPingRoleId: undefined,
+        intervalMinutes: DEFAULT_ANNOUNCE_INTERVAL_MINUTES,
+      },
+      remind: { beforeHours: [24, 2], pingRoleId: undefined },
     });
   });
 
   it("reads the optional values", () => {
     const config = loadConfig({
       ...valid,
-      BOT_READ_KEY: "read-key",
+      SITE_API_URL: "https://example-deployment.convex.site/bot/v1/",
+      SITE_API_KEY: "read-key",
       HEALTH_PORT: "3999",
       LOG_LEVEL: "debug",
       RULES_CHANNEL_ID: "333333333333333333",
       WELCOME_CHANNEL_ID: "444444444444444444",
       STAFF_LOG_CHANNEL_ID: "555555555555555555",
+      MEMBER_COMMANDS_PUBLIC: "TRUE",
+      MEMBER_ROLE_ID: "666666666666666666",
+      ANNOUNCE_EVENTS_CHANNEL_ID: "777777777777777771",
+      ANNOUNCE_TASKS_CHANNEL_ID: "777777777777777772",
+      ANNOUNCE_EVENTS_PING_ROLE_ID: "777777777777777773",
+      ANNOUNCE_TASKS_PING_ROLE_ID: "777777777777777774",
+      ANNOUNCE_INTERVAL_MINUTES: "2",
+      REMIND_BEFORE_HOURS: " 2, 48 ,24,2",
+      REMIND_PING_ROLE_ID: "777777777777777775",
     });
     expect(config).toMatchObject({
-      botReadKey: "read-key",
+      siteApi: { url: "https://example-deployment.convex.site", key: "read-key" },
       healthPort: 3999,
       logLevel: "debug",
       rulesChannelId: "333333333333333333",
       welcomeChannelId: "444444444444444444",
       staffLogChannelId: "555555555555555555",
+      memberCommandsPublic: true,
+      memberRoleId: "666666666666666666",
+      announce: {
+        eventsChannelId: "777777777777777771",
+        tasksChannelId: "777777777777777772",
+        eventsPingRoleId: "777777777777777773",
+        tasksPingRoleId: "777777777777777774",
+        intervalMinutes: 2,
+      },
+      remind: { beforeHours: [48, 24, 2], pingRoleId: "777777777777777775" },
     });
   });
 
   it("treats empty values as unset, as in a copied .env.example", () => {
-    const config = loadConfig({ ...valid, BOT_READ_KEY: "", HEALTH_PORT: " ", LOG_LEVEL: "", RULES_CHANNEL_ID: "" });
+    const config = loadConfig({ ...valid, SITE_API_URL: "", SITE_API_KEY: "", HEALTH_PORT: " ", LOG_LEVEL: "", RULES_CHANNEL_ID: "", MEMBER_COMMANDS_PUBLIC: "" });
     expect(config).toMatchObject({
-      botReadKey: undefined,
+      memberCommandsPublic: false,
+      siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
       rulesChannelId: undefined,
@@ -84,6 +115,15 @@ describe("loadConfig", () => {
       RULES_CHANNEL_ID: "#rules",
       WELCOME_CHANNEL_ID: "1234",
       STAFF_LOG_CHANNEL_ID: "staff-log",
+      SITE_API_URL: "secret-looking-3",
+      SITE_API_KEY: "secret looking 4",
+      MEMBER_COMMANDS_PUBLIC: "yes",
+      MEMBER_ROLE_ID: "member",
+      ANNOUNCE_EVENTS_CHANNEL_ID: "#bot-testing",
+      ANNOUNCE_TASKS_PING_ROLE_ID: "@kabar",
+      ANNOUNCE_INTERVAL_MINUTES: "0.5",
+      REMIND_BEFORE_HOURS: "24,0",
+      REMIND_PING_ROLE_ID: "@cohort",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -95,7 +135,23 @@ describe("loadConfig", () => {
       "RULES_CHANNEL_ID is not a Discord id",
       "WELCOME_CHANNEL_ID is not a Discord id",
       "STAFF_LOG_CHANNEL_ID is not a Discord id",
+      "MEMBER_ROLE_ID is not a Discord id",
+      "MEMBER_COMMANDS_PUBLIC is not true or false",
+      "ANNOUNCE_INTERVAL_MINUTES is not a whole number of minutes from 1 to 60",
+      "ANNOUNCE_EVENTS_CHANNEL_ID is not a Discord id",
+      "ANNOUNCE_TASKS_PING_ROLE_ID is not a Discord id",
+      "REMIND_BEFORE_HOURS is not a list of whole hours from 1 to 168, such as 24,2",
+      "REMIND_PING_ROLE_ID is not a Discord id",
+      "SITE_API_URL is not an http(s) URL",
+      "SITE_API_KEY contains a space",
     ]);
-    expect(problems.join(" ")).not.toMatch(/secret-looking|test-token-value/);
+    expect(problems.join(" ")).not.toMatch(/secret.looking|test-token-value/);
+  });
+
+  it("wants the site API's URL and key together", () => {
+    expect(problemsOf({ ...valid, SITE_API_URL: "https://example-deployment.convex.site" })).toEqual([
+      "SITE_API_URL is set without SITE_API_KEY",
+    ]);
+    expect(problemsOf({ ...valid, SITE_API_KEY: "read-key" })).toEqual(["SITE_API_KEY is set without SITE_API_URL"]);
   });
 });

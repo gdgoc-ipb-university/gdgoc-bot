@@ -1,0 +1,77 @@
+import { vi } from "vitest";
+import type {
+  SiteApi,
+  SiteChanges,
+  SiteCohort,
+  SiteCohorts,
+  SiteEvent,
+  SiteEvents,
+  SiteProgram,
+  SitePrograms,
+  SiteTask,
+  SiteTasks,
+} from "./api.ts";
+
+/** The time in the examples of gdgoc-web's docs/BOT_API.md. */
+export const SERVER_TIME = 1794474000000;
+
+/** The examples from gdgoc-web's docs/BOT_API.md, with made-up ids. */
+export const EXAMPLE = {
+  program: {
+    id: "tech-league",
+    name: "Tech League",
+    description: "Untuk tim yang ingin menguji karya di kompetisi nasional.",
+    schedule: "Pendaftaran 7 Desember 2026 – 6 Januari 2027.",
+    url: "https://league.example.com/",
+  } satisfies SiteProgram,
+  event: {
+    id: "tech-league/final-daring",
+    program: "tech-league",
+    title: "Final daring",
+    phase: "Final",
+    note: "Minggu, tiga cabang bersamaan.",
+    start: "2027-01-17",
+    end: "2027-01-17",
+    startsAt: 1800118800000,
+    endsAt: 1800205200000,
+    url: "https://league.example.com/",
+    updatedAt: null,
+  } satisfies SiteEvent,
+  cohort: {
+    id: "cohort-1",
+    slug: "catalyst-2026",
+    name: "GDGoC Catalyst 2026/27",
+    status: "active",
+    roles: [{ key: "hipster", name: "Hipster" }],
+    discordChannelId: null,
+  } satisfies SiteCohort,
+  task: {
+    id: "task-1",
+    title: "Wireframe halaman utama",
+    kind: "regular",
+    cohort: { id: "cohort-1", name: "GDGoC Catalyst 2026/27", roles: ["hipster"] },
+    dueAt: 1796144340000,
+    dueAtIso: "2026-12-01T16:59:00.000Z",
+    url: "https://www.example.com/dashboard/tugas/wireframe-halaman-utama",
+    publishedAt: 1794470400000,
+    updatedAt: 1794470400000,
+  } satisfies SiteTask,
+};
+
+/** A site API answering with these lists, or failing every call with `error`. */
+export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEvent[]; tasks?: SiteTask[]; error?: Error } = {}) {
+  const answer = <T>(value: T) =>
+    vi.fn(async (): Promise<T> => {
+      if (lists.error) throw lists.error;
+      return value;
+    });
+  return {
+    programs: answer<SitePrograms>({ programs: lists.programs ?? [EXAMPLE.program], serverTime: SERVER_TIME }),
+    events: answer<SiteEvents>({ events: lists.events ?? [], serverTime: SERVER_TIME }),
+    cohorts: answer<SiteCohorts>({ cohorts: [EXAMPLE.cohort], serverTime: SERVER_TIME }),
+    tasks: answer<SiteTasks>({ tasks: lists.tasks ?? [], serverTime: SERVER_TIME }),
+    changes: vi.fn(
+      async (since: number): Promise<SiteChanges> => ({ since, next: SERVER_TIME, tasks: [], events: [], serverTime: SERVER_TIME }),
+    ),
+  } satisfies SiteApi;
+}

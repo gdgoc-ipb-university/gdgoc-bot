@@ -40,12 +40,22 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `DISCORD_CLIENT_ID` | Yes | The application id. |
 | `DISCORD_GUILD_ID` | Yes | The server the bot serves and registers its slash commands on: the chapter server on the VM, your test server locally. |
 | `SITE_URL` | Yes | The website's origin, for example `https://www.gdgocipb.com`. Only the origin is kept. |
-| `BOT_READ_KEY` | No | Read-only key for the site's bot endpoints (gdgoc-ipb-university/gdgoc-web#259). Unused until those exist. |
+| `SITE_API_URL` | No | The `.convex.site` origin of the site deployment whose [bot API](#site-api) the bot reads. Set it with `SITE_API_KEY`; with neither, the features that read the site are off. |
+| `SITE_API_KEY` | No | That deployment's `BOT_READ_KEY`, sent as a bearer token. Set it with `SITE_API_URL`. |
 | `HEALTH_PORT` | No | Port of the health endpoint on 127.0.0.1. Defaults to 3110, because 3104 on the VM is the website's. |
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn` or `error`. |
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
 | `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
 | `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs each [`/umumkan`](#umumkan) send. Unset, sends are only in the bot's log. |
+| `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
+| `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. |
+| `ANNOUNCE_EVENTS_CHANNEL_ID` | No | Where the bot posts new events from the site (see [Announcements](#announcements)). Unset, events aren't posted. |
+| `ANNOUNCE_TASKS_CHANNEL_ID` | No | Where it posts new tasks whose cohort has no channel of its own. Unset, those aren't posted. |
+| `ANNOUNCE_EVENTS_PING_ROLE_ID` | No | A role pinged by each new event post. Unset, event posts ping no one. |
+| `ANNOUNCE_TASKS_PING_ROLE_ID` | No | A role pinged by each new task post. Unset, task posts ping no one. |
+| `ANNOUNCE_INTERVAL_MINUTES` | No | How often the bot asks the site what changed, for announcements and reminders, from 1 to 60 minutes. Defaults to 5. |
+| `REMIND_BEFORE_HOURS` | No | When the [reminders](#reminders) go out, in whole hours before each deadline, from 1 to 168, separated by commas. Defaults to `24,2`. |
+| `REMIND_PING_ROLE_ID` | No | A role the last reminder of a community task pings. Unset, reminders ping no one. |
 
 ## Logs
 
@@ -57,6 +67,9 @@ The bot writes one JSON object per line to stdout, which journald keeps on the V
 | --- | --- | --- |
 | `/ping` | Everyone | Answers only the caller with the gateway latency and the round trip of the reply |
 | `/umumkan` | Manage Server (Core Team) | Posts a message as the bot in a chosen channel, after a private preview |
+| `/event` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Shows the next three events from the site, to the whole channel once the switch is on |
+| `/tugas` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with the open tasks and their deadlines |
+| `/profil` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with a link to Profil on the site, and how to connect Discord there for a caller without the Member role |
 
 Commands live in `src/commands/`, one file each, listed in `src/commands/index.ts`. At every start the bot replaces its commands on the server named by `DISCORD_GUILD_ID` with that list, in one request:
 
@@ -65,6 +78,15 @@ Commands live in `src/commands/`, one file each, listed in `src/commands/index.t
 - **Within Discord's limits.** Only new commands count against the daily limit of 200 command creations per server; a restart with unchanged commands creates none.
 
 If registration fails, the bot logs it and keeps running with the commands Discord already has. A command used while it isn't known yet, for example during a release, is answered with a short apology.
+
+### Member commands
+
+- **`/event`** shows the next three events that haven't ended, from the site's API: each title linked to its program's page, the program, and its days in WIB, with one already running marked "sedang berlangsung". The whole channel sees it.
+- **`/tugas`** answers only the caller with up to ten open tasks, soonest deadline first: each title linked to the task on the dashboard and its deadline in WIB. A task past its deadline is marked **Terlambat**, since the site still takes late work, rather than hidden. Cohort roles don't exist in Discord yet (gdgoc-ipb-university/gdgoc-web#244), so it lists community tasks and says cohort tasks are on the dashboard. Once the bot can tell a caller's cohort from their roles, that cohort's tasks for their role come first ([`src/commands/tugas.ts`](src/commands/tugas.ts), `cohortsOf`).
+- **`/profil`** answers only the caller with a link to Profil (`SITE_URL/dashboard/profil`). A caller without the Member role (`MEMBER_ROLE_ID`), or anyone while that's unset, also reads how to connect Discord there.
+- **When the site fails**, only the caller reads it: try again shortly when the site is down, slow or rate-limited (in how many seconds, when the site says), or tell staff when the key or the site's answer is wrong. The log says why (`could not read the site`, with its `kind`). What the commands show comes from the site or the client's cache within its `max-age`, never an older copy.
+- **Without the site API** (`SITE_API_URL` and `SITE_API_KEY` unset), `/event` and `/tugas` aren't registered, and the bot logs it at start.
+- **Staff only for now.** The bot reads the site's staging deployment while the site's production release is on hold, and nothing from it should reach the whole server. So while `MEMBER_COMMANDS_PUBLIC` is off, the default, the member commands are registered with the default permission Manage Server, like `/umumkan`, the bot checks it again (Administrator includes it), and every answer is only for the caller. Set it to `true` once the bot reads production.
 
 ### `/umumkan`
 
@@ -108,6 +130,48 @@ Both show [`content/posts/banner.png`](content/posts/banner.png) (1360×480), th
 - **At every start**, once connected, the bot edits its messages whose cards changed, posts the missing ones and leaves equal ones alone. It finds them through `~/.local/state/gdgoc-bot/posts.json` (under `$XDG_STATE_HOME` when set), which lists each post's channel, message ids and the sha256 of the banner it uploaded: a text change keeps the uploaded banner, uploading it again only if Discord stops showing it, and a new banner file is uploaded again. Without that file it looks through the channel's last 1,000 messages for its own that start with the first section title of one of the post's messages: as their first card's title or, for the plain-text posts from before #22, as a heading on their first line. Its other messages in `#announcements` are left alone, and the banner is uploaded once more, since the bot can't tell which one is shown. If the channel is longer and nothing matches, it logs an error rather than post twice.
 - **Never anyone else's.** The bot never deletes or pins a message, and never edits one it didn't write. When a post needs fewer messages than before, the extra ones lose their cards and are blanked, and are reused if it grows again; delete them by hand if they're in the way.
 - A post whose variable is unset is skipped with a log line. Missing permissions or an unknown channel are logged per post, and the bot keeps running.
+
+## Announcements
+
+The bot posts what's new on the site. Every `ANNOUNCE_INTERVAL_MINUTES` (5 by default) it asks the [site API](#site-api)'s `/bot/v1/changes` for the events and tasks that changed since its last poll ([`src/announce/`](src/announce/)).
+
+- **Where.** New events go to `ANNOUNCE_EVENTS_CHANNEL_ID`. New tasks go to their cohort's channel once the site gives cohorts one (gdgoc-ipb-university/gdgoc-web#244), and to `ANNOUNCE_TASKS_CHANNEL_ID` otherwise. A kind whose channel is unset isn't posted. With neither set, or without the site API, the bot doesn't poll.
+- **Cards.** One embed per item, in the posts' colors. An event is blue: its title linked to its program's page, the program, its days in WIB and its note. A task is green: its title linked to the task, its cohort and its deadline in WIB.
+- **Pings.** None, unless `ANNOUNCE_EVENTS_PING_ROLE_ID` or `ANNOUNCE_TASKS_PING_ROLE_ID` is set. Then a new post of that kind mentions the role on its first line, and only that role is notified. Edits notify no one.
+- **What's new.** The first poll on a new store only notes the site's clock, so nothing that already exists is posted. After that, a task published since the last poll is new; a task that only changed is posted nowhere unless the bot posted it before. An event comes only when a release of the site adds it or changes its dates or text, so the bot posts any it hasn't yet, unless it's already over.
+- **Exactly once.** The [store](#store) keeps each post by its item's id, and the cursor for the next poll. Polls overlap by 10 seconds and a restart carries on from the kept cursor, but an item already posted is never posted again.
+- **Edits.** When an item the bot posted changes and its card with it (title, days, deadline, program or cohort), the bot edits its post. It never deletes one, also when a task closes, and a post someone deleted stays deleted.
+- **Failures.** A site outage, a rate limit or a post Discord refuses is logged, and the poll runs again after the interval, or after the site's `Retry-After` when that is longer. The cursor moves on only when every item of a poll went through, so a failed post comes again. Nothing here stops the bot or touches its commands and posts.
+- **Logs.** `announcement posted` and `announcement edited` with the kind, the item's id, the channel and the message, never the title.
+
+## Reminders
+
+The bot reminds members of task deadlines ([`src/remind/`](src/remind/)), by default 24 and 2 hours before each one (`REMIND_BEFORE_HOURS`).
+
+- **Schedule.** Every `ANNOUNCE_INTERVAL_MINUTES` the bot reads the site's open tasks (`/bot/v1/tasks`, the whole list) and keeps one reminder per task and per hour count in the [store](#store). A moved deadline cancels the pending reminders and schedules new ones. A task no longer in the list, closed early or removed, has its pending reminders cancelled. A reminder whose time has already passed when its task or deadline appears isn't sent.
+- **On time.** Between reads the bot wakes for the next reminder at its time, reads the open tasks once more, and sends it if the task still has that deadline. When the site doesn't answer then, it sends from the schedule as last read.
+- **Once.** A sent reminder stays recorded as sent, and is never sent again, however often the site is read or the bot restarts. A deadline that moves again gets reminders of its own.
+- **Restarts.** The schedule is kept in the store. A reminder missed by less than an hour while the bot was down is still sent, saying how long is left; an older one is skipped with a log line, and none goes out after its deadline.
+- **Where.** The task's cohort channel when the site gives one (gdgoc-ipb-university/gdgoc-web#244), else `ANNOUNCE_TASKS_CHANNEL_ID`, like the task announcements. While that is unset, there are no reminders.
+- **Card.** "Pengingat tenggat" above the title linked to the task, then its cohort, the deadline in WIB and the time left: yellow, and red for the last reminder. It never says who has or hasn't submitted; the site doesn't tell the bot.
+- **Pings.** Only the last reminder pings, and only a role the bot knows: `REMIND_PING_ROLE_ID` for community tasks. Cohort roles don't exist in Discord yet, so cohort reminders ping no one for now.
+- **Logs.** `reminder sent` with the task's id, the hours and the message link; `reminder cancelled` with the reason; `reminder skipped`; `could not send a reminder`, tried again at the next read within the hour.
+
+## Site API
+
+The bot reads events, tasks, programs and cohorts from the site's read-only bot API (gdgoc-ipb-university/gdgoc-web#259), described in gdgoc-web's `docs/BOT_API.md`. It never writes to the site. [`src/site/api.ts`](src/site/api.ts) is the client:
+
+- **Checked.** Every response is checked field by field against that document before anything uses it. A response that doesn't match is an error, never half used, and fields the document doesn't list are dropped.
+- **Errors.** A wrong key (401), the rate limit (429, with `Retry-After`), a deployment without the key (503), other server errors, no answer within 5 seconds, a network failure and a malformed response each throw a `SiteApiError` with its own `kind`. Error messages name the endpoint and the field, never a value or the key.
+- **Cache.** Lists are kept in memory for as long as the site's `Cache-Control: max-age` allows, a minute today, and never past it, so nothing older is shown as current. A failed request doesn't fall back to an older copy. `/changes` isn't cached.
+
+## Store
+
+What the bot has to remember between starts lives in one SQLite file, `~/.local/state/gdgoc-bot/store.db` (under `$XDG_STATE_HOME` when set), next to `posts.json`. [`src/store/store.ts`](src/store/store.ts) opens it with Node's built-in `node:sqlite`, so there is no native module to build or match to the VM's Node, and gives each table typed functions.
+
+- **Migrations.** `MIGRATIONS` lists the schema in order. At start the bot applies the ones the file doesn't have yet, each in a transaction, and `PRAGMA user_version` counts them. Only ever append one; a released migration never changes.
+- **A newer file** is refused rather than guessed at: after a rollback to a release with fewer migrations, the features that use the store stay off until the newer release is back. The rest of the bot runs as usual.
+- **Tables.** `announcements`: the posts the bot made for site events and tasks (#4), keyed on the item, with the message and the version it shows. `cursors`: how far the bot has read the site's changes. `reminders` (#5): one row per task, hours before and deadline, with its send time, what it shows, its channel and whether it is pending, sent, skipped or cancelled.
 
 ## Health
 

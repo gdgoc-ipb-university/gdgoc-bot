@@ -1,4 +1,5 @@
 import { Events, REST, Status, type Client } from "discord.js";
+import { startAnnouncements, type Announcements } from "./announce/schedule.ts";
 import { createClient } from "./client.ts";
 import { createCommands } from "./commands/index.ts";
 import type { Command } from "./commands/types.ts";
@@ -8,6 +9,9 @@ import { createInteractionHandler } from "./interactions.ts";
 import type { Logger } from "./log.ts";
 import { syncPosts } from "./posts/sync.ts";
 import { registerCommands, type Registrar } from "./register.ts";
+import { startReminders, type Reminders } from "./remind/schedule.ts";
+import { createSiteApi, type SiteApi } from "./site/api.ts";
+import { openStore, type Store } from "./store/store.ts";
 
 export interface BotOptions {
   config: Config;
@@ -16,7 +20,9 @@ export interface BotOptions {
   client?: Client;
   rest?: Registrar;
   commands?: readonly Command[];
+  siteApi?: SiteApi;
   postsStateFile?: string;
+  storeFile?: string;
 }
 
 export interface RunningBot {
@@ -25,19 +31,34 @@ export interface RunningBot {
 
 /**
  * Starts the health endpoint, registers the slash commands and logs in. Once connected,
- * it brings the rules and the welcome post up to date.
+ * it brings the rules and the welcome post up to date and starts the announcements and
+ * the deadline reminders.
  *
  * Only one copy may run: every copy that logs in receives every event, so two would
  * both answer each mention and race to answer each command. The health port is bound
  * first, so a second copy on the same host stops before it connects to Discord.
  */
 export async function startBot(options: BotOptions): Promise<RunningBot> {
-  const { config, log, client = createClient(), commands = createCommands(config) } = options;
+  const { config, log, client = createClient() } = options;
+  // One client, so the commands, the announcements and the reminders share its cache.
+  const siteApi = options.siteApi ?? (config.siteApi && createSiteApi(config.siteApi));
+  const commands = options.commands ?? createCommands(config, siteApi);
   const rest = options.rest ?? new REST().setToken(config.discordBotToken);
   const startedAt = Date.now();
 
   const health = await startHealthServer(config.healthPort, () => readHealth(client, startedAt));
   log.info("health endpoint listening", { host: HEALTH_HOST, port: health.port });
+
+  if (!siteApi) log.info("site api not configured, so /event, /tugas, announcements and reminders are off");
+  const store = siteApi ? announcementsStore(config, log, options.storeFile) : undefined;
+  // Reminders go where task announcements go, so they need the tasks channel.
+  const remindersOn = store !== undefined && config.announce.tasksChannelId !== undefined;
+  if (store) {
+    if (remindersOn) log.info("reminders on", { beforeHours: config.remind.beforeHours });
+    else log.info("reminders are off: ANNOUNCE_TASKS_CHANNEL_ID isn't set");
+  }
+  let announcements: Announcements | undefined;
+  let reminders: Reminders | undefined;
 
   client.once(Events.ClientReady, (ready) => {
     log.info("connected to discord", { guilds: ready.guilds.cache.size });
@@ -46,6 +67,14 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
     }
     // In the background, so commands are answered meanwhile. It logs its own failures.
     void syncPosts({ client: ready, config, log, stateFile: options.postsStateFile });
+    if (siteApi && store) {
+      const intervalMs = config.announce.intervalMinutes * 60_000;
+      announcements = startAnnouncements({ client: ready, siteApi, store, config: config.announce, log, intervalMs });
+      if (remindersOn) {
+        const targets = { ...config.remind, tasksChannelId: config.announce.tasksChannelId };
+        reminders = startReminders({ client: ready, siteApi, store, config: targets, log, syncIntervalMs: intervalMs });
+      }
+    }
   });
   client.on(Events.ShardDisconnect, (event, shardId) => log.warn("gateway disconnected", { shardId, code: event.code }));
   client.on(Events.ShardReconnecting, (shardId) => log.info("gateway reconnecting", { shardId }));
@@ -69,15 +98,36 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
     await client.login(config.discordBotToken);
   } catch (error) {
     await health.close();
+    store?.close();
     throw error;
   }
 
   return {
     async stop() {
+      await announcements?.stop();
+      await reminders?.stop();
       await client.destroy();
       await health.close();
+      store?.close();
     },
   };
+}
+
+/** The store, when announcements are on. Off, the log says why, and the rest of the bot runs. */
+function announcementsStore(config: Config, log: Logger, file: string | undefined): Store | undefined {
+  const { eventsChannelId, tasksChannelId, intervalMinutes } = config.announce;
+  if (!eventsChannelId && !tasksChannelId) {
+    log.info("announcements and reminders are off: neither ANNOUNCE_EVENTS_CHANNEL_ID nor ANNOUNCE_TASKS_CHANNEL_ID is set");
+    return undefined;
+  }
+  try {
+    const store = openStore(file);
+    log.info("announcements on", { eventsChannelId, tasksChannelId, intervalMinutes });
+    return store;
+  } catch (error) {
+    log.error("could not open the store, so announcements and reminders are off", { error });
+    return undefined;
+  }
 }
 
 export function readHealth(client: Client, startedAt: number, now = Date.now()): Health {

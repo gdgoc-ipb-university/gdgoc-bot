@@ -1,0 +1,203 @@
+import { describe, expect, it, vi } from "vitest";
+import { SiteApiError, createSiteApi, parseMaxAge, parseRetryAfter, type SiteApiOptions } from "./api.ts";
+import { EXAMPLE, SERVER_TIME } from "./test-examples.ts";
+
+const BASE = "https://example-deployment.convex.site";
+const KEY = "test-read-key";
+const LIST_CACHE = "private, max-age=60";
+
+type Answer = { status?: number; body?: unknown; headers?: Record<string, string> };
+
+/** A fetch that answers each request with the next answer, or the last one again. */
+function setup(answers: Answer[], options: Partial<SiteApiOptions> = {}) {
+  let time = SERVER_TIME;
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    const answer = answers[Math.min(calls.length, answers.length) - 1] ?? {};
+    const body = typeof answer.body === "string" ? answer.body : JSON.stringify(answer.body ?? {});
+    return new Response(body, { status: answer.status ?? 200, headers: { "Cache-Control": "no-store", ...answer.headers } });
+  });
+  const api = createSiteApi({ url: BASE, key: KEY, fetch, now: () => time, ...options });
+  return { api, fetch, calls, advance: (ms: number) => (time += ms) };
+}
+
+const ok = (body: unknown, cache = LIST_CACHE): Answer => ({ body, headers: { "Cache-Control": cache } });
+
+async function failure(promise: Promise<unknown>): Promise<SiteApiError> {
+  const error = await promise.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  if (!(error instanceof SiteApiError)) throw new Error(`expected a SiteApiError, got ${String(error)}`);
+  return error;
+}
+
+describe("createSiteApi", () => {
+  it("asks for each list with the key and returns it as the document describes it", async () => {
+    const { api, calls } = setup([
+      ok({ programs: [EXAMPLE.program], serverTime: SERVER_TIME }),
+      ok({ events: [EXAMPLE.event], serverTime: SERVER_TIME }),
+      ok({ cohorts: [EXAMPLE.cohort], serverTime: SERVER_TIME }),
+      ok({ tasks: [EXAMPLE.task], serverTime: SERVER_TIME }),
+    ]);
+    expect(await api.programs()).toEqual({ programs: [EXAMPLE.program], serverTime: SERVER_TIME });
+    expect(await api.events()).toEqual({ events: [EXAMPLE.event], serverTime: SERVER_TIME });
+    expect(await api.cohorts()).toEqual({ cohorts: [EXAMPLE.cohort], serverTime: SERVER_TIME });
+    expect(await api.tasks()).toEqual({ tasks: [EXAMPLE.task], serverTime: SERVER_TIME });
+
+    expect(calls.map((call) => call.url)).toEqual(
+      ["programs", "events", "cohorts", "tasks"].map((name) => `${BASE}/bot/v1/${name}`),
+    );
+    expect(calls[0]?.init.headers).toEqual({ Authorization: `Bearer ${KEY}`, Accept: "application/json" });
+    expect(calls[0]?.init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("asks for changes since a time", async () => {
+    const changes = { since: 1, next: SERVER_TIME - 10_000, tasks: [EXAMPLE.task], events: [EXAMPLE.event], serverTime: SERVER_TIME };
+    const { api, calls } = setup([ok(changes, "no-store")]);
+    expect(await api.changes(1)).toEqual(changes);
+    expect(calls[0]?.url).toBe(`${BASE}/bot/v1/changes?since=1`);
+    await expect(api.changes(-1)).rejects.toThrow(RangeError);
+    await expect(api.changes(1.5)).rejects.toThrow(RangeError);
+  });
+
+  it("drops fields the document doesn't list, and freezes what it returns", async () => {
+    const { api } = setup([ok({ tasks: [{ ...EXAMPLE.task, description: "secret" }], serverTime: SERVER_TIME, extra: 1 })]);
+    const { tasks } = await api.tasks();
+    expect(tasks[0]).toEqual(EXAMPLE.task);
+    expect(Object.isFrozen(tasks)).toBe(true);
+    expect(Object.isFrozen(tasks[0])).toBe(true);
+  });
+
+  it("reuses a list for as long as max-age allows, and no longer", async () => {
+    const { api, fetch, advance } = setup([ok({ events: [], serverTime: SERVER_TIME })]);
+    await api.events();
+    advance(59_999);
+    await api.events();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    advance(1);
+    await api.events();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again every time when the site says not to store", async () => {
+    const { api, fetch } = setup([ok({ events: [], serverTime: SERVER_TIME }, "no-store")]);
+    await api.events();
+    await api.events();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("never falls back to an expired copy when the site fails", async () => {
+    const { api, advance } = setup([ok({ events: [EXAMPLE.event], serverTime: SERVER_TIME }), { status: 502 }]);
+    await api.events();
+    advance(60_000);
+    expect((await failure(api.events())).kind).toBe("server");
+  });
+
+  it.each([
+    [401, "unauthorized"],
+    [503, "unavailable"],
+    [500, "server"],
+    [502, "server"],
+    [404, "request"],
+  ] as const)("turns %i into a %s error", async (status, kind) => {
+    const { api } = setup([{ status, body: { error: "x" } }]);
+    const error = await failure(api.tasks());
+    expect(error).toMatchObject({ kind, status, endpoint: "/bot/v1/tasks", message: `/bot/v1/tasks answered ${status}` });
+  });
+
+  it("reads Retry-After from a 429", async () => {
+    const { api } = setup([{ status: 429, body: { error: "rate_limited" }, headers: { "Retry-After": "7" } }]);
+    expect(await failure(api.tasks())).toMatchObject({ kind: "rate_limited", status: 429, retryAfterMs: 7000 });
+  });
+
+  it("doesn't cache an error", async () => {
+    const { api, fetch } = setup([{ status: 503 }, ok({ tasks: [], serverTime: SERVER_TIME })]);
+    await failure(api.tasks());
+    expect(await api.tasks()).toEqual({ tasks: [], serverTime: SERVER_TIME });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["not JSON", "<html>", "answered with something other than JSON"],
+    ["missing a list", { serverTime: SERVER_TIME }, "tasks is not an array"],
+    ["missing serverTime", { tasks: [] }, "serverTime is not a number"],
+    ["a field of the wrong type", { tasks: [{ ...EXAMPLE.task, dueAt: "soon" }], serverTime: SERVER_TIME }, "tasks[0].dueAt is not a number"],
+    ["an unknown kind", { tasks: [{ ...EXAMPLE.task, kind: "quiz" }], serverTime: SERVER_TIME }, "tasks[0].kind is not one of regular, flag"],
+    ["a link that isn't http(s)", { tasks: [{ ...EXAMPLE.task, url: "javascript:alert(1)" }], serverTime: SERVER_TIME }, "tasks[0].url is not an http(s) URL"],
+    ["a bad cohort", { tasks: [{ ...EXAMPLE.task, cohort: { id: "c", name: "n" } }], serverTime: SERVER_TIME }, "tasks[0].cohort.roles is not an array"],
+    ["an array instead of an object", [], "the response is not an object"],
+  ])("refuses a response %s, naming the field but not its value", async (_, body, detail) => {
+    const { api, fetch } = setup([ok(body)]);
+    const error = await failure(api.tasks());
+    expect(error.kind).toBe("invalid");
+    expect(error.message).toContain(detail);
+    expect(error.message).not.toMatch(/soon|quiz|javascript|<html>/);
+    // Nothing of a refused response is kept: the next call asks again.
+    await failure(api.tasks());
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("checks the events' days", async () => {
+    const { api } = setup([ok({ events: [{ ...EXAMPLE.event, start: "17/01/2027" }], serverTime: SERVER_TIME })]);
+    expect((await failure(api.events())).message).toContain("events[0].start is not a YYYY-MM-DD day");
+  });
+
+  it("gives up after the timeout", async () => {
+    const fetch = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason as Error));
+        }),
+    );
+    const { api } = setup([], { fetch, timeoutMs: 20 });
+    expect(await failure(api.events())).toMatchObject({ kind: "timeout", message: "/bot/v1/events did not answer within 20 ms" });
+  });
+
+  it("says when the site can't be reached", async () => {
+    const fetch = vi.fn(async () => Promise.reject(new TypeError("fetch failed")));
+    const { api } = setup([], { fetch });
+    const error = await failure(api.programs());
+    expect(error).toMatchObject({ kind: "network", message: "/bot/v1/programs could not be reached" });
+    expect(error.cause).toBeInstanceOf(TypeError);
+  });
+
+  it("never puts the key in an error", async () => {
+    for (const status of [401, 429, 500, 503]) {
+      const { api } = setup([{ status }]);
+      const error = await failure(api.tasks());
+      expect(`${error.message} ${String(error.stack)}`).not.toContain(KEY);
+    }
+  });
+});
+
+describe("parseMaxAge", () => {
+  it.each([
+    ["private, max-age=60", 60],
+    ["max-age=300", 300],
+    ["MAX-AGE=5, private", 5],
+    ["no-store", 0],
+    ["max-age=60, no-cache", 0],
+    ["private", 0],
+    ["max-age=abc", 0],
+    [null, 0],
+  ])("reads %j as %i seconds", (header, seconds) => {
+    expect(parseMaxAge(header)).toBe(seconds);
+  });
+});
+
+describe("parseRetryAfter", () => {
+  const now = Date.parse("2026-11-12T03:00:00Z");
+  it.each([
+    ["7", 7000],
+    ["0", 0],
+    ["Thu, 12 Nov 2026 03:00:30 GMT", 30_000],
+    ["Thu, 12 Nov 2026 02:59:00 GMT", 0],
+    ["soon", undefined],
+    ["", undefined],
+    [null, undefined],
+  ])("reads %j as %j ms", (header, ms) => {
+    expect(parseRetryAfter(header, now)).toBe(ms);
+  });
+});

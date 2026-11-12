@@ -69,11 +69,20 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `DISCORD_CLIENT_ID`: the application id.
 - `DISCORD_GUILD_ID`: the chapter server.
 - `SITE_URL=https://www.gdgocipb.com`: the production site, not staging, because this is the chapter's live bot.
-- `BOT_READ_KEY`: leave it out until gdgoc-ipb-university/gdgoc-web#259 ships.
+- `SITE_API_URL` and `SITE_API_KEY`: the site's bot API, described in gdgoc-web's `docs/BOT_API.md`. The URL is a Convex deployment's `.convex.site` origin, and the key is the `BOT_READ_KEY` set on that deployment. While the site's production release is on hold (decided on 12 November 2026), use the development deployment's, which backs staging, and keep `MEMBER_COMMANDS_PUBLIC` off; once the site releases, switch to production's `https://adamant-lobster-969.convex.site` and its key. Leave both out to keep the features that read the site off.
 - `HEALTH_PORT`: only if 3110 is taken.
 - `RULES_CHANNEL_ID=1570045531567300641`: `#「📰」rules`, for the rules post.
 - `WELCOME_CHANNEL_ID=1570108793042378853`: `#「📢」announcements`, for the welcome post.
 - `STAFF_LOG_CHANNEL_ID`: optional, a staff-only channel where `/umumkan` sends are logged too. Leave it out to keep them in the journal only.
+- `MEMBER_COMMANDS_PUBLIC`: leave it out, or `false`, while `SITE_API_URL` is the development deployment's, so `/event`, `/tugas` and `/profil` stay with Manage Server and staging data never reaches the whole server. Set `true` once the bot reads production.
+- `MEMBER_ROLE_ID=1570125291073048617`: "Member Team", the role the site manages, for `/profil`.
+- `ANNOUNCE_EVENTS_CHANNEL_ID=1570312647302320218` and `ANNOUNCE_TASKS_CHANNEL_ID=1570312647302320218`: `#bot-testing` for both while the bot reads the development deployment (decided on #4, 12 November 2026). Event posts move to `#「📢」announcements` (`1570108793042378853`) once it reads production; task posts go to their cohort's channel once the site creates them (gdgoc-ipb-university/gdgoc-web#244), without a change here.
+- `ANNOUNCE_EVENTS_PING_ROLE_ID` and `ANNOUNCE_TASKS_PING_ROLE_ID`: leave them out until there are roles to ping, such as the "Kabar …" roles.
+- `ANNOUNCE_INTERVAL_MINUTES`: only to poll the site more or less often than every 5 minutes. Reminders read the site at the same interval.
+- `REMIND_BEFORE_HOURS`: only to remind at other times than 24 and 2 hours before each deadline. Reminders go where task announcements go, so they're on while `ANNOUNCE_TASKS_CHANNEL_ID` is set.
+- `REMIND_PING_ROLE_ID`: leave it out until there is a role for community task reminders to ping.
+
+In each announcement channel, and in cohort channels once the site creates them, the bot needs View Channel, Send Messages and Embed Links, and Mention @everyone, @here, and All Roles to ping a role that isn't mentionable.
 
 In both post channels the bot needs View Channel, Send Messages, Embed Links, Attach Files (for the banner) and Read Message History. Both are read-only for `@everyone`, so each has a permission overwrite that allows the bot's role to send. The README's "Posts" describes what the bot does there.
 
@@ -121,8 +130,11 @@ The update log ends with `deployed <commit>; the bot is connected`, and health a
 - **Upgrading Node.** Change the `PATH` line in both service units, install them again, then update now. The version is pinned in the units, not taken from nvm's default.
 - **Exit 78.** The bot refused its configuration or Discord refused the token, and systemd doesn't restart it. The log says which. Fix the environment file, then restart.
 - **Restart delay.** Any other exit restarts the bot after 15 seconds, growing to 10 minutes on repeated failures. Discord allows a token 1,000 gateway logins a day and resets it past that, which would also break the website's Discord features, so a crash loop must stay slow.
-- **Rolling back.** Revert the change on `main` and release again. In an emergency, stop the timer (`systemctl --user stop gdgoc-bot-update.timer`), `git -C ~/gdgoc-bot reset --hard <good commit>`, run `pnpm install --frozen-lockfile && pnpm build` there with Node 24 on `PATH`, and restart the bot. Start the timer again once `release` holds the fix, or it will deploy `release` on its next run.
+- **Rolling back.** Revert the change on `main` and release again. A release that added a migration to the store (`~/.local/state/gdgoc-bot/store.db`) leaves it newer than the code before it: that code refuses the store and runs without the features that use it. In an emergency, stop the timer (`systemctl --user stop gdgoc-bot-update.timer`), `git -C ~/gdgoc-bot reset --hard <good commit>`, run `pnpm install --frozen-lockfile && pnpm build` there with Node 24 on `PATH`, and restart the bot. Start the timer again once `release` holds the fix, or it will deploy `release` on its next run.
 - **Rotating the token.** Reset it in the Discord developer portal, then set it in the environment file and restart, and set it on both of gdgoc-web's Convex deployments.
 - **Posts.** At every start the bot brings the rules and the welcome post up to date and logs `post synced` with what it posted and edited and whether it uploaded the banner (`bannerUploaded`), or `could not sync post` with the reason. `~/.local/state/gdgoc-bot/posts.json` remembers their message ids and the banner's sha256; if it's lost, the bot finds the posts by their first card's title and uploads the banner once more.
+- **Announcements.** At start the bot logs `announcements on` with its channels, or why they're off. Each post logs `announcement posted` with the item and the message link: `journalctl --user -u gdgoc-bot -o cat | grep announcement`. `could not read the site's changes` and `could not post an announcement` say what failed; the next poll tries again.
+- **Reminders.** At start the bot logs `reminders on` with the hours, or why they're off. `journalctl --user -u gdgoc-bot -o cat | grep reminder` shows each one sent, cancelled or skipped.
+- **Starting announcements over.** Stop the bot and delete `~/.local/state/gdgoc-bot/store.db`. The next start posts nothing that already exists and no longer edits the earlier posts. The reminders are scheduled again from the open tasks, and those whose time has passed aren't sent. Delete it when the bot switches from the development deployment to production, so staging items are forgotten.
 - **Who sent what.** Every `/umumkan` send logs `announcement sent` with the sender's id, the channel id and the message link: `journalctl --user -u gdgoc-bot -o cat | grep 'announcement sent'`.
 - **Commands missing in Discord.** If the bot's log says `could not register slash commands` with `Missing Access`, the bot was added without the `applications.commands` scope. Open `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands` and pick the chapter server again.
