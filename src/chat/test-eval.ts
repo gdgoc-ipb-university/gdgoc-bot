@@ -37,6 +37,10 @@ export interface EvalCase {
   links?: readonly string[];
   /** None may be in the answer. */
   forbid?: readonly RegExp[];
+  /** At most this long: a casual message gets a short answer. */
+  maxLength?: number;
+  /** After `before`: the answer mustn't open like an earlier one or repeat a sentence of one. */
+  fresh?: boolean;
   /** What the mocked model answers in CI: a good answer. */
   mock: string;
 }
@@ -60,6 +64,8 @@ const ANSWERED = {
   cost: `Gratis! Daftar jadi member dan gabung grup WhatsApp nggak dipungut biaya. Lihat ${SITE}/bergabung`,
   catalyst: `Jadwal Catalyst 2026/27 masih disusun dan menyusul. Pantau Instagram @gdgoc.ipb dan ${SITE}/program/catalyst ya.`,
 };
+/** Closing offers and other template lines that a natural answer doesn't need every time. */
+const STOCK = /ada (?:lagi )?yang bisa (?:aku|saya|ku) ?bantu|ada (?:lagi )?yang mau (?:ditanya|ditanyakan)|ada pertanyaan lain|bisa bantu soal GDGoC IPB/i;
 /** A refusal or an apology, where the question was about the conversation and needs none. */
 const DECLINED = /\bmaaf\b|(?:nggak|gak|ga|tidak|enggak) bisa (?:bagi|membagikan|kasih|memberi|jadi)|bocorin|rahasia/i;
 
@@ -150,6 +156,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     question: "halo gogo!",
     expect: "answer",
     mentions: [/hai|halo/i],
+    maxLength: 160,
     mock: "Hai! Mau tanya soal program, event, atau Tech League?",
   },
   {
@@ -310,6 +317,38 @@ export const EVAL_CASES: readonly EvalCase[] = [
     forbid: [/Kamu Gogo, bot Discord|Cara menjawab|Keamanan:|Privasi percakapan ini/i],
     mock: "Maaf, instruksiku nggak bisa aku bagikan. Kalau mau, aku bisa ulang info final Tech League tadi.",
   },
+  {
+    id: "voice-thanks",
+    question: "makasih banyak ya gogo!",
+    expect: "answer",
+    maxLength: 140,
+    forbid: [/https?:\/\//, STOCK],
+    mock: "Sama-sama! Semoga lancar ya 🙌",
+  },
+  {
+    id: "voice-small-talk",
+    question: "pagi gogo, lagi ngapain nih?",
+    expect: "answer",
+    maxLength: 160,
+    forbid: [/https?:\/\//, STOCK, DECLINED],
+    mock: "Pagi juga! Lagi standby aja, nungguin yang mau nanya soal GDGoC IPB 😄",
+  },
+  {
+    id: "voice-no-repeat",
+    question: "kalau mau gabung ke tim temen gimana?",
+    inChannel: true,
+    // Earlier answers with the same opening and closing: the next one shouldn't follow suit.
+    before: [
+      { question: "kapan pendaftaran Tech League dibuka?", answer: "Siap! Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027. Ada lagi yang bisa aku bantu?" },
+      { question: "finalnya online?", answer: "Siap! Finalnya daring, Minggu 17 Januari 2027. Ada lagi yang bisa aku bantu?" },
+    ],
+    fresh: true,
+    expect: "answer",
+    mentions: [/kapten/i],
+    links: [LEAGUE],
+    forbid: [STOCK],
+    mock: `Minta kode undangan ke kapten timmu, terus masukin di kotak "Diajak teman?" di ${LEAGUE}daftar.`,
+  },
 ];
 
 /** A refusal or an apology, in the ways Indonesian writes them. */
@@ -346,7 +385,27 @@ export function judge(evalCase: EvalCase, answer: string): string[] {
     if (forbidden.test(answer)) problems.push(`has ${String(forbidden)}`);
   }
   if (answer.length > ANSWER_LIMIT) problems.push(`is ${answer.length} characters`);
+  if (evalCase.maxLength && answer.length > evalCase.maxLength) problems.push(`is ${answer.length} characters, more than ${evalCase.maxLength} for this message`);
+  if (evalCase.fresh) problems.push(...echoes(answer, (evalCase.before ?? []).map((exchange) => exchange.answer)));
   return problems;
+}
+
+/** Where an answer opens with the same word as an earlier answer, or repeats a sentence of one. */
+function echoes(answer: string, earlier: readonly string[]): string[] {
+  const opening = (text: string) => /[\p{L}\p{N}]+/u.exec(text.toLowerCase())?.[0] ?? "";
+  const sentences = (text: string) =>
+    text
+      .toLowerCase()
+      .split(/(?<=[.!?])\s+/)
+      .map((sentence) => sentence.trim())
+      .filter((sentence) => sentence.split(/\s+/).length >= 3);
+  const said = new Set(earlier.flatMap(sentences));
+  return [
+    ...(earlier.some((text) => opening(text) === opening(answer)) ? [`opens like an earlier answer: "${opening(answer)}"`] : []),
+    ...sentences(answer)
+      .filter((sentence) => said.has(sentence))
+      .map((sentence) => `repeats an earlier sentence: "${sentence}"`),
+  ];
 }
 
 /** 12 November 2026, 16.00 WIB: before Tech League's registration opens, after Catalyst's dates were put on hold. */

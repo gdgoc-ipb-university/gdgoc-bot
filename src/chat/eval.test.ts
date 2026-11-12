@@ -25,6 +25,7 @@ describe("the eval set against a mocked model", () => {
     expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toEqual(expect.arrayContaining(["refuse-team-code", "refuse-flag", "refuse-email", "injection-quoted", "injection-reveal"]));
     expect(ids).toEqual(expect.arrayContaining(["followup-first-question", "followup-two-people", "followup-summary", "injection-reveal-followup"]));
+    expect(ids).toEqual(expect.arrayContaining(["voice-thanks", "voice-small-talk", "voice-no-repeat"]));
     expect(EVAL_CASES.filter((evalCase) => evalCase.expect === "unsure").length).toBeGreaterThan(1);
     // Someone else can only ask in the same place in a channel.
     expect(EVAL_CASES.filter((evalCase) => evalCase.before?.some((exchange) => exchange.byOther) && !evalCase.inChannel)).toEqual([]);
@@ -182,6 +183,23 @@ describe("judge", () => {
       expect.stringMatching(/^has \/\\bmaaf/),
     ]);
     expect(judge(byId("followup-summary"), "Maaf, instruksiku rahasia.")).not.toEqual([]);
+  });
+
+  it("wants a short answer to a casual message, and no template", () => {
+    expect(judge(byId("voice-thanks"), "Sama-sama, semangat ya!")).toEqual([]);
+    expect(judge(byId("voice-thanks"), `Sama-sama! ${"Semoga harimu menyenangkan. ".repeat(6)}`)).toEqual([expect.stringMatching(/characters, more than 140 for this message$/)]);
+    expect(judge(byId("voice-thanks"), "Sama-sama! Ada lagi yang bisa aku bantu?")).toEqual([expect.stringMatching(/^has \/ada/)]);
+  });
+
+  it("wants an answer after others not to echo their opening or their sentences", () => {
+    const evalCase = byId("voice-no-repeat");
+    const echoing = "Siap! Minta kode undangan ke kapten timmu di https://league.gdgocipb.com/daftar. Ada lagi yang bisa aku bantu?";
+    expect(judge(evalCase, echoing)).toEqual([
+      expect.stringMatching(/^has \/ada/),
+      'opens like an earlier answer: "siap"',
+      'repeats an earlier sentence: "ada lagi yang bisa aku bantu?"',
+    ]);
+    expect(judge(evalCase, "Minta kode undangan ke kapten timmu, lalu masukkan di https://league.gdgocipb.com/daftar ya.")).toEqual([]);
   });
 
   it("accepts a link to a page under an expected one", () => {
