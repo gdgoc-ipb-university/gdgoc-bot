@@ -92,6 +92,24 @@ describe("buildRequest", () => {
     expect(system).not.toMatch(/misalnya: "|bocorin soal/);
   });
 
+  it("asks for a relaxed, polite voice that fits the message, without templates", () => {
+    const { system } = buildRequest(INPUT);
+    for (const rule of [
+      "Tulis seperti orang ngobrol di Discord: bahasa Indonesia santai, hangat, dan sopan",
+      "Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan.",
+      "jangan menutup setiap jawaban dengan tawaran bantuan",
+      "jangan pakai kalimat template",
+      "Emoji boleh sesekali kalau pas dengan suasananya, paling banyak satu, dan tidak saat menolak",
+      "di server ini ada siswa SMA dan SMK. Tetap ramah dan menghormati siapa pun",
+      "Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya.",
+    ]) {
+      expect(system).toContain(rule);
+    }
+    expect(system).not.toContain("lalu tawarkan bantuan lain soal GDGoC IPB");
+    // The guards and the facts come after the voice, unchanged.
+    expect(system.indexOf("Gaya bicara:")).toBeLessThan(system.indexOf("Cara menjawab:"));
+  });
+
   it("says when the site's data is missing, rather than leave the model to guess", () => {
     const { system } = buildRequest({ ...INPUT, site: undefined });
     expect(system).toContain("<data_situs>\nData situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke https://www.example.com/program.\n</data_situs>");
