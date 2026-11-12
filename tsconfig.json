@@ -1,0 +1,21 @@
+{
+  // Type checking for everything, tests and config files included. The build uses
+  // tsconfig.build.json. Imports end in .ts, so `node src/index.ts` runs the source
+  // directly and tsc rewrites the extensions when it emits dist/.
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["es2024"],
+    "module": "nodenext",
+    "moduleResolution": "nodenext",
+    "types": ["node"],
+    "rewriteRelativeImportExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["src", "vitest.config.ts"]
+}
