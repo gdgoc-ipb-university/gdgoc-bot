@@ -1,3 +1,6 @@
+import { vi } from "vitest";
+import type { SiteApi, SiteCohort, SiteEvent, SiteProgram, SiteTask } from "./api.ts";
+
 /** The time in the examples of gdgoc-web's docs/BOT_API.md. */
 export const SERVER_TIME = 1794474000000;
 
@@ -9,7 +12,7 @@ export const EXAMPLE = {
     description: "Untuk tim yang ingin menguji karya di kompetisi nasional.",
     schedule: "Pendaftaran 7 Desember 2026 – 6 Januari 2027.",
     url: "https://league.example.com/",
-  },
+  } satisfies SiteProgram,
   event: {
     id: "tech-league/final-daring",
     program: "tech-league",
@@ -22,7 +25,7 @@ export const EXAMPLE = {
     endsAt: 1800205200000,
     url: "https://league.example.com/",
     updatedAt: null,
-  },
+  } satisfies SiteEvent,
   cohort: {
     id: "cohort-1",
     slug: "catalyst-2026",
@@ -30,7 +33,7 @@ export const EXAMPLE = {
     status: "active",
     roles: [{ key: "hipster", name: "Hipster" }],
     discordChannelId: null,
-  },
+  } satisfies SiteCohort,
   task: {
     id: "task-1",
     title: "Wireframe halaman utama",
@@ -41,5 +44,21 @@ export const EXAMPLE = {
     url: "https://www.example.com/dashboard/tugas/wireframe-halaman-utama",
     publishedAt: 1794470400000,
     updatedAt: 1794470400000,
-  },
+  } satisfies SiteTask,
 };
+
+/** A site API answering with these lists, or failing every call with `error`. */
+export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEvent[]; tasks?: SiteTask[]; error?: Error } = {}) {
+  const answer = <T>(value: T) =>
+    vi.fn(async () => {
+      if (lists.error) throw lists.error;
+      return value;
+    });
+  return {
+    programs: answer({ programs: lists.programs ?? [EXAMPLE.program], serverTime: SERVER_TIME }),
+    events: answer({ events: lists.events ?? [], serverTime: SERVER_TIME }),
+    cohorts: answer({ cohorts: [EXAMPLE.cohort], serverTime: SERVER_TIME }),
+    tasks: answer({ tasks: lists.tasks ?? [], serverTime: SERVER_TIME }),
+    changes: vi.fn(async (since: number) => ({ since, next: SERVER_TIME, tasks: [], events: [], serverTime: SERVER_TIME })),
+  } satisfies SiteApi;
+}

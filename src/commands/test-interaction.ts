@@ -1,4 +1,4 @@
-import { PermissionFlagsBits, PermissionsBitField, type ChatInputCommandInteraction } from "discord.js";
+import { MessageFlags, PermissionFlagsBits, PermissionsBitField, type ChatInputCommandInteraction } from "discord.js";
 import { vi } from "vitest";
 
 /** A slash command interaction with only what the handlers use, for tests. */
@@ -16,7 +16,13 @@ export function fakeInteraction(overrides: Record<string, unknown> = {}) {
       fake.replied = true;
       return { resource: { message: { createdTimestamp: 1_000_180 } } };
     }),
-    editReply: vi.fn(async () => undefined),
+    ephemeral: null as boolean | null,
+    deferReply: vi.fn(async (options: { flags?: number } = {}) => {
+      fake.deferred = true;
+      fake.ephemeral = ((options.flags ?? 0) & MessageFlags.Ephemeral) !== 0;
+    }),
+    editReply: vi.fn<(options: unknown) => Promise<undefined>>(async () => undefined),
+    deleteReply: vi.fn(async () => undefined),
     followUp: vi.fn(async () => undefined),
     ...overrides,
   };
