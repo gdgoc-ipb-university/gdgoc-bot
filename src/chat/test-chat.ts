@@ -1,0 +1,92 @@
+import { ChannelType, type Message, type MessageReplyOptions } from "discord.js";
+import { vi } from "vitest";
+import type { ChatConfig } from "../config.ts";
+import type { ChatModel, ModelAnswer } from "./gemini.ts";
+import type { Knowledge } from "./knowledge.ts";
+import type { ModelRequest } from "./prompt.ts";
+
+/** Made-up ids for the chat's tests. */
+export const IDS = {
+  bot: "111111111111111111",
+  guild: "222222222222222222",
+  channel: "333333333333333333",
+  otherChannel: "444444444444444444",
+  author: "555555555555555555",
+  dm: "666666666666666666",
+  thread: "777777777777777777",
+};
+
+export const CHAT_CONFIG: ChatConfig = { apiKey: "test-gemini-key", model: "gemini-test", channelIds: [IDS.channel], dms: false, dailyLimit: 100 };
+
+export const KNOWLEDGE: Knowledge = {
+  sections: [
+    { title: "Program GDGoC IPB", source: "https://www.example.com/program", text: "Study Jam terbuka untuk umum." },
+    { title: "Tech League", source: "https://league.example.com/", text: "Final daring 17 Januari 2027." },
+  ],
+  links: ["https://www.example.com/program", "https://league.example.com/", "https://www.instagram.com/gdgoc.ipb/"],
+};
+
+export interface FakeMessageOptions {
+  content?: string;
+  /** Where it was sent; `dm` and `thread` override the channel. */
+  channelId?: string;
+  guildId?: string;
+  dm?: boolean;
+  thread?: boolean;
+  mention?: boolean;
+  /** A reply to one of the bot's messages, which says this. */
+  replyTo?: string;
+  author?: { id?: string; bot?: boolean };
+  webhookId?: string;
+}
+
+/** Just enough of discord.js's Message for the chat, from a made-up member called budi_test. */
+export function fakeMessage(options: FakeMessageOptions = {}) {
+  const { content = `<@${IDS.bot}> kapan final Tech League?`, mention = true, replyTo } = options;
+  const channelId = options.dm ? IDS.dm : options.thread ? IDS.thread : (options.channelId ?? IDS.channel);
+  const replies: MessageReplyOptions[] = [];
+  const channel = {
+    type: options.dm ? ChannelType.DM : options.thread ? ChannelType.PublicThread : ChannelType.GuildText,
+    isThread: () => Boolean(options.thread),
+    parentId: options.thread ? IDS.channel : null,
+    sendTyping: vi.fn(async () => {}),
+  };
+  const message = {
+    content,
+    system: false,
+    webhookId: options.webhookId ?? null,
+    author: { id: options.author?.id ?? IDS.author, bot: options.author?.bot ?? false, username: "budi_test", globalName: "Budi Santoso" },
+    channelId,
+    guildId: options.dm ? null : (options.guildId ?? IDS.guild),
+    inGuild: () => !options.dm,
+    channel,
+    mentions: {
+      // A reply that pings the bot also lists it here; one that doesn't only has it as the replied user.
+      users: new Map(mention ? [[IDS.bot, {}]] : []),
+      repliedUser: replyTo === undefined ? null : { id: IDS.bot },
+    },
+    reference: replyTo === undefined ? null : { messageId: "888888888888888888" },
+    fetchReference: vi.fn(async () => ({ content: replyTo ?? "" })),
+    reply: vi.fn(async (reply: MessageReplyOptions) => {
+      replies.push(reply);
+      return {};
+    }),
+    client: { user: { id: IDS.bot, displayName: "Gogo" } },
+  };
+  return { message: message as unknown as Message, raw: message, replies, channel };
+}
+
+export type FakeAnswer = string | Error | { text: string; finishReason: string };
+
+/** A model that answers with the next text, or the last one again, or fails with an error. */
+export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 Januari 2027. https://league.example.com/"]) {
+  const requests: ModelRequest[] = [];
+  const answer = vi.fn(async (request: ModelRequest): Promise<ModelAnswer> => {
+    requests.push(request);
+    const next = answers[Math.min(requests.length, answers.length) - 1] ?? "";
+    if (next instanceof Error) throw next;
+    const { text, finishReason } = typeof next === "string" ? { text: next, finishReason: "STOP" } : next;
+    return { text, finishReason, promptTokens: 2000, answerTokens: 30 };
+  });
+  return { model: { answer } satisfies ChatModel, answer, requests };
+}
