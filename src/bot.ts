@@ -1,6 +1,6 @@
 import { Events, REST, Status, type Client } from "discord.js";
 import { createClient } from "./client.ts";
-import { commands as allCommands } from "./commands/index.ts";
+import { createCommands } from "./commands/index.ts";
 import type { Command } from "./commands/types.ts";
 import type { Config } from "./config.ts";
 import { HEALTH_HOST, startHealthServer, type Health } from "./health.ts";
@@ -32,7 +32,7 @@ export interface RunningBot {
  * first, so a second copy on the same host stops before it connects to Discord.
  */
 export async function startBot(options: BotOptions): Promise<RunningBot> {
-  const { config, log, client = createClient(), commands = allCommands } = options;
+  const { config, log, client = createClient(), commands = createCommands(config) } = options;
   const rest = options.rest ?? new REST().setToken(config.discordBotToken);
   const startedAt = Date.now();
 
