@@ -12,6 +12,10 @@ GDGoC IPB University (Google Developer Groups on Campus) adalah komunitas teknol
 💡 Diskusi teknologi di {channel:diskusi}, dan bagikan momen kegiatan di {channel:galeri-gdgoc}
 🎤 Acara online berlangsung di {channel:event-stage}
 
+## 🚩 Tantangan Discord
+Selamat, kamu menemukan flag tantangan Discord! Kirim flag di bawah ini lewat tugas tantangan Discord di [dashboard member](<https://www.gdgocipb.com/dashboard/tugas>) dan kumpulkan poin challenge-mu 🎉
+`GDGoCIPB{welcome-to-our-discord-server}`
+
 ## Program GDGoC IPB
 Kenali Catalyst, Tech League, Tech Support, dan program lainnya di <https://www.gdgocipb.com/program>
 
