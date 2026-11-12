@@ -30,6 +30,7 @@ describe("loadConfig", () => {
       logLevel: "info",
       rulesChannelId: undefined,
       welcomeChannelId: undefined,
+      staffLogChannelId: undefined,
     });
   });
 
@@ -41,6 +42,7 @@ describe("loadConfig", () => {
       LOG_LEVEL: "debug",
       RULES_CHANNEL_ID: "333333333333333333",
       WELCOME_CHANNEL_ID: "444444444444444444",
+      STAFF_LOG_CHANNEL_ID: "555555555555555555",
     });
     expect(config).toMatchObject({
       botReadKey: "read-key",
@@ -48,6 +50,7 @@ describe("loadConfig", () => {
       logLevel: "debug",
       rulesChannelId: "333333333333333333",
       welcomeChannelId: "444444444444444444",
+      staffLogChannelId: "555555555555555555",
     });
   });
 
@@ -80,6 +83,7 @@ describe("loadConfig", () => {
       LOG_LEVEL: "loud",
       RULES_CHANNEL_ID: "#rules",
       WELCOME_CHANNEL_ID: "1234",
+      STAFF_LOG_CHANNEL_ID: "staff-log",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -90,6 +94,7 @@ describe("loadConfig", () => {
       "LOG_LEVEL is not one of debug, info, warn, error",
       "RULES_CHANNEL_ID is not a Discord id",
       "WELCOME_CHANNEL_ID is not a Discord id",
+      "STAFF_LOG_CHANNEL_ID is not a Discord id",
     ]);
     expect(problems.join(" ")).not.toMatch(/secret-looking|test-token-value/);
   });

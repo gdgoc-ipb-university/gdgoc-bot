@@ -20,6 +20,7 @@ const config: Config = {
   logLevel: "debug",
   rulesChannelId: undefined,
   welcomeChannelId: undefined,
+  staffLogChannelId: undefined,
 };
 
 /** Just enough of discord.js's Client for startBot and readHealth. */
