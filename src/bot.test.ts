@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { Collection, Events, Status, type Client } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import { readHealth, startBot } from "./bot.ts";
+import { CHAT_CONFIG, fakeMessage, fakeModel } from "./chat/test-chat.ts";
+import type { ChatModel } from "./chat/gemini.ts";
 import { fakeInteraction } from "./commands/test-interaction.ts";
 import type { Command } from "./commands/types.ts";
 import type { Config } from "./config.ts";
@@ -54,7 +56,14 @@ class FakeClient extends EventEmitter {
 }
 
 async function setup(
-  options: { put?: () => Promise<unknown>; login?: () => Promise<string>; config?: Config; siteApi?: SiteApi; storeFile?: string } = {},
+  options: {
+    put?: () => Promise<unknown>;
+    login?: () => Promise<string>;
+    config?: Config;
+    siteApi?: SiteApi;
+    storeFile?: string;
+    chatModel?: ChatModel;
+  } = {},
 ) {
   const lines: string[] = [];
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
@@ -74,6 +83,7 @@ async function setup(
       siteApi: options.siteApi,
       postsStateFile,
       storeFile: options.storeFile ?? join(dirname(postsStateFile), "store.db"),
+      chatModel: options.chatModel,
     });
   const healthUrl = () => `http://127.0.0.1:${String(entries().find((entry) => entry.msg === "health endpoint listening")?.port)}/health`;
   return { client, rest, command, entries, start, healthUrl };
@@ -95,6 +105,7 @@ describe("startBot", () => {
       expect(entries().map((entry) => entry.msg)).toEqual([
         "health endpoint listening",
         "site api not configured, so /event, /tugas, announcements and reminders are off",
+        "the chat is off: neither CHAT_CHANNEL_IDS nor CHAT_DMS is set",
         "registered slash commands",
       ]);
       expect((await fetch(healthUrl())).status).toBe(503);
@@ -228,5 +239,33 @@ describe("startBot with announcements", () => {
     await bot.stop();
     expect(entries().find((entry) => entry.level === "error")?.msg).toBe("could not open the store, so announcements and reminders are off");
     expect(siteApi.changes).not.toHaveBeenCalled();
+  });
+});
+
+describe("startBot with the chat", () => {
+  const chatting: Config = { ...config, discordGuildId: "222222222222222222", chat: CHAT_CONFIG };
+
+  it("answers a mention in an allowed channel, and stops listening with the bot", async () => {
+    const { model, answer } = fakeModel(["Hai!"]);
+    const { client, entries, start } = await setup({ config: chatting, chatModel: model });
+    const bot = await start();
+    expect(entries().find((entry) => entry.msg === "chat on")).toMatchObject({ model: "gemini-test", channelIds: CHAT_CONFIG.channelIds, dms: false });
+    const fake = fakeMessage();
+    client.emit(Events.MessageCreate, fake.message);
+    await vi.waitFor(() => expect(fake.replies).toHaveLength(1));
+    await bot.stop();
+    client.emit(Events.MessageCreate, fakeMessage().message);
+    expect(answer).toHaveBeenCalledOnce();
+  });
+
+  it("runs without it when the store can't be opened", async () => {
+    const blocked = join(await mkdtemp(join(tmpdir(), "bot-")), "file");
+    await writeFile(blocked, "");
+    const { client, entries, start } = await setup({ config: chatting, chatModel: fakeModel().model, storeFile: join(blocked, "store.db") });
+    const bot = await start();
+    expect(client.login).toHaveBeenCalled();
+    expect(entries().find((entry) => entry.level === "error")?.msg).toBe("could not open the store, so the chat is off");
+    expect(client.listenerCount(Events.MessageCreate)).toBe(0);
+    await bot.stop();
   });
 });
