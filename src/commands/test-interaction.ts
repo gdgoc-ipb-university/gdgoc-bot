@@ -10,6 +10,8 @@ export function fakeInteraction(overrides: Record<string, unknown> = {}) {
     deferred: false,
     client: { ws: { ping: 42 } },
     isChatInputCommand: () => true,
+    isButton: () => false,
+    isModalSubmit: () => false,
     reply: vi.fn(async () => {
       fake.replied = true;
       return { resource: { message: { createdTimestamp: 1_000_180 } } };
