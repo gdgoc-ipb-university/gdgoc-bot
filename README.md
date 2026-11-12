@@ -15,9 +15,20 @@ It is the same Discord application and bot as the one the website, [gdgoc-web](h
 
 | Command | What it does |
 | --- | --- |
+| `pnpm dev` | Runs `src/` with Node directly, reading `.env`, and restarts on changes |
+| `pnpm start` | Runs the build in `dist/`, as the VM does |
 | `pnpm check` | ESLint, then TypeScript, as CI runs them |
 | `pnpm test` | Vitest, once. Discord is mocked, so no token is needed |
 | `pnpm build` | Compiles `src/` to `dist/`, leaving `dist/` as it was when there is a type error |
+
+## Running locally
+
+Never run the bot with the chapter's token: a second copy would answer every message twice ([ADR 0004](docs/decisions/0004-bot-runs-release-on-the-staging-vm.md)). Use your own application and a test server instead (see "Trying a change" in [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md)):
+
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application. Under **Bot**, reset and copy the token. No privileged intent is needed.
+2. Add its bot to a server you own: `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands`.
+3. Copy `.env.example` to `.env` and fill in the token, the application id, the test server's id and `SITE_URL`.
+4. Run `pnpm install`, then `pnpm dev`. The bot logs `connected to discord` and shows as online in the test server.
 
 ## Environment variables
 
@@ -36,6 +47,16 @@ The bot reads its settings from the environment and refuses to start, with exit 
 ## Logs
 
 The bot writes one JSON object per line to stdout, which journald keeps on the VM: `time`, `level`, `msg`, and fields such as the command name or an error. It never logs what members write, and a field named `content` is dropped as a last guard.
+
+## Health
+
+`GET http://127.0.0.1:<HEALTH_PORT>/health` answers `200` with `{"status":"ok","gatewayPingMs":…,"uptimeSeconds":…}` while the bot is connected to Discord's gateway, and `503` with `"starting"` or `"reconnecting"` otherwise. It listens on 127.0.0.1 only, for the host's own checks.
+
+## Only one copy
+
+Every copy that logs in with a token receives every event, so two copies would both answer each mention and race to answer each command. Only the VM runs the chapter's token. A second copy on the same host stops at start, because the health port is taken; a copy elsewhere can't be detected, so don't start one.
+
+The process exits with code 78 when the configuration or the token is refused, which the VM's systemd unit treats as "don't restart", since neither fixes itself. Any other exit is restarted with a growing delay: Discord allows a token 1,000 gateway logins a day and resets it past that, which would also cut off the website's use of it.
 
 ## Contributing
 
