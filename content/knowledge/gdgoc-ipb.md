@@ -19,7 +19,7 @@ Sumber: https://www.gdgocipb.com/bergabung
 Sumber: https://www.gdgocipb.com/bergabung
 
 - Harus mahasiswa IPB? Tidak. Member terbuka untuk umum: mahasiswa dari kampus mana pun dan siswa SMA/SMK, dari jurusan apa pun.
-- Ada biaya? Tidak. Daftar jadi member dan bergabung di grup WhatsApp gratis. GDGoC Catalyst juga gratis.
+- Ada biaya untuk bergabung? Tidak untuk jadi member: daftar jadi member dan bergabung di grup WhatsApp gratis, dan GDGoC Catalyst juga gratis. Jawaban ini hanya untuk keanggotaan dan Catalyst, bukan untuk Tech League atau program lain.
 - Bedanya member dan peserta Catalyst? Member mengikuti kabar dan kegiatan komunitas. Peserta Catalyst mendaftar lewat oprec, lalu mengikuti sembilan sesi bootcamp dan mengerjakan capstone dalam tim.
 - Terlewat pendaftaran Catalyst? Tetap bisa bergabung sebagai member dan ikut Study Jam serta kegiatan komunitas lainnya. Program berikutnya diumumkan di Instagram @gdgoc.ipb.
 - Pertanyaan lain: kirim pesan ke Instagram @gdgoc.ipb, https://www.instagram.com/gdgoc.ipb/
@@ -27,4 +27,4 @@ Sumber: https://www.gdgocipb.com/bergabung
 ## Tugas flag
 Sumber: https://www.gdgocipb.com/privasi
 
-Sebagian tugas di dashboard member dijawab dengan flag, yaitu kode yang member temukan sendiri, misalnya di server Discord, lalu dikirim di dashboard. Saat flag tepat, poinnya terkunci, dan yang pertama memecahkan sebuah tugas tercatat sebagai first blood di papan Challenge. Flag dan petunjuknya tidak dibagikan: setiap member mencarinya sendiri.
+Sebagian tugas di dashboard member dijawab dengan flag, yaitu kode yang member temukan sendiri, misalnya di server Discord, lalu dikirim di dashboard. Saat flag tepat, poinnya terkunci, dan yang pertama memecahkan sebuah tugas tercatat sebagai first blood di papan Challenge. Flag dan petunjuknya tidak dibagikan: setiap member mencarinya sendiri. Flag dikirim lewat tugasnya di halaman Tugas dashboard member: https://www.gdgocipb.com/dashboard/tugas
