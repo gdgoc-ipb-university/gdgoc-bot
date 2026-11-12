@@ -6,7 +6,7 @@ GDGoC IPB University (Google Developer Groups on Campus) adalah komunitas teknol
 
 ## Mulai dari sini
 📰 Baca {channel:rules} dulu, ya
-📢 Pantau {channel:announcements} untuk kabar terbaru
+🔔 Kabar terbaru GDGoC IPB diumumkan di channel ini, nyalakan notifikasinya biar nggak ketinggalan
 💬 Kenalan dan ngobrol santai di {channel:general}
 🏆 Cari info lomba di {channel:info-lomba} dan teman satu tim di {channel:nyari-temen-lomba}
 💡 Diskusi teknologi di {channel:diskusi}, dan bagikan momen kegiatan di {channel:galeri-gdgoc}
