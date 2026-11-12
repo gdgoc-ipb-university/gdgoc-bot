@@ -2,6 +2,8 @@ import { EventEmitter } from "node:events";
 import { Collection, Events, Status, type Client } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import { readHealth, startBot } from "./bot.ts";
+import { fakeInteraction } from "./commands/test-interaction.ts";
+import type { Command } from "./commands/types.ts";
 import type { Config } from "./config.ts";
 import { createLogger } from "./log.ts";
 
@@ -32,24 +34,27 @@ class FakeClient extends EventEmitter {
   }
 }
 
-async function setup(options: { login?: () => Promise<string> } = {}) {
+async function setup(options: { put?: () => Promise<unknown>; login?: () => Promise<string> } = {}) {
   const lines: string[] = [];
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
   const client = new FakeClient();
   if (options.login) client.login.mockImplementation(options.login);
+  const rest = { put: vi.fn(options.put ?? (async () => [])) };
+  const command: Command = { data: { name: "ping", description: "test" }, execute: vi.fn(async () => {}) };
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  const start = () => startBot({ config, log, client: client as unknown as Client });
+  const start = () => startBot({ config, log, client: client as unknown as Client, rest, commands: [command] });
   const healthUrl = () => `http://127.0.0.1:${String(entries().find((entry) => entry.msg === "health endpoint listening")?.port)}/health`;
-  return { client, entries, start, healthUrl };
+  return { client, rest, command, entries, start, healthUrl };
 }
 
 describe("startBot", () => {
-  it("serves health, then logs in with the token", async () => {
-    const { client, entries, start, healthUrl } = await setup();
+  it("serves health, registers the commands, then logs in with the token", async () => {
+    const { client, rest, entries, start, healthUrl } = await setup();
     const bot = await start();
     try {
+      expect(rest.put).toHaveBeenCalledOnce();
       expect(client.login).toHaveBeenCalledWith("test-token");
-      expect(entries().map((entry) => entry.msg)).toEqual(["health endpoint listening"]);
+      expect(entries().map((entry) => entry.msg)).toEqual(["health endpoint listening", "registered slash commands"]);
       expect((await fetch(healthUrl())).status).toBe(503);
 
       client.connect([config.discordGuildId]);
@@ -69,6 +74,22 @@ describe("startBot", () => {
     client.connect(["333333333333333333"]);
     await bot.stop();
     expect(entries().at(-1)).toMatchObject({ level: "warn", guildId: config.discordGuildId });
+  });
+
+  it("routes slash commands to their handler", async () => {
+    const { client, command, start } = await setup();
+    const bot = await start();
+    client.emit(Events.InteractionCreate, fakeInteraction());
+    await vi.waitFor(() => expect(command.execute).toHaveBeenCalledOnce());
+    await bot.stop();
+  });
+
+  it("still logs in when registration fails", async () => {
+    const { client, entries, start } = await setup({ put: () => Promise.reject(new Error("Missing Access")) });
+    const bot = await start();
+    expect(client.login).toHaveBeenCalledOnce();
+    expect(entries().find((entry) => entry.level === "error")).toMatchObject({ msg: "could not register slash commands" });
+    await bot.stop();
   });
 
   it("frees the health port when login fails", async () => {
