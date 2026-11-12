@@ -28,6 +28,13 @@ describe("the repository's knowledge", () => {
     expect(text).not.toMatch(/(?:\+62|\b0)8\d[\d -]{6,}/);
   });
 
+  it("keeps each program's fee with that program", async () => {
+    const sections = new Map((await readKnowledge()).sections.map((section) => [section.title, section.text]));
+    expect(sections.get("Pertanyaan umum soal bergabung")).toContain("Jawaban ini hanya untuk keanggotaan dan Catalyst, bukan untuk Tech League");
+    expect(sections.get("Tech League")).toContain("Biaya pendaftaran Tech League belum dicantumkan");
+    expect(sections.get("Tugas flag")).toContain("https://www.gdgocipb.com/dashboard/tugas");
+  });
+
   it("covers the programs, Tech League's timeline and the FAQ on /bergabung", async () => {
     const titles = (await readKnowledge()).sections.map((section) => section.title);
     expect(titles).toEqual(
