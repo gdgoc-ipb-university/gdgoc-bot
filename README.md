@@ -64,6 +64,21 @@ Commands live in `src/commands/`, one file each, listed in `src/commands/index.t
 
 If registration fails, the bot logs it and keeps running with the commands Discord already has. A command used while it isn't known yet, for example during a release, is answered with a short apology.
 
+## Posts
+
+The bot keeps two posts in the chapter server. Their text lives in the repository, so a change goes through a pull request and reaches Discord with the next release.
+
+| File | Channel | Variable |
+| --- | --- | --- |
+| [`content/posts/rules.md`](content/posts/rules.md) | `#「📰」rules` | `RULES_CHANNEL_ID` |
+| [`content/posts/welcome.md`](content/posts/welcome.md) | `#「📢」announcements` | `WELCOME_CHANNEL_ID` |
+
+- **Writing them.** Markdown as Discord renders it. Put links in angle brackets, `<https://…>` or `[text](<https://…>)`, so they don't unfurl; a bare link, like the invite, shows its card. `{channel:<key>}` and `{role:<key>}` become mentions, from the ids in [`src/posts/references.ts`](src/posts/references.ts); add a key there before using it. An unknown key fails `pnpm test`, and at start the bot logs it and leaves that post alone. Mentions never ping.
+- **Length.** A post over Discord's 2,000 characters is cut before headings into several messages, in order. A single section that long fails the test.
+- **At every start**, once connected, the bot edits its messages whose text changed, posts the missing ones and leaves equal ones alone. It finds them through `~/.local/state/gdgoc-bot/posts.json` (under `$XDG_STATE_HOME` when set), which lists each post's channel and message ids. Without that file it looks through the channel's last 1,000 messages for its own that start with one of the post's headings, so its other messages in `#announcements` are left alone. If the channel is longer and nothing matches, it logs an error rather than post twice.
+- **Never anyone else's.** The bot never deletes or pins a message, and never edits one it didn't write. When a post needs fewer messages than before, the extra ones are blanked and reused if it grows again; delete them by hand if they're in the way.
+- A post whose variable is unset is skipped with a log line. Missing permissions or an unknown channel are logged per post, and the bot keeps running.
+
 ## Health
 
 `GET http://127.0.0.1:<HEALTH_PORT>/health` answers `200` with `{"status":"ok","gatewayPingMs":…,"uptimeSeconds":…}` while the bot is connected to Discord's gateway, and `503` with `"starting"` or `"reconnecting"` otherwise. It listens on 127.0.0.1 only, for the host's own checks.
