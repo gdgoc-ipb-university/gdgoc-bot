@@ -32,6 +32,7 @@ const config: Config = {
     tasksPingRoleId: undefined,
     intervalMinutes: 5,
   },
+  remind: { beforeHours: [24, 2], pingRoleId: undefined },
 };
 
 /** Just enough of discord.js's Client for startBot and readHealth. */

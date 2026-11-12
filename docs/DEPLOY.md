@@ -78,7 +78,9 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `MEMBER_ROLE_ID=1570125291073048617`: "Member Team", the role the site manages, for `/profil`.
 - `ANNOUNCE_EVENTS_CHANNEL_ID=1570312647302320218` and `ANNOUNCE_TASKS_CHANNEL_ID=1570312647302320218`: `#bot-testing` for both while the bot reads the development deployment (decided on #4, 12 November 2026). Event posts move to `#「📢」announcements` (`1570108793042378853`) once it reads production; task posts go to their cohort's channel once the site creates them (gdgoc-ipb-university/gdgoc-web#244), without a change here.
 - `ANNOUNCE_EVENTS_PING_ROLE_ID` and `ANNOUNCE_TASKS_PING_ROLE_ID`: leave them out until there are roles to ping, such as the "Kabar …" roles.
-- `ANNOUNCE_INTERVAL_MINUTES`: only to poll the site more or less often than every 5 minutes.
+- `ANNOUNCE_INTERVAL_MINUTES`: only to poll the site more or less often than every 5 minutes. Reminders read the site at the same interval.
+- `REMIND_BEFORE_HOURS`: only to remind at other times than 24 and 2 hours before each deadline. Reminders go where task announcements go, so they're on while `ANNOUNCE_TASKS_CHANNEL_ID` is set.
+- `REMIND_PING_ROLE_ID`: leave it out until there is a role for community task reminders to ping.
 
 In each announcement channel, and in cohort channels once the site creates them, the bot needs View Channel, Send Messages and Embed Links, and Mention @everyone, @here, and All Roles to ping a role that isn't mentionable.
 
