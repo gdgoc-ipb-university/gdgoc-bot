@@ -107,6 +107,11 @@ export class SiteApiError extends Error {
   }
 }
 
+/** Whether the failure may pass by itself, rather than needing someone to fix the key or the site. */
+export function isTransient(error: SiteApiError): boolean {
+  return error.kind !== "unauthorized" && error.kind !== "request" && error.kind !== "invalid";
+}
+
 export const SITE_API_TIMEOUT_MS = 5_000;
 
 export interface SiteApiOptions extends SiteApiConfig {

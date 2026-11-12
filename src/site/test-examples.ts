@@ -1,5 +1,16 @@
 import { vi } from "vitest";
-import type { SiteApi, SiteCohort, SiteEvent, SiteProgram, SiteTask } from "./api.ts";
+import type {
+  SiteApi,
+  SiteChanges,
+  SiteCohort,
+  SiteCohorts,
+  SiteEvent,
+  SiteEvents,
+  SiteProgram,
+  SitePrograms,
+  SiteTask,
+  SiteTasks,
+} from "./api.ts";
 
 /** The time in the examples of gdgoc-web's docs/BOT_API.md. */
 export const SERVER_TIME = 1794474000000;
@@ -50,15 +61,17 @@ export const EXAMPLE = {
 /** A site API answering with these lists, or failing every call with `error`. */
 export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEvent[]; tasks?: SiteTask[]; error?: Error } = {}) {
   const answer = <T>(value: T) =>
-    vi.fn(async () => {
+    vi.fn(async (): Promise<T> => {
       if (lists.error) throw lists.error;
       return value;
     });
   return {
-    programs: answer({ programs: lists.programs ?? [EXAMPLE.program], serverTime: SERVER_TIME }),
-    events: answer({ events: lists.events ?? [], serverTime: SERVER_TIME }),
-    cohorts: answer({ cohorts: [EXAMPLE.cohort], serverTime: SERVER_TIME }),
-    tasks: answer({ tasks: lists.tasks ?? [], serverTime: SERVER_TIME }),
-    changes: vi.fn(async (since: number) => ({ since, next: SERVER_TIME, tasks: [], events: [], serverTime: SERVER_TIME })),
+    programs: answer<SitePrograms>({ programs: lists.programs ?? [EXAMPLE.program], serverTime: SERVER_TIME }),
+    events: answer<SiteEvents>({ events: lists.events ?? [], serverTime: SERVER_TIME }),
+    cohorts: answer<SiteCohorts>({ cohorts: [EXAMPLE.cohort], serverTime: SERVER_TIME }),
+    tasks: answer<SiteTasks>({ tasks: lists.tasks ?? [], serverTime: SERVER_TIME }),
+    changes: vi.fn(
+      async (since: number): Promise<SiteChanges> => ({ since, next: SERVER_TIME, tasks: [], events: [], serverTime: SERVER_TIME }),
+    ),
   } satisfies SiteApi;
 }
