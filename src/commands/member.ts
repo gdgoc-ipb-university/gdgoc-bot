@@ -7,7 +7,7 @@ import {
   type ChatInputCommandInteraction,
 } from "discord.js";
 import type { Logger } from "../log.ts";
-import { SiteApiError, type SiteApi } from "../site/api.ts";
+import { SiteApiError, isTransient, type SiteApi } from "../site/api.ts";
 
 /** What every member command (/event, /tugas, /profil) is built with. */
 export interface MemberCommandOptions {
@@ -83,8 +83,7 @@ export async function answerSiteError(
   log: Logger,
 ): Promise<void> {
   if (!(error instanceof SiteApiError)) throw error;
-  const passes = error.kind !== "unauthorized" && error.kind !== "request" && error.kind !== "invalid";
-  log[passes ? "warn" : "error"]("could not read the site", { kind: error.kind, status: error.status, error });
+  log[isTransient(error) ? "warn" : "error"]("could not read the site", { kind: error.kind, status: error.status, error });
   const content = siteErrorText(error, what);
   if (interaction.ephemeral) {
     await interaction.editReply({ content });
