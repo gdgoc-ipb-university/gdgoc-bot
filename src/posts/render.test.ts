@@ -43,7 +43,13 @@ describe("the post files", () => {
     const messages = await readPost(name);
     expect(messages).toHaveLength(1);
     expect(messages[0]?.length).toBeLessThanOrEqual(MESSAGE_LIMIT);
-    expect(messages[0]).not.toMatch(/[{}]/);
+    expect(messages[0]).not.toMatch(/\{(channel|role):/);
     expect(messages[0]).toMatch(/^# /);
+  });
+
+  it("welcome carries the Discord flag task's flag exactly, in a code span to copy", async () => {
+    const [message, ...rest] = await readPost("welcome");
+    expect(rest).toEqual([]);
+    expect(message).toContain("`GDGoCIPB{welcome-to-our-discord-server}`");
   });
 });
