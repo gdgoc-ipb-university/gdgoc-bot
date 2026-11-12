@@ -82,6 +82,10 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `ANNOUNCE_INTERVAL_MINUTES`: only to poll the site more or less often than every 5 minutes. Reminders read the site at the same interval.
 - `REMIND_BEFORE_HOURS`: only to remind at other times than 24 and 2 hours before each deadline. Reminders go where task announcements go, so they're on while `ANNOUNCE_TASKS_CHANNEL_ID` is set.
 - `REMIND_PING_ROLE_ID`: leave it out until there is a role for community task reminders to ping.
+- `GEMINI_API_KEY`: the chapter's Google AI Studio key, on the free tier ([ADR 0005](decisions/0005-chat-on-gemini-free-tier.md)). It goes here and nowhere else. With it alone, the chat stays off.
+- `CHAT_CHANNEL_IDS=1570312647302320218`: `#bot-testing` only, while `SITE_API_URL` is the development deployment's, so the chat's answers from staging data stay with staff. Add channels once the bot reads production.
+- `CHAT_DMS`: leave it out, or `false`, for the same reason. Set `true` once the bot reads production.
+- `GEMINI_MODEL` and `CHAT_DAILY_LIMIT`: only to change the model, or to follow the daily quota AI Studio shows for the project (the default 400 sits under 500).
 
 In each announcement channel, and in cohort channels once the site creates them, the bot needs View Channel, Send Messages and Embed Links, and Mention @everyone, @here, and All Roles to ping a role that isn't mentionable.
 
