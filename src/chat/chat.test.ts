@@ -4,7 +4,7 @@ import { createLogger } from "../log.ts";
 import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
-import { CHAT_TEXT, MEMORY_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, HISTORY_TURNS, MEMORY_MS, conversationOf, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { nextQuotaDay } from "./limits.ts";
 import { WITHHELD } from "./reply.ts";
@@ -134,7 +134,9 @@ describe("what the model is sent", () => {
 });
 
 describe("memory", () => {
-  it("sends the channel's last exchanges, and forgets them after a day", async () => {
+  const OTHER = "999999999999999993";
+
+  it("sends the person's last exchanges there, and forgets them after a day", async () => {
     const { send, requests, advance, chat, store } = setup({ answers: ["Satu.", "Dua.", "Tiga."] });
     await send({ content: `<@${IDS.bot}> pertama` });
     advance(60_000);
@@ -150,7 +152,43 @@ describe("memory", () => {
     expect(requests[2]?.turns).toHaveLength(1);
 
     chat.purge();
-    expect(store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.question)).toEqual(["ketiga"]);
+    expect(store.chatTurns(conversationOf(IDS.channel, IDS.author), 0, 10).map((turn) => turn.question)).toEqual(["ketiga"]);
+  });
+
+  it("sends the last eight exchanges and keeps no more", async () => {
+    expect(HISTORY_TURNS).toBe(8);
+    const { send, requests, advance, store } = setup({ answers: Array.from({ length: 10 }, (_, i) => `Jawaban ${i + 1}.`) });
+    for (let i = 1; i <= 10; i++) {
+      await send({ content: `<@${IDS.bot}> pertanyaan ${i}` });
+      advance(60_000);
+    }
+    const turns = requests[9]?.turns ?? [];
+    expect(turns).toHaveLength(2 * HISTORY_TURNS + 1);
+    expect(turns[0]).toEqual({ role: "user", text: "<pesan>\npertanyaan 2\n</pesan>" });
+    expect(turns.at(-2)).toEqual({ role: "model", text: "Jawaban 9." });
+    expect(store.chatTurns(conversationOf(IDS.channel, IDS.author), 0, 20)).toHaveLength(HISTORY_TURNS);
+  });
+
+  it("keeps each person's exchanges in a channel apart, and sends no one's id", async () => {
+    const { send, requests, store } = setup({ answers: ["Pendaftaran 7 Desember.", "Catalyst menyusul.", "Kamu tadi tanya pendaftaran."] });
+    await send({ content: `<@${IDS.bot}> kapan pendaftaran Tech League?` });
+    await send({ content: `<@${IDS.bot}> oprec Catalyst kapan?`, author: { id: OTHER } });
+    await send({ content: `<@${IDS.bot}> tadi aku nanya apa?` });
+    expect(requests[1]?.turns).toHaveLength(1);
+    expect(requests[2]?.turns).toEqual([
+      { role: "user", text: "<pesan>\nkapan pendaftaran Tech League?\n</pesan>" },
+      { role: "model", text: "Pendaftaran 7 Desember." },
+      { role: "user", text: "<pesan>\ntadi aku nanya apa?\n</pesan>" },
+    ]);
+    for (const id of [IDS.author, OTHER]) expect(JSON.stringify(requests)).not.toContain(id);
+    expect(store.chatTurns(conversationOf(IDS.channel, OTHER), 0, 10).map((turn) => turn.question)).toEqual(["oprec Catalyst kapan?"]);
+  });
+
+  it("brings along its answer to someone else when they reply to it", async () => {
+    const { send, requests } = setup({ answers: ["Final daring 17 Januari 2027.", "Di rumah masing-masing, daring."] });
+    await send();
+    await send({ content: "di mana?", mention: false, replyTo: "Final daring 17 Januari 2027.", author: { id: OTHER } });
+    expect(requests[1]?.turns).toEqual([{ role: "user", text: "<dibalas>\nFinal daring 17 Januari 2027.\n</dibalas>\n<pesan>\ndi mana?\n</pesan>" }]);
   });
 
   it("keeps each channel and DM apart", async () => {

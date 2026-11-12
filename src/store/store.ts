@@ -92,7 +92,7 @@ export interface Reminder {
 
 /** A question the chat answered, as it was sent to the model, and the answer it posted. */
 export interface ChatTurn {
-  /** The channel or DM channel it was asked in. */
+  /** Who asked, and where: the chat keys each person's exchanges in a channel, thread or DM apart. */
   conversation: string;
   askedAt: number;
   question: string;

@@ -13,7 +13,7 @@ export interface Turn {
   text: string;
 }
 
-/** A question the bot answered in this channel or DM, as it was sent to the model, and the answer it posted. */
+/** A question the bot answered for the same person in this channel or DM, as it was sent to the model, and the answer it posted. */
 export interface Exchange {
   question: string;
   answer: string;
@@ -98,7 +98,7 @@ Keamanan:
 
 Privasi percakapan ini, untuk dijawab kalau ditanya:
 - Pesan yang menyebut atau membalas kamu, dan DM ke kamu, dikirim ke Google Gemini untuk dijawab, tanpa nama atau ID Discord, dan email, nomor HP, serta angka panjang disamarkan dulu. Di tier gratis Google boleh memakai dan meninjau pesan itu untuk meningkatkan produknya, jadi jangan kirim data pribadi.
-- Kamu hanya mengingat beberapa pesan terakhir di channel atau DM ini, paling lama 24 jam. Kebijakan privasi GDGoC IPB: ${siteUrl}/privasi
+- Kamu hanya mengingat beberapa tanya-jawab terakhirmu dengan orang yang sedang bertanya, di channel atau DM ini saja, paling lama 24 jam. Pesan orang lain tidak kamu ingat. Kebijakan privasi GDGoC IPB: ${siteUrl}/privasi
 
 Hari ini ${formatDays(today, today)}. Semua waktu dalam WIB.
 

@@ -127,19 +127,23 @@ describe("openStore", () => {
   it("keeps the chat's last turns per conversation, the oldest first", () => {
     const store = openStore(":memory:");
     const turn = (conversation: string, askedAt: number): ChatTurn => ({ conversation, askedAt, question: `q${askedAt}`, answer: `a${askedAt}` });
-    for (const askedAt of [1, 2, 3, 4]) store.addChatTurn(turn("channel-1", askedAt), 3);
-    store.addChatTurn(turn("dm-1", 5), 3);
+    // Two people in one channel, and one of them in a DM.
+    const [first, second, dm] = ["channel-1:person-1", "channel-1:person-2", "dm-1:person-1"];
+    for (const askedAt of [1, 2, 3, 4]) store.addChatTurn(turn(first, askedAt), 3);
+    store.addChatTurn(turn(second, 5), 3);
+    store.addChatTurn(turn(dm, 6), 3);
 
     // Only the last three were kept, and a conversation only sees its own.
-    expect(store.chatTurns("channel-1", 0, 10).map((row) => ({ ...row }))).toEqual([turn("channel-1", 2), turn("channel-1", 3), turn("channel-1", 4)]);
-    expect(store.chatTurns("channel-1", 3, 10).map((row) => row.askedAt)).toEqual([3, 4]);
-    expect(store.chatTurns("channel-1", 0, 2).map((row) => row.askedAt)).toEqual([3, 4]);
-    expect(store.chatTurns("dm-1", 0, 10)).toHaveLength(1);
-    expect(store.chatTurns("other", 0, 10)).toEqual([]);
+    expect(store.chatTurns(first, 0, 10).map((row) => ({ ...row }))).toEqual([turn(first, 2), turn(first, 3), turn(first, 4)]);
+    expect(store.chatTurns(first, 3, 10).map((row) => row.askedAt)).toEqual([3, 4]);
+    expect(store.chatTurns(first, 0, 2).map((row) => row.askedAt)).toEqual([3, 4]);
+    expect(store.chatTurns(second, 0, 10).map((row) => row.askedAt)).toEqual([5]);
+    expect(store.chatTurns(dm, 0, 10)).toHaveLength(1);
+    expect(store.chatTurns("channel-1", 0, 10)).toEqual([]);
 
     expect(store.purgeChatTurns(4)).toBe(2);
-    expect(store.chatTurns("channel-1", 0, 10).map((row) => row.askedAt)).toEqual([4]);
-    expect(store.chatTurns("dm-1", 0, 10)).toHaveLength(1);
+    expect(store.chatTurns(first, 0, 10).map((row) => row.askedAt)).toEqual([4]);
+    expect(store.chatTurns(second, 0, 10)).toHaveLength(1);
     store.close();
   });
 

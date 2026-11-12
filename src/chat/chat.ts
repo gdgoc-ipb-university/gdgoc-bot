@@ -9,9 +9,18 @@ import { createBudget, createLimits, type ChatStatus } from "./limits.ts";
 import { buildRequest, cleanQuestion, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
-/** How long, and how many exchanges, the chat remembers of a channel or DM. */
+/** How long, and how many exchanges, the chat remembers of each person in a channel, thread or DM. */
 export const MEMORY_MS = 24 * 60 * 60_000;
-export const HISTORY_TURNS = 3;
+export const HISTORY_TURNS = 8;
+
+/**
+ * The store's key for one person's exchanges in one place, so in a shared channel each
+ * person's follow-ups find their own earlier questions. It stays in the store: the model
+ * never sees it.
+ */
+export function conversationOf(channelId: string, personId: string): string {
+  return `${channelId}:${personId}`;
+}
 
 /** What the bot says without asking the model. `name` is the bot's name as Discord shows it. */
 export const CHAT_TEXT = {
@@ -44,7 +53,7 @@ type Where = "channel" | "thread" | "dm";
 /**
  * Answers a message that mentions the bot or replies to it in an allowed channel, or a DM
  * when DMs are allowed. Never anything else: the bot doesn't join conversations. The model
- * sees the message's text and the channel's last exchanges, never who wrote them.
+ * sees the message's text and the same person's last exchanges there, never who wrote them.
  */
 export function createChat(options: ChatOptions) {
   const { config, guildId, siteUrl, siteApi, store, model, knowledge, log, now = Date.now } = options;
@@ -83,9 +92,9 @@ export function createChat(options: ChatOptions) {
   }
 
   /**
-   * The bot's message they replied to, unless it's already among the exchanges the model
-   * sees. Masked like a question: it may be an announcement or a /umumkan post, with
-   * mentions and whatever staff wrote.
+   * The bot's message they replied to, unless it's already among their own exchanges the
+   * model sees, such as its answer to someone else. Masked like a question: it may be an
+   * announcement or a /umumkan post, with mentions and whatever staff wrote.
    */
   async function repliedText(message: Message, answers: readonly string[]): Promise<string | undefined> {
     if (!message.reference?.messageId || message.mentions.repliedUser?.id !== message.client.user.id) return undefined;
@@ -121,7 +130,7 @@ export function createChat(options: ChatOptions) {
     }
 
     if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
-    const conversation = message.channelId;
+    const conversation = conversationOf(message.channelId, message.author.id);
     const history = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS);
     const [site, repliedTo] = await Promise.all([readSite(), repliedText(message, history.map((turn) => turn.answer))]);
     const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, question, repliedTo });
