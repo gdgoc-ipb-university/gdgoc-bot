@@ -1,4 +1,4 @@
-import type { ChatInputCommandInteraction } from "discord.js";
+import { PermissionFlagsBits, PermissionsBitField, type ChatInputCommandInteraction } from "discord.js";
 import { vi } from "vitest";
 
 /** A slash command interaction with only what the handlers use, for tests. */
@@ -21,4 +21,14 @@ export function fakeInteraction(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
   return fake as typeof fake & ChatInputCommandInteraction;
+}
+
+/** A caller in the server; discord.js gives cached members a role manager, others a list of ids. */
+export function memberInteraction(options: { staff?: boolean; roles?: string[]; rolesAsIds?: boolean; commandName?: string } = {}) {
+  const roles = options.roles ?? [];
+  return fakeInteraction({
+    commandName: options.commandName ?? "profil",
+    memberPermissions: new PermissionsBitField(options.staff ? [PermissionFlagsBits.ManageGuild] : []),
+    member: { roles: options.rolesAsIds ? roles : { cache: new Map(roles.map((id) => [id, {}])) } },
+  });
 }

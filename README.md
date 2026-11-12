@@ -47,6 +47,8 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
 | `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
 | `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs each [`/umumkan`](#umumkan) send. Unset, sends are only in the bot's log. |
+| `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
+| `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. |
 
 ## Logs
 
@@ -58,6 +60,7 @@ The bot writes one JSON object per line to stdout, which journald keeps on the V
 | --- | --- | --- |
 | `/ping` | Everyone | Answers only the caller with the gateway latency and the round trip of the reply |
 | `/umumkan` | Manage Server (Core Team) | Posts a message as the bot in a chosen channel, after a private preview |
+| `/profil` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with a link to Profil on the site, and how to connect Discord there for a caller without the Member role |
 
 Commands live in `src/commands/`, one file each, listed in `src/commands/index.ts`. At every start the bot replaces its commands on the server named by `DISCORD_GUILD_ID` with that list, in one request:
 
@@ -66,6 +69,11 @@ Commands live in `src/commands/`, one file each, listed in `src/commands/index.t
 - **Within Discord's limits.** Only new commands count against the daily limit of 200 command creations per server; a restart with unchanged commands creates none.
 
 If registration fails, the bot logs it and keeps running with the commands Discord already has. A command used while it isn't known yet, for example during a release, is answered with a short apology.
+
+### Member commands
+
+- **`/profil`** answers only the caller with a link to Profil (`SITE_URL/dashboard/profil`). A caller without the Member role (`MEMBER_ROLE_ID`), or anyone while that's unset, also reads how to connect Discord there.
+- **Staff only for now.** The bot reads the site's staging deployment while the site's production release is on hold, and nothing from it should reach the whole server. So while `MEMBER_COMMANDS_PUBLIC` is off, the default, the member commands are registered with the default permission Manage Server, like `/umumkan`, the bot checks it again (Administrator includes it), and every answer is only for the caller. Set it to `true` once the bot reads production.
 
 ### `/umumkan`
 
