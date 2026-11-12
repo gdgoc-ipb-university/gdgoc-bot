@@ -69,7 +69,7 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `DISCORD_CLIENT_ID`: the application id.
 - `DISCORD_GUILD_ID`: the chapter server.
 - `SITE_URL=https://www.gdgocipb.com`: the production site, not staging, because this is the chapter's live bot.
-- `BOT_READ_KEY`: leave it out until gdgoc-ipb-university/gdgoc-web#259 ships.
+- `SITE_API_URL` and `SITE_API_KEY`: the site's bot API, described in gdgoc-web's `docs/BOT_API.md`. The URL is a Convex deployment's `.convex.site` origin, and the key is the `BOT_READ_KEY` set on that deployment. While the site's production release is on hold (decided on 12 November 2026), use the development deployment's, which backs staging; once the site releases, switch to production's `https://adamant-lobster-969.convex.site` and its key. Leave both out to keep the features that read the site off.
 - `HEALTH_PORT`: only if 3110 is taken.
 - `RULES_CHANNEL_ID=1570045531567300641`: `#「📰」rules`, for the rules post.
 - `WELCOME_CHANNEL_ID=1570108793042378853`: `#「📢」announcements`, for the welcome post.

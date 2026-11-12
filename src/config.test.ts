@@ -25,7 +25,7 @@ describe("loadConfig", () => {
       discordClientId: "123456789012345678",
       discordGuildId: "876543210987654321",
       siteUrl: "https://www.example.com",
-      botReadKey: undefined,
+      siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
       rulesChannelId: undefined,
@@ -37,7 +37,8 @@ describe("loadConfig", () => {
   it("reads the optional values", () => {
     const config = loadConfig({
       ...valid,
-      BOT_READ_KEY: "read-key",
+      SITE_API_URL: "https://example-deployment.convex.site/bot/v1/",
+      SITE_API_KEY: "read-key",
       HEALTH_PORT: "3999",
       LOG_LEVEL: "debug",
       RULES_CHANNEL_ID: "333333333333333333",
@@ -45,7 +46,7 @@ describe("loadConfig", () => {
       STAFF_LOG_CHANNEL_ID: "555555555555555555",
     });
     expect(config).toMatchObject({
-      botReadKey: "read-key",
+      siteApi: { url: "https://example-deployment.convex.site", key: "read-key" },
       healthPort: 3999,
       logLevel: "debug",
       rulesChannelId: "333333333333333333",
@@ -55,9 +56,9 @@ describe("loadConfig", () => {
   });
 
   it("treats empty values as unset, as in a copied .env.example", () => {
-    const config = loadConfig({ ...valid, BOT_READ_KEY: "", HEALTH_PORT: " ", LOG_LEVEL: "", RULES_CHANNEL_ID: "" });
+    const config = loadConfig({ ...valid, SITE_API_URL: "", SITE_API_KEY: "", HEALTH_PORT: " ", LOG_LEVEL: "", RULES_CHANNEL_ID: "" });
     expect(config).toMatchObject({
-      botReadKey: undefined,
+      siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
       rulesChannelId: undefined,
@@ -84,6 +85,8 @@ describe("loadConfig", () => {
       RULES_CHANNEL_ID: "#rules",
       WELCOME_CHANNEL_ID: "1234",
       STAFF_LOG_CHANNEL_ID: "staff-log",
+      SITE_API_URL: "secret-looking-3",
+      SITE_API_KEY: "secret looking 4",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -95,7 +98,16 @@ describe("loadConfig", () => {
       "RULES_CHANNEL_ID is not a Discord id",
       "WELCOME_CHANNEL_ID is not a Discord id",
       "STAFF_LOG_CHANNEL_ID is not a Discord id",
+      "SITE_API_URL is not an http(s) URL",
+      "SITE_API_KEY contains a space",
     ]);
-    expect(problems.join(" ")).not.toMatch(/secret-looking|test-token-value/);
+    expect(problems.join(" ")).not.toMatch(/secret.looking|test-token-value/);
+  });
+
+  it("wants the site API's URL and key together", () => {
+    expect(problemsOf({ ...valid, SITE_API_URL: "https://example-deployment.convex.site" })).toEqual([
+      "SITE_API_URL is set without SITE_API_KEY",
+    ]);
+    expect(problemsOf({ ...valid, SITE_API_KEY: "read-key" })).toEqual(["SITE_API_KEY is set without SITE_API_URL"]);
   });
 });

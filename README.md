@@ -40,7 +40,8 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `DISCORD_CLIENT_ID` | Yes | The application id. |
 | `DISCORD_GUILD_ID` | Yes | The server the bot serves and registers its slash commands on: the chapter server on the VM, your test server locally. |
 | `SITE_URL` | Yes | The website's origin, for example `https://www.gdgocipb.com`. Only the origin is kept. |
-| `BOT_READ_KEY` | No | Read-only key for the site's bot endpoints (gdgoc-ipb-university/gdgoc-web#259). Unused until those exist. |
+| `SITE_API_URL` | No | The `.convex.site` origin of the site deployment whose [bot API](#site-api) the bot reads. Set it with `SITE_API_KEY`; with neither, the features that read the site are off. |
+| `SITE_API_KEY` | No | That deployment's `BOT_READ_KEY`, sent as a bearer token. Set it with `SITE_API_URL`. |
 | `HEALTH_PORT` | No | Port of the health endpoint on 127.0.0.1. Defaults to 3110, because 3104 on the VM is the website's. |
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn` or `error`. |
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
@@ -108,6 +109,14 @@ Both show [`content/posts/banner.png`](content/posts/banner.png) (1360×480), th
 - **At every start**, once connected, the bot edits its messages whose cards changed, posts the missing ones and leaves equal ones alone. It finds them through `~/.local/state/gdgoc-bot/posts.json` (under `$XDG_STATE_HOME` when set), which lists each post's channel, message ids and the sha256 of the banner it uploaded: a text change keeps the uploaded banner, uploading it again only if Discord stops showing it, and a new banner file is uploaded again. Without that file it looks through the channel's last 1,000 messages for its own that start with the first section title of one of the post's messages: as their first card's title or, for the plain-text posts from before #22, as a heading on their first line. Its other messages in `#announcements` are left alone, and the banner is uploaded once more, since the bot can't tell which one is shown. If the channel is longer and nothing matches, it logs an error rather than post twice.
 - **Never anyone else's.** The bot never deletes or pins a message, and never edits one it didn't write. When a post needs fewer messages than before, the extra ones lose their cards and are blanked, and are reused if it grows again; delete them by hand if they're in the way.
 - A post whose variable is unset is skipped with a log line. Missing permissions or an unknown channel are logged per post, and the bot keeps running.
+
+## Site API
+
+The bot reads events, tasks, programs and cohorts from the site's read-only bot API (gdgoc-ipb-university/gdgoc-web#259), described in gdgoc-web's `docs/BOT_API.md`. It never writes to the site. [`src/site/api.ts`](src/site/api.ts) is the client:
+
+- **Checked.** Every response is checked field by field against that document before anything uses it. A response that doesn't match is an error, never half used, and fields the document doesn't list are dropped.
+- **Errors.** A wrong key (401), the rate limit (429, with `Retry-After`), a deployment without the key (503), other server errors, no answer within 5 seconds, a network failure and a malformed response each throw a `SiteApiError` with its own `kind`. Error messages name the endpoint and the field, never a value or the key.
+- **Cache.** Lists are kept in memory for as long as the site's `Cache-Control: max-age` allows, a minute today, and never past it, so nothing older is shown as current. A failed request doesn't fall back to an older copy. `/changes` isn't cached.
 
 ## Health
 

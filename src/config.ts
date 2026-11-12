@@ -10,8 +10,8 @@ export interface Config {
   discordGuildId: string;
   /** The website's origin, without a trailing slash. */
   siteUrl: string;
-  /** Read-only key for the site's bot endpoints (gdgoc-web#259); unset until they exist. */
-  botReadKey: string | undefined;
+  /** The site's read-only bot API (gdgoc-web#259); unset, the features that read it are off. */
+  siteApi: SiteApiConfig | undefined;
   healthPort: number;
   logLevel: LogLevel;
   /** Where the bot keeps the rules and the welcome post; a post without a channel is skipped. */
@@ -19,6 +19,13 @@ export interface Config {
   welcomeChannelId: string | undefined;
   /** Where /umumkan also logs each send; unset, it logs to stdout only. */
   staffLogChannelId: string | undefined;
+}
+
+export interface SiteApiConfig {
+  /** The Convex deployment's `.convex.site` origin, without a trailing slash. */
+  url: string;
+  /** Sent as `Authorization: Bearer <key>`; the deployment's `BOT_READ_KEY`. */
+  key: string;
 }
 
 /** Lists what is wrong with the environment by variable name, never by value. */
@@ -53,15 +60,15 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const discordClientId = snowflake("DISCORD_CLIENT_ID", required("DISCORD_CLIENT_ID"));
   const discordGuildId = snowflake("DISCORD_GUILD_ID", required("DISCORD_GUILD_ID"));
 
-  let siteUrl = required("SITE_URL");
-  if (siteUrl) {
-    const url = URL.canParse(siteUrl) ? new URL(siteUrl) : undefined;
-    if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) {
-      problems.push("SITE_URL is not an http(s) URL");
-    } else {
-      siteUrl = url.origin;
-    }
-  }
+  const origin = <T extends string | undefined>(name: string, value: T): T => {
+    if (!value) return value;
+    const url = URL.canParse(value) ? new URL(value) : undefined;
+    if (url && (url.protocol === "https:" || url.protocol === "http:")) return url.origin as T;
+    problems.push(`${name} is not an http(s) URL`);
+    return value;
+  };
+
+  const siteUrl = origin("SITE_URL", required("SITE_URL"));
 
   const port = optional("HEALTH_PORT");
   const healthPort = port === undefined ? DEFAULT_HEALTH_PORT : Number(port);
@@ -78,6 +85,13 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const welcomeChannelId = snowflake("WELCOME_CHANNEL_ID", optional("WELCOME_CHANNEL_ID"));
   const staffLogChannelId = snowflake("STAFF_LOG_CHANNEL_ID", optional("STAFF_LOG_CHANNEL_ID"));
 
+  // One without the other is a typo, not a choice: say so rather than quietly leave the features off.
+  const siteApiUrl = origin("SITE_API_URL", optional("SITE_API_URL"));
+  const siteApiKey = optional("SITE_API_KEY");
+  if (siteApiUrl && !siteApiKey) problems.push("SITE_API_URL is set without SITE_API_KEY");
+  if (siteApiKey && !siteApiUrl) problems.push("SITE_API_KEY is set without SITE_API_URL");
+  if (siteApiKey && /\s/.test(siteApiKey)) problems.push("SITE_API_KEY contains a space");
+
   if (problems.length > 0) throw new ConfigError(problems);
 
   return {
@@ -85,7 +99,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     discordClientId,
     discordGuildId,
     siteUrl,
-    botReadKey: optional("BOT_READ_KEY"),
+    siteApi: siteApiUrl && siteApiKey ? { url: siteApiUrl, key: siteApiKey } : undefined,
     healthPort,
     logLevel: level as LogLevel,
     rulesChannelId,
