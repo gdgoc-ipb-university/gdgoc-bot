@@ -1,10 +1,10 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { RESTJSONErrorCodes, type Client } from "discord.js";
+import { RESTJSONErrorCodes, type APIEmbed, type Client } from "discord.js";
 import type { Config } from "../config.ts";
 import type { Logger } from "../log.ts";
-import { readPost } from "./render.ts";
+import { readPost, type Post } from "./render.ts";
 
 /** Mentions render as names and never notify anyone, whatever the client's defaults. */
 const NO_PINGS = { parse: [] };
@@ -26,14 +26,30 @@ export interface PostMessage {
   id: string;
   author: { id: string };
   content: string;
-  edit(options: { content: string; allowedMentions: typeof NO_PINGS }): Promise<unknown>;
+  /** As Discord returns them: an uploaded image comes back as a link to the upload. */
+  embeds: readonly { title: string | null; description: string | null; color: number | null; image: object | null }[];
+  attachments: ReadonlyMap<string, { name: string }>;
+  edit(options: PostPayload): Promise<unknown>;
 }
 export interface PostChannel {
   messages: { fetch(options: string | { limit: number; before?: string }): Promise<unknown> };
-  send(options: { content: string; allowedMentions: typeof NO_PINGS }): Promise<PostMessage>;
+  send(options: PostPayload): Promise<PostMessage>;
+}
+export interface PostPayload {
+  content: string;
+  embeds: APIEmbed[];
+  files?: { attachment: Buffer; name: string }[];
+  /** The uploads to keep when not all of them. A new array each time: discord.js adds `files` to it. */
+  attachments?: never[];
+  allowedMentions: typeof NO_PINGS;
 }
 
-type PostsState = Record<string, { channelId: string; messageIds: string[] } | undefined>;
+/** What the state file knows about a post: its messages and the banner the first one shows. */
+interface Known {
+  messageIds: readonly string[];
+  bannerSha256?: unknown;
+}
+type PostsState = Record<string, (Known & { channelId: string }) | undefined>;
 
 export interface SyncOptions {
   client: Client<true>;
@@ -41,8 +57,8 @@ export interface SyncOptions {
   log: Logger;
   stateFile?: string;
   scanLimit?: number;
-  /** The messages for `content/posts/<name>.md`; replaced in tests. */
-  render?: (name: string) => Promise<string[]>;
+  /** The post in `content/posts/<name>.md`; replaced in tests. */
+  render?: (name: string) => Promise<Post>;
 }
 
 /**
@@ -65,18 +81,18 @@ export async function syncPosts(options: SyncOptions): Promise<void> {
   for (const { name, channelId } of posts) {
     let syncing = false;
     try {
-      const messages = await render(name);
+      const post = await render(name);
       const channel = await client.channels.fetch(channelId);
       if (!channel?.isTextBased() || !channel.isSendable()) throw new Error("the bot can't post in this channel");
       const saved = state[name];
-      const known = saved?.channelId === channelId && Array.isArray(saved.messageIds) ? saved.messageIds : undefined;
+      const known = saved?.channelId === channelId && Array.isArray(saved.messageIds) ? saved : undefined;
       syncing = true;
-      const { messageIds, ...counts } = await syncPost(channel as PostChannel, client.user.id, messages, known, scanLimit);
-      state[name] = { channelId, messageIds };
+      const { messageIds, ...counts } = await syncPost(channel as PostChannel, client.user.id, post, known, scanLimit);
+      state[name] = { channelId, messageIds, bannerSha256: post.banner.sha256 };
       log.info("post synced", { post: name, channelId, ...counts });
     } catch (error) {
       // A half-done sync may have posted messages the state doesn't list; the next
-      // start finds them by their headings instead.
+      // start finds them by their titles instead.
       if (syncing) state[name] = undefined;
       log.error("could not sync post", { post: name, channelId, error });
     }
@@ -92,36 +108,68 @@ export async function syncPosts(options: SyncOptions): Promise<void> {
 }
 
 /**
- * Edits the post's messages whose text changed, sends the missing ones after them, and
- * blanks the ones it no longer needs, which a longer text later reuses. Only messages
- * the bot wrote are ever edited, and nothing is deleted.
+ * Edits the post's messages whose embeds changed, sends the missing ones after them, and
+ * blanks the ones it no longer needs, which a longer post later reuses. The banner is
+ * uploaded again only when the state file doesn't say the first message already shows
+ * this one. Only messages the bot wrote are ever edited, and nothing is deleted.
  */
 export async function syncPost(
   channel: PostChannel,
   botId: string,
-  messages: readonly string[],
-  known: readonly string[] | undefined,
+  post: Post,
+  known: Known | undefined,
   scanLimit = SCAN_LIMIT,
 ) {
-  const existing = known ? await fetchKnown(channel, known) : await findByHeading(channel, messages, botId, scanLimit);
+  const existing = known
+    ? await fetchKnown(channel, known.messageIds)
+    : await findByTitle(channel, post.messages, botId, scanLimit);
   const own = existing.filter((message) => message.author.id === botId);
-  const result = { messageIds: [] as string[], posted: 0, edited: 0, unchanged: 0, blanked: 0 };
+  const banner = () => [{ attachment: post.banner.data, name: post.banner.name }];
+  const result = { messageIds: [] as string[], posted: 0, edited: 0, unchanged: 0, blanked: 0, bannerUploaded: false };
 
-  for (const [i, content] of [...messages, ...own.slice(messages.length).map(() => BLANK)].entries()) {
+  for (const [i, embeds] of [...post.messages, ...own.slice(post.messages.length).map((): APIEmbed[] => [])].entries()) {
+    const content = embeds.length > 0 ? "" : BLANK;
     const message = own[i];
     if (!message) {
-      result.messageIds.push((await channel.send({ content, allowedMentions: NO_PINGS })).id);
+      const files = i === 0 ? { files: banner() } : {};
+      result.messageIds.push((await channel.send({ content, embeds, ...files, allowedMentions: NO_PINGS })).id);
       result.posted++;
+      result.bannerUploaded ||= i === 0;
       continue;
     }
-    if (message.content === content) result.unchanged++;
-    else {
-      await message.edit({ content, allowedMentions: NO_PINGS });
+
+    // The first message keeps its banner only when it is this file; the others keep no uploads.
+    const uploads = [...message.attachments.values()];
+    const upload =
+      i === 0 && !(known?.bannerSha256 === post.banner.sha256 && uploads.some((file) => file.name === post.banner.name));
+    const replace = upload || (i > 0 && uploads.length > 0);
+    if (!replace && message.content === content && sameEmbeds(message.embeds, embeds)) {
+      result.unchanged++;
+    } else {
+      const attachments = replace ? { ...(upload && { files: banner() }), attachments: [] } : {};
+      await message.edit({ content, embeds, ...attachments, allowedMentions: NO_PINGS });
       result[content === BLANK ? "blanked" : "edited"]++;
+      result.bannerUploaded ||= upload;
     }
     result.messageIds.push(message.id);
   }
   return result;
+}
+
+/** Discord returns an uploaded image as a link, so for the banner only its presence is compared. */
+function sameEmbeds(actual: PostMessage["embeds"], wanted: readonly APIEmbed[]): boolean {
+  return (
+    actual.length === wanted.length &&
+    wanted.every((embed, i) => {
+      const other = actual[i];
+      return (
+        (other?.title ?? undefined) === embed.title &&
+        (other?.description ?? undefined) === embed.description &&
+        (other?.color ?? undefined) === embed.color &&
+        Boolean(other?.image) === Boolean(embed.image)
+      );
+    })
+  );
 }
 
 /** The messages the state file lists, minus any deleted since. */
@@ -139,18 +187,18 @@ async function fetchKnown(channel: PostChannel, ids: readonly string[]): Promise
 
 /**
  * Without the state file, the post's messages are the bot's own among the channel's last
- * `scanLimit` that start with one of its heading lines, oldest first. Other messages from
- * the bot don't. When the channel is longer and none match, the post may still be further
- * back, so this refuses rather than post it twice.
+ * `scanLimit` that start with one of its messages' first section titles, oldest first.
+ * Other messages from the bot don't. When the channel is longer and none match, the post
+ * may still be further back, so this refuses rather than post it twice.
  */
-async function findByHeading(channel: PostChannel, messages: readonly string[], botId: string, scanLimit: number) {
-  const headings = new Set(messages.map(firstLine));
+async function findByTitle(channel: PostChannel, messages: readonly APIEmbed[][], botId: string, scanLimit: number) {
+  const titles = new Set(messages.map(firstTitle).filter((title) => title !== undefined));
   const found: PostMessage[] = [];
   let before: string | undefined;
   for (let read = 0; read < scanLimit; ) {
     // Newest first, as Discord returns them.
     const page = [...((await channel.messages.fetch({ limit: PAGE, before })) as Map<string, PostMessage>).values()];
-    found.unshift(...page.filter((message) => message.author.id === botId && headings.has(firstLine(message.content))).reverse());
+    found.unshift(...page.filter((message) => message.author.id === botId && titles.has(titleOf(message) ?? "")).reverse());
     read += page.length;
     if (page.length < PAGE) return found;
     before = page.at(-1)?.id;
@@ -159,8 +207,14 @@ async function findByHeading(channel: PostChannel, messages: readonly string[], 
   throw new Error(`the post isn't in the channel's last ${scanLimit} messages; not posting it, to avoid a duplicate`);
 }
 
-function firstLine(text: string): string {
-  return text.split("\n", 1)[0] ?? "";
+/** The title of the first embed that isn't the banner. */
+function firstTitle(embeds: readonly { title?: string | null; image?: object | null }[]): string | undefined {
+  return embeds.find((embed) => !embed.image)?.title ?? undefined;
+}
+
+/** Before #22 the posts were plain text, starting with a heading line that is now their first title. */
+function titleOf(message: PostMessage): string | undefined {
+  return message.embeds.length > 0 ? firstTitle(message.embeds) : /^#{1,3} (.+)/.exec(message.content)?.[1]?.trim();
 }
 
 async function readState(file: string, log: Logger): Promise<PostsState> {
@@ -169,7 +223,7 @@ async function readState(file: string, log: Logger): Promise<PostsState> {
     return typeof parsed === "object" && parsed !== null ? (parsed as PostsState) : {};
   } catch (error) {
     if ((error as { code?: unknown }).code !== "ENOENT") {
-      log.warn("could not read the posts state file; finding the posts by their headings", { file, error });
+      log.warn("could not read the posts state file; finding the posts by their titles", { file, error });
     }
     return {};
   }

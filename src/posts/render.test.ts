@@ -1,55 +1,124 @@
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { MESSAGE_LIMIT, PostError, readPost, renderPost, splitMessages } from "./render.ts";
+import { COLORS, LIMITS, PostError, readPost, renderPost } from "./render.ts";
 
 const references = { channel: { general: "111111111111111111" }, role: { staff: "222222222222222222" } };
+const post = (colors: string, body: string) => `---\nbanner: banner.png\ncolors: ${colors}\n---\n\n${body}`;
+const sections = (count: number, length = 1) =>
+  Array.from({ length: count }, (_, i) => `## Section ${String(i + 1)}\n${"x".repeat(length)}`).join("\n\n");
+const colors = (count: number) => Array.from({ length: count }, () => "green").join(", ");
 
 describe("renderPost", () => {
-  it("turns placeholders into channel and role mentions", () => {
-    expect(renderPost("# Hi\r\n\r\nSee {channel:general}, ask {role:staff}\n", references)).toEqual([
-      "# Hi\n\nSee <#111111111111111111>, ask <@&222222222222222222>",
-    ]);
+  it("turns the front matter and sections into a banner and one card per section", () => {
+    const markdown = post("blue, red", "## 📰 Rules\r\nSee {channel:general}\r\n\r\n**Ask** {role:staff}\r\n\r\n## Short\r\n");
+    expect(renderPost(markdown, references)).toEqual({
+      banner: "banner.png",
+      messages: [
+        [
+          { color: 0x4285f4, image: { url: "attachment://banner.png" } },
+          { title: "📰 Rules", description: "See <#111111111111111111>\n\n**Ask** <@&222222222222222222>", color: 0x4285f4 },
+          { title: "Short", color: 0xea4335 },
+        ],
+      ],
+    });
   });
 
-  it("refuses unknown keys and kinds instead of showing braces", () => {
-    const render = () => renderPost("{channel:random} {role:staff} {chanel:general} {role:constructor}", references);
+  it("knows the four Google accents", () => {
+    const [[, ...cards] = []] = renderPost(post("blue, red, yellow, green", sections(4)), references).messages;
+    expect(cards.map((card) => card.color)).toEqual([0x4285f4, 0xea4335, 0xfbbc05, 0x34a853]);
+    expect(Object.keys(COLORS)).toEqual(["blue", "red", "yellow", "green"]);
+  });
+
+  it.each([
+    ["an unknown color", post("blue, purple", sections(2)), "unknown colors: purple; the colors are blue, red, yellow, green"],
+    ["a color short", post("blue", sections(2)), "its front matter lists 1 colors for 2 sections"],
+    ["no front matter", sections(1), "it doesn't start with front matter"],
+    ["an unknown field", `---\nbanner: banner.png\ncolor: blue\n---\n${sections(1)}`, 'front matter line "color: blue"'],
+    ["a banner outside the folder", `---\nbanner: ../secret.png\ncolors: blue\n---\n${sections(1)}`, 'banner "../secret.png"'],
+    ["text outside a section", post("blue", `Hi\n\n${sections(1)}`), "text before its first ## heading"],
+    ["no sections", post("", "\n"), "it has no ## sections"],
+    ["a section without a title", post("blue", "## \nHi"), "section 1 has no title"],
+    [
+      "an unknown placeholder",
+      post("blue", "## {channel:random}\n{role:staff} {chanel:general}"),
+      "unknown placeholders: {channel:random}, {chanel:general}",
+    ],
+  ])("refuses %s", (_, markdown, message) => {
+    const render = () => renderPost(markdown, references);
     expect(render).toThrow(PostError);
-    expect(render).toThrow("unknown placeholders: {channel:random}, {chanel:general}, {role:constructor}");
+    expect(render).toThrow(message);
+  });
+
+  it("refuses a title over 256 characters and a description over 4,096", () => {
+    expect(renderPost(post("blue", `## ${"t".repeat(LIMITS.title)}\n${"d".repeat(LIMITS.description)}`)).messages).toHaveLength(
+      1,
+    );
+    expect(() => renderPost(post("blue", `## ${"t".repeat(257)}\nHi`))).toThrow("is over 256 characters");
+    expect(() => renderPost(post("blue", `## Long\n${"d".repeat(4097)}`))).toThrow('the section "Long" is over 4096 characters');
+  });
+
+  it("splits a post over 10 embeds between sections, with the banner on the first message only", () => {
+    const { messages } = renderPost(post(colors(12), sections(12)));
+    expect(messages.map((embeds) => embeds.length)).toEqual([10, 3]);
+    expect(messages[0]?.[0]?.image).toBeDefined();
+    expect(messages[1]?.map((embed) => embed.title)).toEqual(["Section 10", "Section 11", "Section 12"]);
+    expect(messages.flat().filter((embed) => embed.image)).toHaveLength(1);
+  });
+
+  it("splits a post over 6,000 characters between sections", () => {
+    const { messages } = renderPost(post(colors(3), sections(3, 2500)));
+    expect(messages.map((embeds) => embeds.map((embed) => embed.title ?? "banner"))).toEqual([
+      ["banner", "Section 1", "Section 2"],
+      ["Section 3"],
+    ]);
   });
 });
 
-describe("splitMessages", () => {
-  const section = (title: string, length: number) => `## ${title}\n${"x".repeat(length)}`;
+describe("readPost", () => {
+  const folder = async (files: Record<string, string>) => {
+    const dir = await mkdtemp(join(tmpdir(), "posts-"));
+    for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text);
+    return pathToFileURL(`${dir}/`);
+  };
 
-  it("keeps a post that fits in one message", () => {
-    expect(splitMessages(`${section("A", 900)}\n\n${section("B", 900)}`)).toHaveLength(1);
+  it("reads the banner and its sha256", async () => {
+    const dir = await folder({ "a.md": post("blue", sections(1)), "banner.png": "pixels" });
+    expect((await readPost("a", references, dir)).banner).toEqual({
+      name: "banner.png",
+      data: Buffer.from("pixels"),
+      sha256: createHash("sha256").update("pixels").digest("hex"),
+    });
   });
 
-  it("cuts a longer post before headings, keeping whole sections together", () => {
-    const text = `# Title\nIntro\n\n${section("A", 900)}\n\n${section("B", 900)}\n${section("C", 900)}\n`;
-    const messages = splitMessages(text);
-    expect(messages.map((message) => message.split("\n")[0])).toEqual(["# Title", "## C"]);
-    expect(messages[0]).toContain("## B");
-    expect(messages.every((message) => message.length <= MESSAGE_LIMIT)).toBe(true);
-    expect(messages.join("\n")).toBe(text.trim());
-  });
-
-  it("refuses a section too long for one message", () => {
-    expect(() => splitMessages(`${section("A", 10)}\n${section("B", 30)}`, 20)).toThrow('the section from "## B" is over 20');
+  it("names the file when the banner is missing or the text is wrong", async () => {
+    const dir = await folder({ "a.md": post("blue", sections(1)), "b.md": post("pink", sections(1)) });
+    await expect(readPost("a", references, dir)).rejects.toThrow(/a\.md: its banner banner\.png is missing$/);
+    await expect(readPost("b", references, dir)).rejects.toThrow(/b\.md: unknown colors: pink/);
   });
 });
 
 describe("the post files", () => {
-  it.each(["rules", "welcome"])("%s renders into one message with every placeholder resolved", async (name) => {
-    const messages = await readPost(name);
-    expect(messages).toHaveLength(1);
-    expect(messages[0]?.length).toBeLessThanOrEqual(MESSAGE_LIMIT);
-    expect(messages[0]).not.toMatch(/\{(channel|role):/);
-    expect(messages[0]).toMatch(/^# /);
+  it.each(["rules", "welcome"])("%s renders into one message, every card with its color", async (name) => {
+    const { messages, banner } = await readPost(name);
+    const [embeds = [], ...rest] = messages;
+    expect(rest).toEqual([]);
+    expect(embeds[0]).toEqual({ color: embeds[1]?.color, image: { url: "attachment://banner.png" } });
+    expect(embeds.slice(1).every((embed) => embed.title && Object.values(COLORS).includes(embed.color ?? -1))).toBe(true);
+    expect(JSON.stringify(embeds)).not.toMatch(/\{(channel|role):/);
+    expect(banner.data).toEqual(await readFile(new URL("../../content/posts/banner.png", import.meta.url)));
+  });
+
+  it("starts with the titles the plain-text posts had as their first line", async () => {
+    expect((await readPost("rules")).messages[0]?.[1]?.title).toBe("📰 Peraturan Server");
+    expect((await readPost("welcome")).messages[0]?.[1]?.title).toBe("👋 Selamat datang di GDGoC IPB University!");
   });
 
   it("welcome carries the Discord flag task's flag exactly, in a code span to copy", async () => {
-    const [message, ...rest] = await readPost("welcome");
-    expect(rest).toEqual([]);
-    expect(message).toContain("`GDGoCIPB{welcome-to-our-discord-server}`");
+    const descriptions = (await readPost("welcome")).messages.flat().map((embed) => embed.description);
+    expect(descriptions.some((text) => text?.includes("`GDGoCIPB{welcome-to-our-discord-server}`"))).toBe(true);
   });
 });
