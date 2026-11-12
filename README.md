@@ -48,6 +48,20 @@ The bot reads its settings from the environment and refuses to start, with exit 
 
 The bot writes one JSON object per line to stdout, which journald keeps on the VM: `time`, `level`, `msg`, and fields such as the command name or an error. It never logs what members write, and a field named `content` is dropped as a last guard.
 
+## Slash commands
+
+| Command | Who | What it does |
+| --- | --- | --- |
+| `/ping` | Everyone | Answers only the caller with the gateway latency and the round trip of the reply |
+
+Commands live in `src/commands/`, one file each, listed in `src/commands/index.ts`. At every start the bot replaces its commands on the server named by `DISCORD_GUILD_ID` with that list, in one request:
+
+- **Changes show at once.** Server commands update immediately, unlike global ones, which take a while to reach every client.
+- **No extra release step.** A release restarts the bot, which registers the new list, so the commands members see always match the running code, and a removed command disappears.
+- **Within Discord's limits.** Only new commands count against the daily limit of 200 command creations per server; a restart with unchanged commands creates none.
+
+If registration fails, the bot logs it and keeps running with the commands Discord already has. A command used while it isn't known yet, for example during a release, is answered with a short apology.
+
 ## Health
 
 `GET http://127.0.0.1:<HEALTH_PORT>/health` answers `200` with `{"status":"ok","gatewayPingMs":…,"uptimeSeconds":…}` while the bot is connected to Discord's gateway, and `503` with `"starting"` or `"reconnecting"` otherwise. It listens on 127.0.0.1 only, for the host's own checks.

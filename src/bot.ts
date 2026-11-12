@@ -1,14 +1,20 @@
-import { Events, Status, type Client } from "discord.js";
+import { Events, REST, Status, type Client } from "discord.js";
 import { createClient } from "./client.ts";
+import { commands as allCommands } from "./commands/index.ts";
+import type { Command } from "./commands/types.ts";
 import type { Config } from "./config.ts";
 import { HEALTH_HOST, startHealthServer, type Health } from "./health.ts";
+import { createInteractionHandler } from "./interactions.ts";
 import type { Logger } from "./log.ts";
+import { registerCommands, type Registrar } from "./register.ts";
 
 export interface BotOptions {
   config: Config;
   log: Logger;
-  /** Replaced in tests; the real client otherwise. */
+  /** Replaced in tests; the real client and REST client otherwise. */
   client?: Client;
+  rest?: Registrar;
+  commands?: readonly Command[];
 }
 
 export interface RunningBot {
@@ -16,14 +22,15 @@ export interface RunningBot {
 }
 
 /**
- * Starts the health endpoint and logs in.
+ * Starts the health endpoint, registers the slash commands and logs in.
  *
  * Only one copy may run: every copy that logs in receives every event, so two would
  * both answer each mention and race to answer each command. The health port is bound
  * first, so a second copy on the same host stops before it connects to Discord.
  */
 export async function startBot(options: BotOptions): Promise<RunningBot> {
-  const { config, log, client = createClient() } = options;
+  const { config, log, client = createClient(), commands = allCommands } = options;
+  const rest = options.rest ?? new REST().setToken(config.discordBotToken);
   const startedAt = Date.now();
 
   const health = await startHealthServer(config.healthPort, () => readHealth(client, startedAt));
@@ -41,6 +48,17 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   client.on(Events.ShardError, (error, shardId) => log.error("gateway error", { shardId, error }));
   client.on(Events.Warn, (detail) => log.warn("discord.js warning", { detail }));
   client.on(Events.Error, (error) => log.error("discord.js error", { error }));
+
+  const handle = createInteractionHandler(commands, log);
+  client.on(Events.InteractionCreate, (interaction) => void handle(interaction));
+
+  try {
+    const names = await registerCommands({ rest, clientId: config.discordClientId, guildId: config.discordGuildId, commands });
+    log.info("registered slash commands", { guildId: config.discordGuildId, commands: names });
+  } catch (error) {
+    // The bot still runs; Discord keeps showing the commands it had before.
+    log.error("could not register slash commands", { guildId: config.discordGuildId, error });
+  }
 
   try {
     await client.login(config.discordBotToken);
