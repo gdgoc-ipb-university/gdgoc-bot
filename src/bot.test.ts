@@ -15,6 +15,8 @@ const config: Config = {
   botReadKey: undefined,
   healthPort: 0,
   logLevel: "debug",
+  rulesChannelId: undefined,
+  welcomeChannelId: undefined,
 };
 
 /** Just enough of discord.js's Client for startBot and readHealth. */

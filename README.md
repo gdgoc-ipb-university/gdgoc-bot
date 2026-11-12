@@ -43,6 +43,8 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `BOT_READ_KEY` | No | Read-only key for the site's bot endpoints (gdgoc-ipb-university/gdgoc-web#259). Unused until those exist. |
 | `HEALTH_PORT` | No | Port of the health endpoint on 127.0.0.1. Defaults to 3110, because 3104 on the VM is the website's. |
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn` or `error`. |
+| `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
+| `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
 
 ## Logs
 

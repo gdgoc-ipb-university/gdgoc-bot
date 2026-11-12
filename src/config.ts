@@ -14,6 +14,9 @@ export interface Config {
   botReadKey: string | undefined;
   healthPort: number;
   logLevel: LogLevel;
+  /** Where the bot keeps the rules and the welcome post; a post without a channel is skipped. */
+  rulesChannelId: string | undefined;
+  welcomeChannelId: string | undefined;
 }
 
 /** Lists what is wrong with the environment by variable name, never by value. */
@@ -39,15 +42,14 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     if (value === undefined) problems.push(`${name} is not set`);
     return value ?? "";
   };
-  const snowflake = (name: string): string => {
-    const value = required(name);
+  const snowflake = <T extends string | undefined>(name: string, value: T): T => {
     if (value && !SNOWFLAKE.test(value)) problems.push(`${name} is not a Discord id`);
     return value;
   };
 
   const discordBotToken = required("DISCORD_BOT_TOKEN");
-  const discordClientId = snowflake("DISCORD_CLIENT_ID");
-  const discordGuildId = snowflake("DISCORD_GUILD_ID");
+  const discordClientId = snowflake("DISCORD_CLIENT_ID", required("DISCORD_CLIENT_ID"));
+  const discordGuildId = snowflake("DISCORD_GUILD_ID", required("DISCORD_GUILD_ID"));
 
   let siteUrl = required("SITE_URL");
   if (siteUrl) {
@@ -70,6 +72,9 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     problems.push(`LOG_LEVEL is not one of ${LOG_LEVELS.join(", ")}`);
   }
 
+  const rulesChannelId = snowflake("RULES_CHANNEL_ID", optional("RULES_CHANNEL_ID"));
+  const welcomeChannelId = snowflake("WELCOME_CHANNEL_ID", optional("WELCOME_CHANNEL_ID"));
+
   if (problems.length > 0) throw new ConfigError(problems);
 
   return {
@@ -80,5 +85,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     botReadKey: optional("BOT_READ_KEY"),
     healthPort,
     logLevel: level as LogLevel,
+    rulesChannelId,
+    welcomeChannelId,
   };
 }

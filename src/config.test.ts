@@ -28,17 +28,37 @@ describe("loadConfig", () => {
       botReadKey: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
+      rulesChannelId: undefined,
+      welcomeChannelId: undefined,
     });
   });
 
   it("reads the optional values", () => {
-    const config = loadConfig({ ...valid, BOT_READ_KEY: "read-key", HEALTH_PORT: "3999", LOG_LEVEL: "debug" });
-    expect(config).toMatchObject({ botReadKey: "read-key", healthPort: 3999, logLevel: "debug" });
+    const config = loadConfig({
+      ...valid,
+      BOT_READ_KEY: "read-key",
+      HEALTH_PORT: "3999",
+      LOG_LEVEL: "debug",
+      RULES_CHANNEL_ID: "333333333333333333",
+      WELCOME_CHANNEL_ID: "444444444444444444",
+    });
+    expect(config).toMatchObject({
+      botReadKey: "read-key",
+      healthPort: 3999,
+      logLevel: "debug",
+      rulesChannelId: "333333333333333333",
+      welcomeChannelId: "444444444444444444",
+    });
   });
 
   it("treats empty values as unset, as in a copied .env.example", () => {
-    const config = loadConfig({ ...valid, BOT_READ_KEY: "", HEALTH_PORT: " ", LOG_LEVEL: "" });
-    expect(config).toMatchObject({ botReadKey: undefined, healthPort: DEFAULT_HEALTH_PORT, logLevel: "info" });
+    const config = loadConfig({ ...valid, BOT_READ_KEY: "", HEALTH_PORT: " ", LOG_LEVEL: "", RULES_CHANNEL_ID: "" });
+    expect(config).toMatchObject({
+      botReadKey: undefined,
+      healthPort: DEFAULT_HEALTH_PORT,
+      logLevel: "info",
+      rulesChannelId: undefined,
+    });
   });
 
   it("names every missing variable at once", () => {
@@ -58,6 +78,8 @@ describe("loadConfig", () => {
       SITE_URL: "ftp://secret-looking-2",
       HEALTH_PORT: "70000",
       LOG_LEVEL: "loud",
+      RULES_CHANNEL_ID: "#rules",
+      WELCOME_CHANNEL_ID: "1234",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -66,6 +88,8 @@ describe("loadConfig", () => {
       "SITE_URL is not an http(s) URL",
       "HEALTH_PORT is not a port number",
       "LOG_LEVEL is not one of debug, info, warn, error",
+      "RULES_CHANNEL_ID is not a Discord id",
+      "WELCOME_CHANNEL_ID is not a Discord id",
     ]);
     expect(problems.join(" ")).not.toMatch(/secret-looking|test-token-value/);
   });
