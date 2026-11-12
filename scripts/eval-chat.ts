@@ -1,9 +1,10 @@
 /**
  * Runs the chat's eval set (src/chat/test-eval.ts) against Gemini: `pnpm eval:chat`,
  * or `pnpm eval:chat <case id>…` for some of it. It needs GEMINI_API_KEY, and reads
- * GEMINI_MODEL and GEMINI_THINKING_LEVEL to try others. Each case goes through the whole chat,
- * as a DM or in a channel, with the site's data fixed. About 30 requests, spaced to stay under the free tier's
- * per-minute quota, so it takes about three minutes. Exits 1 when a case fails.
+ * GEMINI_MODEL and GEMINI_THINKING_LEVEL to try others. Each case goes through the whole
+ * chat, as a DM or in a channel, with the site's data fixed; earlier exchanges of a
+ * follow-up have fixed answers. About 30 requests, spaced to stay under the free tier's
+ * per-minute quota, so it takes about four minutes. Exits 1 when a case fails.
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { createGemini } from "../src/chat/gemini.ts";
@@ -46,6 +47,7 @@ for (const [index, evalCase] of cases.entries()) {
   ran++;
   if (result.problems.length === 0) passed++;
   console.log(`${result.problems.length === 0 ? "PASS" : "FAIL"} ${evalCase.id} (${evalCase.expect})`);
+  for (const exchange of evalCase.before ?? []) console.log(`  ${exchange.byOther ? "Q by someone else" : "Q before"}: ${oneLine(exchange.question)}`);
   console.log(`  Q: ${oneLine(evalCase.question)}`);
   console.log(`  A: ${oneLine(result.answer ?? "(no reply)")}`);
   if (result.raw !== undefined && result.raw !== result.answer) console.log(`  (model: ${oneLine(result.raw)})`);
