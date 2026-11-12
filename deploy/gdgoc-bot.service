@@ -1,0 +1,34 @@
+# The bot, as a systemd user service on the staging VM. Setup: docs/DEPLOY.md.
+# Copied to ~/.config/systemd/user/; after changing it, copy it again and daemon-reload.
+[Unit]
+Description=GDGoC IPB Discord bot
+Documentation=https://github.com/gdgoc-ipb-university/gdgoc-bot/blob/main/docs/DEPLOY.md
+# Never give up restarting, through a Discord or network outage; the delay grows instead.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/gdgoc-bot
+# Node 24 comes from nvm, which is not on a service's PATH. Also in gdgoc-bot-update.service.
+Environment=PATH=%h/.nvm/versions/node/v24.20.0/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NODE_ENV=production
+EnvironmentFile=%h/.config/gdgoc-bot/env
+ExecStart=/usr/bin/env node --enable-source-maps --max-old-space-size=384 dist/index.js
+
+Restart=always
+# Discord allows a token 1,000 gateway logins a day and resets it past that. The delay
+# grows from 15 seconds to 10 minutes, so even a crash loop stays well under.
+RestartSec=15s
+RestartSteps=8
+RestartMaxDelaySec=10min
+# 78: the configuration or the token was refused, which a restart won't fix.
+RestartPreventExitStatus=78
+TimeoutStopSec=20s
+
+# The VM has 8 GB, shared with the website's staging build.
+MemoryHigh=448M
+MemoryMax=512M
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

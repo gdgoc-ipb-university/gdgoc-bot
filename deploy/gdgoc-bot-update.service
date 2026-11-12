@@ -1,0 +1,15 @@
+# Pulls release and redeploys the bot when it moved; started by gdgoc-bot-update.timer.
+# Copied to ~/.config/systemd/user/; setup: docs/DEPLOY.md.
+[Unit]
+Description=Update the GDGoC IPB Discord bot from the release branch
+Documentation=https://github.com/gdgoc-ipb-university/gdgoc-bot/blob/main/docs/DEPLOY.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/gdgoc-bot
+# Node 24 and pnpm come from nvm, which is not on a service's PATH. Also in gdgoc-bot.service.
+Environment=PATH=%h/.nvm/versions/node/v24.20.0/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/gdgoc-bot/deploy/update.sh
+TimeoutStartSec=15min
+# Builds yield to the website and the bot on the shared VM.
+Nice=10

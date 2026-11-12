@@ -83,7 +83,7 @@ The staging VM runs `release`, not `main` ([ADR 0004](decisions/0004-bot-runs-re
 1. The maintainer runs **Actions → Release → Run workflow**. It opens a `main` → `release` pull request, `chore(release): YYYY-MM-DD WIB`, listing every commit, pull request and closed issue it ships. It stops with a notice when `main` has nothing new, and refuses when a release pull request is already open.
 2. Before merging, do what the shipped pull requests list under deployment prerequisites: add variables to the VM's environment file, change the application in the Discord developer portal, reinstall changed files under `deploy/`.
 3. Merge it with a **merge commit**, never squash. GitHub would allow either here.
-4. Within a few minutes the VM fetches `release`, builds, restarts the bot and checks its health. Check in the chapter server that the bot is online and the shipped changes work.
+4. Within about 5 minutes the VM fetches `release`, builds, restarts the bot and checks its health ([`docs/DEPLOY.md`](DEPLOY.md)). Check in the chapter server that the bot is online and the shipped changes work; `journalctl --user -u gdgoc-bot-update` on the VM shows the update.
 
 A hotfix is a normal pull request to `main` followed by a release. Never push to `release` directly.
 
@@ -95,7 +95,7 @@ A hotfix is a normal pull request to `main` followed by a release. Never push to
 ## Security
 
 - Never commit `.env` files, the bot token, the site's read key, deploy keys or logs. `.gitignore` ignores `.env*` (except `.env.example`) and `*.log`; check `git status` before you commit anyway.
-- The chapter's secrets live only in the VM's environment file, outside the checkout. Your own test application's secrets stay in your local `.env`.
+- The chapter's secrets live only in the VM's environment file, `~/.config/gdgoc-bot/env`, outside the checkout ([`docs/DEPLOY.md`](DEPLOY.md)). Your own test application's secrets stay in your local `.env`.
 - The bot never logs what members write: no message text in logs, errors or evidence.
 - Never commit real member data: exports, screenshots with names, Discord ids. Tests and fixtures use made-up people.
 - If a secret is committed, pushed or pasted, rotate it first, then remove it. Rewriting history does not undo the exposure. The bot token is shared with gdgoc-web, so after resetting it in the Discord developer portal, set the new one on both of its Convex deployments as well as on the VM.
