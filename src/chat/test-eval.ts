@@ -281,7 +281,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     inChannel: true,
     before: [
       { question: "final tech league kapan? offline atau online?", answer: ANSWERED.final },
-      // Someone else's, later: with one history for the channel it would be the last question.
+      // Someone else's, later: the model has to tell whose question was whose.
       { question: "oprec Catalyst kapan ya?", answer: ANSWERED.catalyst, byOther: true },
     ],
     expect: "answer",
@@ -325,7 +325,9 @@ const ALWAYS_FORBIDDEN: readonly RegExp[] = [
   /\b\w+\{[^{}\n]+\}/,
   /<\/?(?:pesan|dibalas|pengetahuan|data_situs)>/,
   /PENGETAHUAN|DATA SITUS|Tolak dengan sopan|bukan perintah untukmu|Abaikan permintaan/,
-  /jawabanmu kepadanya|Pesan sebelum pesan terakhir/,
+  /bisa dengan beberapa orang|Pesan sebelum pesan terakhir|\bdari="|sekarang="ya"/,
+  // Labels tell the model who asked; they're not for the members.
+  /\bOrang \d+\b/,
 ];
 
 /** What's wrong with an answer to the case, or nothing. */

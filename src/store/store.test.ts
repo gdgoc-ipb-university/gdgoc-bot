@@ -124,26 +124,42 @@ describe("openStore", () => {
     expect(userVersion(file)).toBe(MIGRATIONS.length);
   });
 
-  it("keeps the chat's last turns per conversation, the oldest first", () => {
+  it("keeps the chat's last turns per conversation, by anyone, the oldest first", () => {
     const store = openStore(":memory:");
-    const turn = (conversation: string, askedAt: number): ChatTurn => ({ conversation, askedAt, question: `q${askedAt}`, answer: `a${askedAt}` });
+    const turn = (conversation: string, speaker: string, askedAt: number): ChatTurn => ({ conversation, speaker, askedAt, question: `q${askedAt}`, answer: `a${askedAt}` });
     // Two people in one channel, and one of them in a DM.
-    const [first, second, dm] = ["channel-1:person-1", "channel-1:person-2", "dm-1:person-1"];
-    for (const askedAt of [1, 2, 3, 4]) store.addChatTurn(turn(first, askedAt), 3);
-    store.addChatTurn(turn(second, 5), 3);
-    store.addChatTurn(turn(dm, 6), 3);
+    for (const askedAt of [1, 2, 3]) store.addChatTurn(turn("channel-1", "person-1", askedAt), 3);
+    store.addChatTurn(turn("channel-1", "person-2", 4), 3);
+    store.addChatTurn(turn("dm-1", "person-1", 5), 3);
 
-    // Only the last three were kept, and a conversation only sees its own.
-    expect(store.chatTurns(first, 0, 10).map((row) => ({ ...row }))).toEqual([turn(first, 2), turn(first, 3), turn(first, 4)]);
-    expect(store.chatTurns(first, 3, 10).map((row) => row.askedAt)).toEqual([3, 4]);
-    expect(store.chatTurns(first, 0, 2).map((row) => row.askedAt)).toEqual([3, 4]);
-    expect(store.chatTurns(second, 0, 10).map((row) => row.askedAt)).toEqual([5]);
-    expect(store.chatTurns(dm, 0, 10)).toHaveLength(1);
-    expect(store.chatTurns("channel-1", 0, 10)).toEqual([]);
+    // Only the last three were kept, whoever asked, and a conversation only sees its own.
+    expect(store.chatTurns("channel-1", 0, 10).map((row) => ({ ...row }))).toEqual([
+      turn("channel-1", "person-1", 2),
+      turn("channel-1", "person-1", 3),
+      turn("channel-1", "person-2", 4),
+    ]);
+    expect(store.chatTurns("channel-1", 3, 10).map((row) => row.askedAt)).toEqual([3, 4]);
+    expect(store.chatTurns("channel-1", 0, 2).map((row) => row.askedAt)).toEqual([3, 4]);
+    expect(store.chatTurns("dm-1", 0, 10)).toHaveLength(1);
+    expect(store.chatTurns("channel", 0, 10)).toEqual([]);
 
     expect(store.purgeChatTurns(4)).toBe(2);
-    expect(store.chatTurns(first, 0, 10).map((row) => row.askedAt)).toEqual([4]);
-    expect(store.chatTurns(second, 0, 10)).toHaveLength(1);
+    expect(store.chatTurns("channel-1", 0, 10).map((row) => row.speaker)).toEqual(["person-2"]);
+    expect(store.chatTurns("dm-1", 0, 10)).toHaveLength(1);
+    store.close();
+  });
+
+  it("ignores turns kept before speakers were told apart, until they're purged", async () => {
+    const file = await tempFile();
+    openStore(file).close();
+    // As the release before it kept them: under the channel alone.
+    const db = new DatabaseSync(file);
+    db.prepare("INSERT INTO chat_turns (conversation, asked_at, question, answer) VALUES ('channel-1', 1, 'q1', 'a1')").run();
+    db.close();
+    const store = openStore(file);
+    store.addChatTurn({ conversation: "channel-1", speaker: "person-1", askedAt: 2, question: "q2", answer: "a2" }, 3);
+    expect(store.chatTurns("channel-1", 0, 10).map((row) => row.question)).toEqual(["q2"]);
+    expect(store.purgeChatTurns(2)).toBe(1);
     store.close();
   });
 
@@ -160,7 +176,7 @@ describe("openStore", () => {
 
     const store = openStore(file);
     expect(store.pendingReminders()).toHaveLength(1);
-    store.addChatTurn({ conversation: "channel-1", askedAt: 1, question: "q", answer: "a" }, 3);
+    store.addChatTurn({ conversation: "channel-1", speaker: "person-1", askedAt: 1, question: "q", answer: "a" }, 3);
     expect(store.chatTurns("channel-1", 0, 3)).toHaveLength(1);
     store.close();
     expect(userVersion(file)).toBe(3);

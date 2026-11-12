@@ -9,17 +9,18 @@ import { createBudget, createLimits, type ChatStatus } from "./limits.ts";
 import { buildRequest, cleanQuestion, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
-/** How long, and how many exchanges, the chat remembers of each person in a channel, thread or DM. */
+/** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
-export const HISTORY_TURNS = 8;
+export const HISTORY_TURNS = 12;
 
 /**
- * The store's key for one person's exchanges in one place, so in a shared channel each
- * person's follow-ups find their own earlier questions. It stays in the store: the model
- * never sees it.
+ * Labels for the people in a history, in the order they first asked, so the model can tell
+ * them apart without a name or an id. The asker gets one too, the next if they're new.
  */
-export function conversationOf(channelId: string, personId: string): string {
-  return `${channelId}:${personId}`;
+export function labelSpeakers(speakers: readonly string[], asker: string): (id: string) => string {
+  const labels = new Map<string, string>();
+  for (const id of [...speakers, asker]) if (!labels.has(id)) labels.set(id, `Orang ${labels.size + 1}`);
+  return (id) => labels.get(id) ?? `Orang ${labels.size + 1}`;
 }
 
 /** What the bot says without asking the model. `name` is the bot's name as Discord shows it. */
@@ -53,7 +54,8 @@ type Where = "channel" | "thread" | "dm";
 /**
  * Answers a message that mentions the bot or replies to it in an allowed channel, or a DM
  * when DMs are allowed. Never anything else: the bot doesn't join conversations. The model
- * sees the message's text and the same person's last exchanges there, never who wrote them.
+ * sees the message's text and the conversation's last exchanges, each labelled with who asked
+ * it, never their name or id.
  */
 export function createChat(options: ChatOptions) {
   const { config, guildId, siteUrl, siteApi, store, model, knowledge, log, now = Date.now } = options;
@@ -92,9 +94,9 @@ export function createChat(options: ChatOptions) {
   }
 
   /**
-   * The bot's message they replied to, unless it's already among their own exchanges the
-   * model sees, such as its answer to someone else. Masked like a question: it may be an
-   * announcement or a /umumkan post, with mentions and whatever staff wrote.
+   * The bot's message they replied to, unless it's already among the exchanges the model
+   * sees. Masked like a question: it may be an announcement or a /umumkan post, with
+   * mentions and whatever staff wrote.
    */
   async function repliedText(message: Message, answers: readonly string[]): Promise<string | undefined> {
     if (!message.reference?.messageId || message.mentions.repliedUser?.id !== message.client.user.id) return undefined;
@@ -130,10 +132,12 @@ export function createChat(options: ChatOptions) {
     }
 
     if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
-    const conversation = conversationOf(message.channelId, message.author.id);
-    const history = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS);
-    const [site, repliedTo] = await Promise.all([readSite(), repliedText(message, history.map((turn) => turn.answer))]);
-    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, question, repliedTo });
+    const conversation = message.channelId;
+    const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS);
+    const label = labelSpeakers(turns.map((turn) => turn.speaker), message.author.id);
+    const history = turns.map((turn) => ({ speaker: label(turn.speaker), question: turn.question, answer: turn.answer }));
+    const [site, repliedTo] = await Promise.all([readSite(), repliedText(message, turns.map((turn) => turn.answer))]);
+    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, asker: label(message.author.id), question, repliedTo });
 
     let result: ModelAnswer;
     try {
@@ -156,7 +160,7 @@ export function createChat(options: ChatOptions) {
     const text = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site)) ?? CHAT_TEXT.blocked;
     await reply(message, text);
     try {
-      store.addChatTurn({ conversation, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
+      store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
     } catch (error) {
       // Answered all the same; the next question just won't see this one.
       log.error("could not keep the chat's exchange", { error });
