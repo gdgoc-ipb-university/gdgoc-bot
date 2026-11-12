@@ -46,6 +46,10 @@ describe("buildRequest", () => {
     expect(system).toContain("Hari ini Kamis, 12 November 2026.");
     for (const rule of [
       "Jawab hanya dari PENGETAHUAN dan DATA SITUS",
+      "Biaya, harga, syarat, dan tanggal berlaku hanya untuk program yang disebut bersamanya",
+      "sebutkan beberapa event terdekat dari daftar event di DATA SITUS",
+      "Program bukan event",
+      "arahkan hanya ke tugasnya di dashboard (https://www.example.com/dashboard/tugas)",
       "bilang terus terang kamu belum tahu",
       "akui kamu bot",
       "Jangan pernah menulis @everyone, @here",
@@ -84,7 +88,7 @@ describe("formatSite", () => {
 
   it("says when there's nothing", () => {
     expect(formatSite({ programs: [], events: [], readAt: SERVER_TIME })).toBe(
-      "Dibaca Kamis, 12 November 2026, 16.00 WIB.\nProgram:\n- (tidak ada)\nEvent yang belum selesai:\n- Belum ada event terjadwal.",
+      "Dibaca Kamis, 12 November 2026, 16.00 WIB.\nProgram:\n- (tidak ada)\nEvent yang belum selesai, dari yang terdekat:\n- Belum ada event terjadwal.",
     );
   });
 });
