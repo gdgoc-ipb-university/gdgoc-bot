@@ -32,9 +32,9 @@ export interface RemindOptions {
 /**
  * Brings the schedule in line with the open tasks on the site. `/tasks` is the whole
  * list, so a task missing from it has closed or gone, and its pending reminders are
- * cancelled, as are those for a deadline that moved. A task without a deadline gets
- * none. A sent reminder stays sent, and a reminder whose time had passed when its task
- * or deadline appeared is never sent.
+ * cancelled, as are those for a deadline that moved or was removed. A task without a
+ * deadline gets none. A sent reminder stays sent, and a reminder whose time had passed
+ * when its task or deadline appeared is never sent.
  * Throws a SiteApiError when the site fails, leaving the schedule as it was.
  */
 export async function syncReminders({ siteApi, store, config, log, now = Date.now }: RemindOptions): Promise<void> {
@@ -55,7 +55,13 @@ export async function syncReminders({ siteApi, store, config, log, now = Date.no
     const task = open.get(reminder.taskId)?.task;
     if (task?.dueAt === reminder.dueAt && config.beforeHours.includes(reminder.hoursBefore)) continue;
     store.saveReminder({ ...reminder, state: "cancelled", changedAt: time });
-    const reason = !task ? "the task is no longer open" : task.dueAt !== reminder.dueAt ? "the deadline moved" : "no longer configured";
+    const reason = !task
+      ? "the task is no longer open"
+      : task.dueAt === null
+        ? "the deadline was removed"
+        : task.dueAt !== reminder.dueAt
+          ? "the deadline moved"
+          : "no longer configured";
     log.info("reminder cancelled", { taskId: reminder.taskId, hoursBefore: reminder.hoursBefore, reason });
   }
 
