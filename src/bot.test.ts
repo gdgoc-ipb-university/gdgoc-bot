@@ -68,7 +68,7 @@ describe("startBot", () => {
       expect(client.login).toHaveBeenCalledWith("test-token");
       expect(entries().map((entry) => entry.msg)).toEqual([
         "health endpoint listening",
-        "site api not configured, so /event is off",
+        "site api not configured, so /event and /tugas are off",
         "registered slash commands",
       ]);
       expect((await fetch(healthUrl())).status).toBe(503);

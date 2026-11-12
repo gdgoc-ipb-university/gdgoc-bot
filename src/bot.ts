@@ -54,7 +54,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   client.on(Events.Warn, (detail) => log.warn("discord.js warning", { detail }));
   client.on(Events.Error, (error) => log.error("discord.js error", { error }));
 
-  if (!config.siteApi) log.info("site api not configured, so /event is off");
+  if (!config.siteApi) log.info("site api not configured, so /event and /tugas are off");
 
   const handle = createInteractionHandler(commands, log);
   client.on(Events.InteractionCreate, (interaction) => void handle(interaction));

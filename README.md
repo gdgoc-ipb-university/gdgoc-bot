@@ -61,6 +61,7 @@ The bot writes one JSON object per line to stdout, which journald keeps on the V
 | `/ping` | Everyone | Answers only the caller with the gateway latency and the round trip of the reply |
 | `/umumkan` | Manage Server (Core Team) | Posts a message as the bot in a chosen channel, after a private preview |
 | `/event` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Shows the next three events from the site, to the whole channel once the switch is on |
+| `/tugas` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with the open tasks and their deadlines |
 | `/profil` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with a link to Profil on the site, and how to connect Discord there for a caller without the Member role |
 
 Commands live in `src/commands/`, one file each, listed in `src/commands/index.ts`. At every start the bot replaces its commands on the server named by `DISCORD_GUILD_ID` with that list, in one request:
@@ -74,9 +75,10 @@ If registration fails, the bot logs it and keeps running with the commands Disco
 ### Member commands
 
 - **`/event`** shows the next three events that haven't ended, from the site's API: each title linked to its program's page, the program, and its days in WIB, with one already running marked "sedang berlangsung". The whole channel sees it.
+- **`/tugas`** answers only the caller with up to ten open tasks, soonest deadline first: each title linked to the task on the dashboard and its deadline in WIB. A task past its deadline is marked **Terlambat**, since the site still takes late work, rather than hidden. Cohort roles don't exist in Discord yet (gdgoc-ipb-university/gdgoc-web#244), so it lists community tasks and says cohort tasks are on the dashboard. Once the bot can tell a caller's cohort from their roles, that cohort's tasks for their role come first ([`src/commands/tugas.ts`](src/commands/tugas.ts), `cohortsOf`).
 - **`/profil`** answers only the caller with a link to Profil (`SITE_URL/dashboard/profil`). A caller without the Member role (`MEMBER_ROLE_ID`), or anyone while that's unset, also reads how to connect Discord there.
 - **When the site fails**, only the caller reads it: try again shortly when the site is down, slow or rate-limited (in how many seconds, when the site says), or tell staff when the key or the site's answer is wrong. The log says why (`could not read the site`, with its `kind`). What the commands show comes from the site or the client's cache within its `max-age`, never an older copy.
-- **Without the site API** (`SITE_API_URL` and `SITE_API_KEY` unset), `/event` isn't registered, and the bot logs it at start.
+- **Without the site API** (`SITE_API_URL` and `SITE_API_KEY` unset), `/event` and `/tugas` aren't registered, and the bot logs it at start.
 - **Staff only for now.** The bot reads the site's staging deployment while the site's production release is on hold, and nothing from it should reach the whole server. So while `MEMBER_COMMANDS_PUBLIC` is off, the default, the member commands are registered with the default permission Manage Server, like `/umumkan`, the bot checks it again (Administrator includes it), and every answer is only for the caller. Set it to `true` once the bot reads production.
 
 ### `/umumkan`
