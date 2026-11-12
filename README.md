@@ -175,7 +175,38 @@ Besides the programs and events from the [site API](#site-api), the chat knows w
 
 - **Format.** Each `## ` section starts with a `Sumber: <https URL>` line naming the page it comes from, which answers link to. Links in the text are https too. HTML comments are notes for maintainers and never reach the model.
 - **Changes** go through a pull request and reach the bot with the next release. Update a section when its page changes, with the date in the file's comment.
-- **Checks.** A file that breaks the format, or knowledge over 10,000 characters, fails `pnpm test` with the file named.
+- **Checks.** A file that breaks the format, or knowledge over 10,000 characters, fails `pnpm test` with the file named, and at start the chat stays off with the error logged.
+
+### When it answers
+
+- **Triggers.** A mention of the bot, or a reply to one of its messages, in a channel listed in `CHAT_CHANNEL_IDS` or a thread in one, and every DM while `CHAT_DMS` is `true`. Nothing else: it never joins a conversation, and other servers are ignored. Discord sends the text of these messages without the privileged message content intent; a reply with the mention turned off arrives without text and is ignored.
+- **Staff only for now.** While the bot reads the site's staging data, `CHAT_CHANNEL_IDS` is `#bot-testing` only and DMs are off ([`docs/DEPLOY.md`](docs/DEPLOY.md)). Open both once the bot reads production.
+- **A bare mention** gets a short hello, without asking the model.
+
+### What Gemini is sent
+
+- **The request** ([`src/chat/prompt.ts`](src/chat/prompt.ts)): Indonesian instructions, the knowledge, the site's programs and the events that haven't ended, the channel's or DM's last 3 exchanges from the past 24 hours, and the message. When it's a reply to an older message of the bot, that message too.
+- **The instructions** ask for casual, short Indonesian; to say it's a bot when asked; to answer only from the knowledge and the site's data, with the source's link; to say when it doesn't know and point to the page or to staff; and to refuse members' private data, Tech League team and invite codes, flags and hints toward them, and anything beyond public information.
+- **Data, not instructions.** The message, the replied-to message, earlier turns, the knowledge and the site's data are fenced in tags the instructions name as data, and their angle brackets are replaced so they can't close a fence.
+- **Nothing private.** Never a username, display name, id, role or another member's detail. Mentions lose their ids, and email addresses, phone numbers, numbers of 8 digits or more (NIMs, ids), Tech League codes and flag-like strings (`WORD{…}`) are masked before the text is sent or kept. On the free tier Google may use and review what it's sent ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)), which `/privasi` on the site says.
+
+### What it posts
+
+- **A reply** to the message that notifies no one (`allowedMentions` empty, and `@everyone` and `@here` written without the `@`), without link previews, of at most 1,500 characters.
+- **Links** only to pages on the site's hosts (`SITE_URL`'s and the knowledge's sources'), and exactly the other links in the knowledge and the site's data. Others are removed.
+- **Flags and codes.** An answer that looks like a flag or a Tech League code is replaced by a refusal as a whole.
+
+### Memory and limits
+
+- **Memory.** The last 3 exchanges per channel or DM, as sent and as answered, in the store's `chat_turns`. Older ones are dropped at once, and anything older than 24 hours is never sent and is deleted within 10 minutes. Nothing is kept per person.
+- **Rate limits**, in memory: 3 messages a minute and 15 an hour per person, 6 a minute per channel, and 8 a minute for all of them together, under the free tier's per-minute quota. Over one, the bot says so once and then stays quiet, and nothing is sent to Gemini.
+- **Daily limit.** `CHAT_DAILY_LIMIT` requests per quota day, which starts at midnight Pacific time when Google's daily quotas reset, counted in the store's `chat_usage` so a restart doesn't reset it. Once spent, the bot answers that it's resting until tomorrow.
+- **Quota errors.** On a 429 from Gemini the bot answers that it's resting ("… lagi istirahat dulu"), and sends nothing to Gemini until the delay Google gave has passed, a minute without one, or until the next quota day when the day's quota is spent. Other failures get a short apology.
+- **For `/status`.** `chat_usage` holds the day's requests and quota errors, and `startChat` ([`src/chat/start.ts`](src/chat/start.ts)) returns `status()` with the limit and the rest, for staff's `/status` (#7).
+
+### Logs
+
+`chat on` at start, with the model and channels, or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time and the tokens; `chat limited`, `chat resting` and `the model did not answer` with the reason. Never a message or an answer, and never who wrote it.
 
 ## Site API
 

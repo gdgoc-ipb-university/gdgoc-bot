@@ -1,0 +1,62 @@
+import { Events, type Client, type Message } from "discord.js";
+import { openStore, type Store } from "../store/store.ts";
+import { createChat, type ChatOptions } from "./chat.ts";
+import { createGemini, type ChatModel } from "./gemini.ts";
+import { readKnowledge, type Knowledge } from "./knowledge.ts";
+import type { ChatStatus } from "./limits.ts";
+
+/** How often exchanges older than a day are deleted from the store. */
+export const PURGE_INTERVAL_MS = 10 * 60_000;
+
+export interface StartChatOptions extends Omit<ChatOptions, "store" | "model" | "knowledge"> {
+  client: Client;
+  storeFile?: string;
+  /** Replaced in tests; Gemini otherwise. */
+  model?: ChatModel;
+}
+
+export interface RunningChat {
+  /** The day's requests, quota errors, limit and rest, for staff's /status (#7). */
+  status(): ChatStatus;
+  stop(): void;
+}
+
+/**
+ * Reads the knowledge, opens its own handle on the store and listens for messages. When
+ * either fails, the chat stays off with the reason logged, and the rest of the bot runs.
+ */
+export async function startChat(options: StartChatOptions): Promise<RunningChat | undefined> {
+  const { client, config, log } = options;
+  let knowledge: Knowledge;
+  let store: Store;
+  try {
+    knowledge = await readKnowledge();
+  } catch (error) {
+    log.error("could not read the chat's knowledge, so the chat is off", { error });
+    return undefined;
+  }
+  try {
+    store = openStore(options.storeFile);
+  } catch (error) {
+    log.error("could not open the store, so the chat is off", { error });
+    return undefined;
+  }
+
+  const model = options.model ?? createGemini({ apiKey: config.apiKey, model: config.model });
+  const chat = createChat({ ...options, store, model, knowledge });
+  const listener = (message: Message) => void chat.handle(message);
+  client.on(Events.MessageCreate, listener);
+  chat.purge();
+  const timer = setInterval(() => chat.purge(), PURGE_INTERVAL_MS);
+  timer.unref();
+  log.info("chat on", { model: config.model, channelIds: config.channelIds, dms: config.dms, dailyLimit: config.dailyLimit });
+
+  return {
+    status: () => chat.status(),
+    stop() {
+      clearInterval(timer);
+      client.off(Events.MessageCreate, listener);
+      store.close();
+    },
+  };
+}

@@ -87,6 +87,8 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `CHAT_DMS`: leave it out, or `false`, for the same reason. Set `true` once the bot reads production.
 - `GEMINI_MODEL` and `CHAT_DAILY_LIMIT`: only to change the model, or to follow the daily quota AI Studio shows for the project (the default 400 sits under 500).
 
+In each chat channel the bot needs View Channel, Send Messages and Read Message History, which a reply needs, and Send Messages in Threads to answer in its threads.
+
 In each announcement channel, and in cohort channels once the site creates them, the bot needs View Channel, Send Messages and Embed Links, and Mention @everyone, @here, and All Roles to ping a role that isn't mentionable.
 
 In the three post channels the bot needs View Channel, Send Messages, Embed Links, Attach Files (for the banner) and Read Message History. `#rules` and `#announcements` are read-only for `@everyone`, so each has a permission overwrite that allows the bot's role to send. The README's "Posts" describes what the bot does there.
@@ -141,5 +143,6 @@ The update log ends with `deployed <commit>; the bot is connected`, and health a
 - **Announcements.** At start the bot logs `announcements on` with its channels, or why they're off. Each post logs `announcement posted` with the item and the message link: `journalctl --user -u gdgoc-bot -o cat | grep announcement`. `could not read the site's changes` and `could not post an announcement` say what failed; the next poll tries again.
 - **Reminders.** At start the bot logs `reminders on` with the hours, or why they're off. `journalctl --user -u gdgoc-bot -o cat | grep reminder` shows each one sent, cancelled or skipped.
 - **Starting announcements over.** Stop the bot and delete `~/.local/state/gdgoc-bot/store.db`. The next start posts nothing that already exists and no longer edits the earlier posts. The reminders are scheduled again from the open tasks, and those whose time has passed aren't sent. Delete it when the bot switches from the development deployment to production, so staging items are forgotten.
+- **Chat.** At start the bot logs `chat on` with the model and channels, or why the chat is off. Each answer logs `chat answered`; `chat limited`, `chat resting` and `the model did not answer` say why one wasn't: `journalctl --user -u gdgoc-bot -o cat | grep chat`. Never a message's text. To turn the chat off, remove `CHAT_CHANNEL_IDS` and `CHAT_DMS` from the environment file and restart. To rotate the key, create a new one in AI Studio, set it, restart, and delete the old one there.
 - **Who sent what.** Every `/umumkan` send logs `announcement sent` with the sender's id, the channel id and the message link: `journalctl --user -u gdgoc-bot -o cat | grep 'announcement sent'`.
 - **Commands missing in Discord.** If the bot's log says `could not register slash commands` with `Missing Access`, the bot was added without the `applications.commands` scope. Open `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands` and pick the chapter server again.

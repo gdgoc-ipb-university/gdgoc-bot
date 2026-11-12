@@ -1,5 +1,7 @@
 import { Events, REST, Status, type Client } from "discord.js";
 import { startAnnouncements, type Announcements } from "./announce/schedule.ts";
+import { startChat } from "./chat/start.ts";
+import type { ChatModel } from "./chat/gemini.ts";
 import { createClient } from "./client.ts";
 import { createCommands } from "./commands/index.ts";
 import type { Command } from "./commands/types.ts";
@@ -23,6 +25,7 @@ export interface BotOptions {
   siteApi?: SiteApi;
   postsStateFile?: string;
   storeFile?: string;
+  chatModel?: ChatModel;
 }
 
 export interface RunningBot {
@@ -59,6 +62,11 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   }
   let announcements: Announcements | undefined;
   let reminders: Reminders | undefined;
+  // Before login, so no message is missed; Discord sends none before the connection is ready.
+  const chat = config.chat
+    ? await startChat({ client, config: config.chat, guildId: config.discordGuildId, siteUrl: config.siteUrl, siteApi, log, storeFile: options.storeFile, model: options.chatModel })
+    : undefined;
+  if (!config.chat) log.info("the chat is off: neither CHAT_CHANNEL_IDS nor CHAT_DMS is set");
 
   client.once(Events.ClientReady, (ready) => {
     log.info("connected to discord", { guilds: ready.guilds.cache.size });
@@ -99,6 +107,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   } catch (error) {
     await health.close();
     store?.close();
+    chat?.stop();
     throw error;
   }
 
@@ -106,6 +115,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
     async stop() {
       await announcements?.stop();
       await reminders?.stop();
+      chat?.stop();
       await client.destroy();
       await health.close();
       store?.close();
