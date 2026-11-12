@@ -78,11 +78,15 @@ export function formatKnowledge(knowledge: Knowledge): string {
   return knowledge.sections.map(({ title, source, text }) => `### ${title}\nSumber: ${source}\n${text}`).join("\n\n");
 }
 
-/** Anything that looks like a link, without the punctuation that usually follows one in a sentence. */
-const LINK = /\bhttps?:\/\/[^\s<>()[\]{}"'`]+/gi;
+/** Anything that looks like a link. `trimLink` drops the punctuation that usually follows one in a sentence. */
+export const LINK = /\bhttps?:\/\/[^\s<>()[\]{}"'`]+/gi;
+
+export function trimLink(match: string): string {
+  return match.replace(/[.,;:!?*_~]+$/, "");
+}
 
 export function linksIn(text: string): string[] {
-  return [...text.matchAll(LINK)].map(([link]) => link.replace(/[.,;:!?*_~]+$/, ""));
+  return [...text.matchAll(LINK)].map(([match]) => trimLink(match));
 }
 
 function isHttps(link: string): boolean {
