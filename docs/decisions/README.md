@@ -1,0 +1,27 @@
+# Decision log
+
+Each file here records one decision about the bot or how it is built: what was decided, why, and what it costs. Decisions are made on issues and epics; a record keeps the reason findable after the issue is closed and its thread is long forgotten.
+
+## When to write one
+
+Write a record when a decision settles something a later change could undo by accident: where the bot runs, what it may read, a repository rule. A choice that only affects one file belongs in a code comment or the pull request instead.
+
+## Format
+
+Copy [`0000-template.md`](0000-template.md) to the next free number with a short kebab-case title, for example `0005-reminders-in-cohort-channels.md`, and fill in:
+
+- **Status:** Proposed, Accepted, or Superseded by a later record (link it).
+- **Date:** the day the decision was made, not the day it was written down.
+- **Links:** the issue, decision number, and pull request where it was made or shipped.
+- **Context, Decision, Consequences:** a few sentences each.
+
+Records are not edited after they are accepted, except to mark them superseded. A changed decision gets a new record.
+
+## Records
+
+| No. | Decision | Date |
+| --- | --- | --- |
+| [0001](0001-private-repository.md) | The bot lives in its own private repository | 2026-11-12 |
+| [0002](0002-squash-only-merges.md) | `main` accepts squash merges only | 2026-11-12 |
+| [0003](0003-no-tool-attribution.md) | No tool attribution in commits, pull requests, code or docs | 2026-11-12 |
+| [0004](0004-bot-runs-release-on-the-staging-vm.md) | The bot runs `release` on the staging VM, as a single instance | 2026-11-12 |
