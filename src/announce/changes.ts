@@ -1,8 +1,9 @@
 import { RESTJSONErrorCodes, type APIEmbed, type Client } from "discord.js";
+import { NO_PINGS, cardPost, sendableChannel } from "../channels.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, isTransient, type SiteApi, type SiteChanges } from "../site/api.ts";
 import type { AnnouncementKind, Store } from "../store/store.ts";
-import { NO_PINGS, cardSha256, eventCard, newPost, taskCard } from "./cards.ts";
+import { cardSha256, eventCard, taskCard } from "./cards.ts";
 
 /** The store's cursor for `/bot/v1/changes`: the `since` of the next poll. */
 export const CHANGES_CURSOR = "changes";
@@ -150,7 +151,7 @@ async function announce({ client, store, log, now = Date.now }: PollOptions, ite
   if (!item.isNew) return true;
   try {
     const channel = await sendableChannel(client, item.channelId);
-    const message = await channel.send(newPost(item.card, item.pingRoleId));
+    const message = await channel.send(cardPost(item.card, item.pingRoleId));
     store.saveAnnouncement({ kind, itemId, channelId: item.channelId, messageId: message.id, updatedAt: item.updatedAt, cardSha256: sha256, postedAt: now() });
     log.info("announcement posted", { kind, itemId, channelId: item.channelId, messageUrl: message.url });
     return true;
@@ -158,10 +159,4 @@ async function announce({ client, store, log, now = Date.now }: PollOptions, ite
     log.error("could not post an announcement", { kind, itemId, channelId: item.channelId, error });
     return false;
   }
-}
-
-async function sendableChannel(client: Client<true>, channelId: string) {
-  const channel = await client.channels.fetch(channelId);
-  if (!channel?.isTextBased() || !channel.isSendable()) throw new Error("the bot can't post in this channel");
-  return channel;
 }

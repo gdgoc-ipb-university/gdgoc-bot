@@ -79,7 +79,9 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `MEMBER_ROLE_ID=1570125291073048617`: "Member Team", the role the site manages, for `/profil`.
 - `ANNOUNCE_EVENTS_CHANNEL_ID=1570312647302320218` and `ANNOUNCE_TASKS_CHANNEL_ID=1570312647302320218`: `#bot-testing` for both while the bot reads the development deployment (decided on #4, 12 November 2026). Event posts move to `#「📢」announcements` (`1570108793042378853`) once it reads production; task posts go to their cohort's channel once the site creates them (gdgoc-ipb-university/gdgoc-web#244), without a change here.
 - `ANNOUNCE_EVENTS_PING_ROLE_ID` and `ANNOUNCE_TASKS_PING_ROLE_ID`: leave them out until there are roles to ping, such as the "Kabar …" roles.
-- `ANNOUNCE_INTERVAL_MINUTES`: only to poll the site more or less often than every 5 minutes.
+- `ANNOUNCE_INTERVAL_MINUTES`: only to poll the site more or less often than every 5 minutes. Reminders read the site at the same interval.
+- `REMIND_BEFORE_HOURS`: only to remind at other times than 24 and 2 hours before each deadline. Reminders go where task announcements go, so they're on while `ANNOUNCE_TASKS_CHANNEL_ID` is set.
+- `REMIND_PING_ROLE_ID`: leave it out until there is a role for community task reminders to ping.
 
 In each announcement channel, and in cohort channels once the site creates them, the bot needs View Channel, Send Messages and Embed Links, and Mention @everyone, @here, and All Roles to ping a role that isn't mentionable.
 
@@ -133,6 +135,7 @@ The update log ends with `deployed <commit>; the bot is connected`, and health a
 - **Rotating the token.** Reset it in the Discord developer portal, then set it in the environment file and restart, and set it on both of gdgoc-web's Convex deployments.
 - **Posts.** At every start the bot brings each post up to date and logs `post synced` with what it posted and edited and whether it uploaded the banner (`bannerUploaded`), or `could not sync post` with the reason. `~/.local/state/gdgoc-bot/posts.json` remembers their message ids and the banner's sha256; if it's lost, the bot finds the posts by their first card's title and uploads the banner once more.
 - **Announcements.** At start the bot logs `announcements on` with its channels, or why they're off. Each post logs `announcement posted` with the item and the message link: `journalctl --user -u gdgoc-bot -o cat | grep announcement`. `could not read the site's changes` and `could not post an announcement` say what failed; the next poll tries again.
-- **Starting announcements over.** Stop the bot and delete `~/.local/state/gdgoc-bot/store.db`. The next start posts nothing that already exists and no longer edits the earlier posts. Delete it when the bot switches from the development deployment to production, so staging items are forgotten.
+- **Reminders.** At start the bot logs `reminders on` with the hours, or why they're off. `journalctl --user -u gdgoc-bot -o cat | grep reminder` shows each one sent, cancelled or skipped.
+- **Starting announcements over.** Stop the bot and delete `~/.local/state/gdgoc-bot/store.db`. The next start posts nothing that already exists and no longer edits the earlier posts. The reminders are scheduled again from the open tasks, and those whose time has passed aren't sent. Delete it when the bot switches from the development deployment to production, so staging items are forgotten.
 - **Who sent what.** Every `/umumkan` send logs `announcement sent` with the sender's id, the channel id and the message link: `journalctl --user -u gdgoc-bot -o cat | grep 'announcement sent'`.
 - **Commands missing in Discord.** If the bot's log says `could not register slash commands` with `Missing Access`, the bot was added without the `applications.commands` scope. Open `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands` and pick the chapter server again.

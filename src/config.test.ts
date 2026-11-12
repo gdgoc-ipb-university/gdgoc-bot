@@ -39,6 +39,7 @@ describe("loadConfig", () => {
         tasksPingRoleId: undefined,
         intervalMinutes: DEFAULT_ANNOUNCE_INTERVAL_MINUTES,
       },
+      remind: { beforeHours: [24, 2], pingRoleId: undefined },
     });
   });
 
@@ -60,6 +61,8 @@ describe("loadConfig", () => {
       ANNOUNCE_EVENTS_PING_ROLE_ID: "777777777777777773",
       ANNOUNCE_TASKS_PING_ROLE_ID: "777777777777777774",
       ANNOUNCE_INTERVAL_MINUTES: "2",
+      REMIND_BEFORE_HOURS: " 2, 48 ,24,2",
+      REMIND_PING_ROLE_ID: "777777777777777775",
     });
     expect(config).toMatchObject({
       siteApi: { url: "https://example-deployment.convex.site", key: "read-key" },
@@ -76,6 +79,7 @@ describe("loadConfig", () => {
         tasksPingRoleId: "777777777777777774",
         intervalMinutes: 2,
       },
+      remind: { beforeHours: [48, 24, 2], pingRoleId: "777777777777777775" },
     });
   });
 
@@ -127,6 +131,8 @@ describe("loadConfig", () => {
       ANNOUNCE_EVENTS_CHANNEL_ID: "#bot-testing",
       ANNOUNCE_TASKS_PING_ROLE_ID: "@kabar",
       ANNOUNCE_INTERVAL_MINUTES: "0.5",
+      REMIND_BEFORE_HOURS: "24,0",
+      REMIND_PING_ROLE_ID: "@cohort",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -144,6 +150,8 @@ describe("loadConfig", () => {
       "ANNOUNCE_INTERVAL_MINUTES is not a whole number of minutes from 1 to 60",
       "ANNOUNCE_EVENTS_CHANNEL_ID is not a Discord id",
       "ANNOUNCE_TASKS_PING_ROLE_ID is not a Discord id",
+      "REMIND_BEFORE_HOURS is not a list of whole hours from 1 to 168, such as 24,2",
+      "REMIND_PING_ROLE_ID is not a Discord id",
       "SITE_API_URL is not an http(s) URL",
       "SITE_API_KEY contains a space",
     ]);
