@@ -1,0 +1,12 @@
+# Runs gdgoc-bot-update.service every 5 minutes. Copied to ~/.config/systemd/user/;
+# setup: docs/DEPLOY.md.
+[Unit]
+Description=Check the release branch for a new bot version every 5 minutes
+Documentation=https://github.com/gdgoc-ipb-university/gdgoc-bot/blob/main/docs/DEPLOY.md
+
+[Timer]
+OnCalendar=*:0/5
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target
