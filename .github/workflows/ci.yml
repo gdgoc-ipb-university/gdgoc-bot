@@ -21,23 +21,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # Until #2 adds package.json there is nothing to install or check, and the job
-      # passes on the checkout alone. #2 removes these conditions.
-      - if: hashFiles('package.json') != ''
-        # Version comes from "packageManager" in package.json.
-        uses: pnpm/action-setup@v4
+      # Version comes from "packageManager" in package.json.
+      - uses: pnpm/action-setup@v4
 
-      - if: hashFiles('package.json') != ''
-        uses: actions/setup-node@v5
+      - uses: actions/setup-node@v5
         with:
           node-version-file: package.json
           cache: pnpm
 
-      - if: hashFiles('package.json') != ''
-        run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
 
-      - if: hashFiles('package.json') != ''
-        run: pnpm check
+      # ESLint with type-aware rules, then TypeScript. Discord is mocked in the tests,
+      # so no token or other secret is needed.
+      - run: pnpm check
 
-      - if: hashFiles('package.json') != ''
-        run: pnpm test
+      - run: pnpm test
