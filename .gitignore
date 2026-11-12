@@ -1,0 +1,5 @@
+# Secrets: only .env.example, with names and no values, is committed.
+.env*
+!.env.example
+
+*.log
