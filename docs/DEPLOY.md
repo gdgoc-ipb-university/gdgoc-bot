@@ -71,6 +71,10 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `SITE_URL=https://www.gdgocipb.com`: the production site, not staging, because this is the chapter's live bot.
 - `BOT_READ_KEY`: leave it out until gdgoc-ipb-university/gdgoc-web#259 ships.
 - `HEALTH_PORT`: only if 3110 is taken.
+- `RULES_CHANNEL_ID=1570045531567300641`: `#「📰」rules`, for the rules post.
+- `WELCOME_CHANNEL_ID=1570108793042378853`: `#「📢」announcements`, for the welcome post.
+
+In both channels the bot needs View Channel, Send Messages, Embed Links and Read Message History. Both are read-only for `@everyone`, so each has a permission overwrite that allows the bot's role to send. The README's "Posts" describes what the bot does there.
 
 ### 4. Units and lingering
 
@@ -116,4 +120,5 @@ The update log ends with `deployed <commit>; the bot is connected`, and health a
 - **Restart delay.** Any other exit restarts the bot after 15 seconds, growing to 10 minutes on repeated failures. Discord allows a token 1,000 gateway logins a day and resets it past that, which would also break the website's Discord features, so a crash loop must stay slow.
 - **Rolling back.** Revert the change on `main` and release again. In an emergency, stop the timer (`systemctl --user stop gdgoc-bot-update.timer`), `git -C ~/gdgoc-bot reset --hard <good commit>`, run `pnpm install --frozen-lockfile && pnpm build` there with Node 24 on `PATH`, and restart the bot. Start the timer again once `release` holds the fix, or it will deploy `release` on its next run.
 - **Rotating the token.** Reset it in the Discord developer portal, then set it in the environment file and restart, and set it on both of gdgoc-web's Convex deployments.
+- **Posts.** At every start the bot brings the rules and the welcome post up to date and logs `post synced` with what it posted and edited, or `could not sync post` with the reason. `~/.local/state/gdgoc-bot/posts.json` remembers their message ids; if it's lost, the bot finds the posts by their headings.
 - **Commands missing in Discord.** If the bot's log says `could not register slash commands` with `Missing Access`, the bot was added without the `applications.commands` scope. Open `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands` and pick the chapter server again.
