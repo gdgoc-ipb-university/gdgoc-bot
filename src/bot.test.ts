@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Collection, Events, Status, type Client } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import { readHealth, startBot } from "./bot.ts";
@@ -9,6 +9,8 @@ import { fakeInteraction } from "./commands/test-interaction.ts";
 import type { Command } from "./commands/types.ts";
 import type { Config } from "./config.ts";
 import { createLogger } from "./log.ts";
+import type { SiteApi } from "./site/api.ts";
+import { fakeSiteApi } from "./site/test-examples.ts";
 
 const config: Config = {
   discordBotToken: "test-token",
@@ -23,6 +25,13 @@ const config: Config = {
   staffLogChannelId: undefined,
   memberCommandsPublic: false,
   memberRoleId: undefined,
+  announce: {
+    eventsChannelId: undefined,
+    tasksChannelId: undefined,
+    eventsPingRoleId: undefined,
+    tasksPingRoleId: undefined,
+    intervalMinutes: 5,
+  },
 };
 
 /** Just enough of discord.js's Client for startBot and readHealth. */
@@ -44,7 +53,9 @@ class FakeClient extends EventEmitter {
   }
 }
 
-async function setup(options: { put?: () => Promise<unknown>; login?: () => Promise<string>; config?: Config } = {}) {
+async function setup(
+  options: { put?: () => Promise<unknown>; login?: () => Promise<string>; config?: Config; siteApi?: SiteApi; storeFile?: string } = {},
+) {
   const lines: string[] = [];
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
   const client = new FakeClient();
@@ -54,10 +65,25 @@ async function setup(options: { put?: () => Promise<unknown>; login?: () => Prom
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   const postsStateFile = join(await mkdtemp(join(tmpdir(), "bot-")), "posts.json");
   const start = () =>
-    startBot({ config: options.config ?? config, log, client: client as unknown as Client, rest, commands: [command], postsStateFile });
+    startBot({
+      config: options.config ?? config,
+      log,
+      client: client as unknown as Client,
+      rest,
+      commands: [command],
+      siteApi: options.siteApi,
+      postsStateFile,
+      storeFile: options.storeFile ?? join(dirname(postsStateFile), "store.db"),
+    });
   const healthUrl = () => `http://127.0.0.1:${String(entries().find((entry) => entry.msg === "health endpoint listening")?.port)}/health`;
   return { client, rest, command, entries, start, healthUrl };
 }
+
+const announcing: Config = {
+  ...config,
+  siteApi: { url: "https://example-deployment.convex.site", key: "test-key" },
+  announce: { ...config.announce, eventsChannelId: "333333333333333333" },
+};
 
 describe("startBot", () => {
   it("serves health, registers the commands, then logs in with the token", async () => {
@@ -68,7 +94,7 @@ describe("startBot", () => {
       expect(client.login).toHaveBeenCalledWith("test-token");
       expect(entries().map((entry) => entry.msg)).toEqual([
         "health endpoint listening",
-        "site api not configured, so /event and /tugas are off",
+        "site api not configured, so /event, /tugas and announcements are off",
         "registered slash commands",
       ]);
       expect((await fetch(healthUrl())).status).toBe(503);
@@ -139,5 +165,45 @@ describe("readHealth", () => {
     expect(read()).toMatchObject({ status: "ok", gatewayPingMs: 40 });
     client.ws.shards.set(0, { status: Status.Reconnecting });
     expect(read()).toMatchObject({ status: "reconnecting" });
+  });
+});
+
+describe("startBot with announcements", () => {
+  it("polls the site's changes once connected, and stops with the bot", async () => {
+    const siteApi = fakeSiteApi();
+    const { client, entries, start } = await setup({ config: announcing, siteApi });
+    const bot = await start();
+    expect(entries().find((entry) => entry.msg === "announcements on")).toMatchObject({ eventsChannelId: "333333333333333333", intervalMinutes: 5 });
+    expect(siteApi.changes).not.toHaveBeenCalled();
+    client.connect([config.discordGuildId]);
+    await vi.waitFor(() => expect(entries().map((entry) => entry.msg)).toContain("announcements start from now"));
+    await bot.stop();
+    expect(siteApi.changes).toHaveBeenCalledOnce();
+  });
+
+  it("stays off without a channel", async () => {
+    const siteApi = fakeSiteApi();
+    const off = { ...announcing, announce: config.announce };
+    const { client, entries, start } = await setup({ config: off, siteApi });
+    const bot = await start();
+    client.connect([config.discordGuildId]);
+    await bot.stop();
+    expect(entries().map((entry) => entry.msg)).toContain(
+      "announcements are off: neither ANNOUNCE_EVENTS_CHANNEL_ID nor ANNOUNCE_TASKS_CHANNEL_ID is set",
+    );
+    expect(siteApi.changes).not.toHaveBeenCalled();
+  });
+
+  it("runs without them when the store can't be opened", async () => {
+    const siteApi = fakeSiteApi();
+    const blocked = join(await mkdtemp(join(tmpdir(), "bot-")), "file");
+    await writeFile(blocked, "");
+    const { client, entries, start } = await setup({ config: announcing, siteApi, storeFile: join(blocked, "store.db") });
+    const bot = await start();
+    expect(client.login).toHaveBeenCalled();
+    client.connect([config.discordGuildId]);
+    await bot.stop();
+    expect(entries().find((entry) => entry.level === "error")?.msg).toBe("could not open the store, so announcements are off");
+    expect(siteApi.changes).not.toHaveBeenCalled();
   });
 });

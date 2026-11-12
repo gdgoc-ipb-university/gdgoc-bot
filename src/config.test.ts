@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, DEFAULT_HEALTH_PORT, loadConfig } from "./config.ts";
+import { ConfigError, DEFAULT_ANNOUNCE_INTERVAL_MINUTES, DEFAULT_HEALTH_PORT, loadConfig } from "./config.ts";
 
 const valid = {
   DISCORD_BOT_TOKEN: "test-token-value",
@@ -33,6 +33,13 @@ describe("loadConfig", () => {
       staffLogChannelId: undefined,
       memberCommandsPublic: false,
       memberRoleId: undefined,
+      announce: {
+        eventsChannelId: undefined,
+        tasksChannelId: undefined,
+        eventsPingRoleId: undefined,
+        tasksPingRoleId: undefined,
+        intervalMinutes: DEFAULT_ANNOUNCE_INTERVAL_MINUTES,
+      },
     });
   });
 
@@ -48,6 +55,11 @@ describe("loadConfig", () => {
       STAFF_LOG_CHANNEL_ID: "555555555555555555",
       MEMBER_COMMANDS_PUBLIC: "TRUE",
       MEMBER_ROLE_ID: "666666666666666666",
+      ANNOUNCE_EVENTS_CHANNEL_ID: "777777777777777771",
+      ANNOUNCE_TASKS_CHANNEL_ID: "777777777777777772",
+      ANNOUNCE_EVENTS_PING_ROLE_ID: "777777777777777773",
+      ANNOUNCE_TASKS_PING_ROLE_ID: "777777777777777774",
+      ANNOUNCE_INTERVAL_MINUTES: "2",
     });
     expect(config).toMatchObject({
       siteApi: { url: "https://example-deployment.convex.site", key: "read-key" },
@@ -58,6 +70,13 @@ describe("loadConfig", () => {
       staffLogChannelId: "555555555555555555",
       memberCommandsPublic: true,
       memberRoleId: "666666666666666666",
+      announce: {
+        eventsChannelId: "777777777777777771",
+        tasksChannelId: "777777777777777772",
+        eventsPingRoleId: "777777777777777773",
+        tasksPingRoleId: "777777777777777774",
+        intervalMinutes: 2,
+      },
     });
   });
 
@@ -96,6 +115,9 @@ describe("loadConfig", () => {
       SITE_API_KEY: "secret looking 4",
       MEMBER_COMMANDS_PUBLIC: "yes",
       MEMBER_ROLE_ID: "member",
+      ANNOUNCE_EVENTS_CHANNEL_ID: "#bot-testing",
+      ANNOUNCE_TASKS_PING_ROLE_ID: "@kabar",
+      ANNOUNCE_INTERVAL_MINUTES: "0.5",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -109,6 +131,9 @@ describe("loadConfig", () => {
       "STAFF_LOG_CHANNEL_ID is not a Discord id",
       "MEMBER_ROLE_ID is not a Discord id",
       "MEMBER_COMMANDS_PUBLIC is not true or false",
+      "ANNOUNCE_INTERVAL_MINUTES is not a whole number of minutes from 1 to 60",
+      "ANNOUNCE_EVENTS_CHANNEL_ID is not a Discord id",
+      "ANNOUNCE_TASKS_PING_ROLE_ID is not a Discord id",
       "SITE_API_URL is not an http(s) URL",
       "SITE_API_KEY contains a space",
     ]);

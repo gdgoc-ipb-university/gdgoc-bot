@@ -49,6 +49,11 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs each [`/umumkan`](#umumkan) send. Unset, sends are only in the bot's log. |
 | `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
 | `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. |
+| `ANNOUNCE_EVENTS_CHANNEL_ID` | No | Where the bot posts new events from the site (see [Announcements](#announcements)). Unset, events aren't posted. |
+| `ANNOUNCE_TASKS_CHANNEL_ID` | No | Where it posts new tasks whose cohort has no channel of its own. Unset, those aren't posted. |
+| `ANNOUNCE_EVENTS_PING_ROLE_ID` | No | A role pinged by each new event post. Unset, event posts ping no one. |
+| `ANNOUNCE_TASKS_PING_ROLE_ID` | No | A role pinged by each new task post. Unset, task posts ping no one. |
+| `ANNOUNCE_INTERVAL_MINUTES` | No | How often the bot asks the site what changed, from 1 to 60 minutes. Defaults to 5. |
 
 ## Logs
 
@@ -123,6 +128,19 @@ Both show [`content/posts/banner.png`](content/posts/banner.png) (1360×480), th
 - **At every start**, once connected, the bot edits its messages whose cards changed, posts the missing ones and leaves equal ones alone. It finds them through `~/.local/state/gdgoc-bot/posts.json` (under `$XDG_STATE_HOME` when set), which lists each post's channel, message ids and the sha256 of the banner it uploaded: a text change keeps the uploaded banner, uploading it again only if Discord stops showing it, and a new banner file is uploaded again. Without that file it looks through the channel's last 1,000 messages for its own that start with the first section title of one of the post's messages: as their first card's title or, for the plain-text posts from before #22, as a heading on their first line. Its other messages in `#announcements` are left alone, and the banner is uploaded once more, since the bot can't tell which one is shown. If the channel is longer and nothing matches, it logs an error rather than post twice.
 - **Never anyone else's.** The bot never deletes or pins a message, and never edits one it didn't write. When a post needs fewer messages than before, the extra ones lose their cards and are blanked, and are reused if it grows again; delete them by hand if they're in the way.
 - A post whose variable is unset is skipped with a log line. Missing permissions or an unknown channel are logged per post, and the bot keeps running.
+
+## Announcements
+
+The bot posts what's new on the site. Every `ANNOUNCE_INTERVAL_MINUTES` (5 by default) it asks the [site API](#site-api)'s `/bot/v1/changes` for the events and tasks that changed since its last poll ([`src/announce/`](src/announce/)).
+
+- **Where.** New events go to `ANNOUNCE_EVENTS_CHANNEL_ID`. New tasks go to their cohort's channel once the site gives cohorts one (gdgoc-ipb-university/gdgoc-web#244), and to `ANNOUNCE_TASKS_CHANNEL_ID` otherwise. A kind whose channel is unset isn't posted. With neither set, or without the site API, the bot doesn't poll.
+- **Cards.** One embed per item, in the posts' colors. An event is blue: its title linked to its program's page, the program, its days in WIB and its note. A task is green: its title linked to the task, its cohort and its deadline in WIB.
+- **Pings.** None, unless `ANNOUNCE_EVENTS_PING_ROLE_ID` or `ANNOUNCE_TASKS_PING_ROLE_ID` is set. Then a new post of that kind mentions the role on its first line, and only that role is notified. Edits notify no one.
+- **What's new.** The first poll on a new store only notes the site's clock, so nothing that already exists is posted. After that, a task published since the last poll is new; a task that only changed is posted nowhere unless the bot posted it before. An event comes only when a release of the site adds it or changes its dates or text, so the bot posts any it hasn't yet, unless it's already over.
+- **Exactly once.** The [store](#store) keeps each post by its item's id, and the cursor for the next poll. Polls overlap by 10 seconds and a restart carries on from the kept cursor, but an item already posted is never posted again.
+- **Edits.** When an item the bot posted changes and its card with it (title, days, deadline, program or cohort), the bot edits its post. It never deletes one, also when a task closes, and a post someone deleted stays deleted.
+- **Failures.** A site outage, a rate limit or a post Discord refuses is logged, and the poll runs again after the interval, or after the site's `Retry-After` when that is longer. The cursor moves on only when every item of a poll went through, so a failed post comes again. Nothing here stops the bot or touches its commands and posts.
+- **Logs.** `announcement posted` and `announcement edited` with the kind, the item's id, the channel and the message, never the title.
 
 ## Site API
 
