@@ -165,6 +165,18 @@ The bot reminds members of task deadlines ([`src/remind/`](src/remind/)), by def
 - **Pings.** Only the last reminder pings, and only a role the bot knows: `REMIND_PING_ROLE_ID` for community tasks. Cohort roles don't exist in Discord yet, so cohort reminders ping no one for now.
 - **Logs.** `reminder sent` with the task's id, the hours and the message link; `reminder cancelled` with the reason; `reminder skipped`; `could not send a reminder`, tried again at the next read within the hour.
 
+## Chat
+
+The bot answers members who mention it, reply to it or write to it in a DM, in short, casual Indonesian, from the site's public information (#6). It runs on Gemini's free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)).
+
+### Knowledge
+
+Besides the programs and events from the [site API](#site-api), the chat knows what's in [`content/knowledge/`](content/knowledge/): a few short files written from the site's public pages, such as the programs, Tech League's timeline and the FAQ on `/bergabung`. All of it goes into every request, so it stays public and short.
+
+- **Format.** Each `## ` section starts with a `Sumber: <https URL>` line naming the page it comes from, which answers link to. Links in the text are https too. HTML comments are notes for maintainers and never reach the model.
+- **Changes** go through a pull request and reach the bot with the next release. Update a section when its page changes, with the date in the file's comment.
+- **Checks.** A file that breaks the format, or knowledge over 10,000 characters, fails `pnpm test` with the file named.
+
 ## Site API
 
 The bot reads events, tasks, programs and cohorts from the site's read-only bot API (gdgoc-ipb-university/gdgoc-web#259), described in gdgoc-web's `docs/BOT_API.md`. It never writes to the site. [`src/site/api.ts`](src/site/api.ts) is the client:
