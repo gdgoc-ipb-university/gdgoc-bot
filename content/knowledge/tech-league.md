@@ -6,7 +6,7 @@ The full rules are in the guidebook, which the page links once it's published; a
 ## Tech League
 Sumber: https://league.gdgocipb.com/
 
-Tech League GDGoC IPB 2026/27 adalah kompetisi nasional untuk tim, di tiga kategori: Software Development, UI/UX Design, dan Business Plan. Terbuka untuk tim dari seluruh Indonesia. Pendaftaran tim dibuka 7 Desember 2026 dan ditutup 6 Januari 2027. Aturan lengkap ada di guidebook Tech League, yang ditautkan di halaman Tech League setelah terbit.
+Tech League GDGoC IPB 2026/27 adalah kompetisi nasional untuk tim, di tiga kategori: Software Development, UI/UX Design, dan Business Plan. Terbuka untuk tim dari seluruh Indonesia. Pendaftaran tim dibuka 7 Desember 2026 dan ditutup 6 Januari 2027. Aturan lengkap ada di guidebook Tech League, yang ditautkan di halaman Tech League setelah terbit. Biaya pendaftaran Tech League belum dicantumkan di halaman Tech League; untuk info biaya, pantau halaman itu dan Instagram @gdgoc.ipb.
 
 ## Cara daftar dan bergabung ke tim Tech League
 Sumber: https://league.gdgocipb.com/#faq
