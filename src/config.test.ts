@@ -31,6 +31,8 @@ describe("loadConfig", () => {
       rulesChannelId: undefined,
       welcomeChannelId: undefined,
       staffLogChannelId: undefined,
+      memberCommandsPublic: false,
+      memberRoleId: undefined,
     });
   });
 
@@ -44,6 +46,8 @@ describe("loadConfig", () => {
       RULES_CHANNEL_ID: "333333333333333333",
       WELCOME_CHANNEL_ID: "444444444444444444",
       STAFF_LOG_CHANNEL_ID: "555555555555555555",
+      MEMBER_COMMANDS_PUBLIC: "TRUE",
+      MEMBER_ROLE_ID: "666666666666666666",
     });
     expect(config).toMatchObject({
       siteApi: { url: "https://example-deployment.convex.site", key: "read-key" },
@@ -52,12 +56,15 @@ describe("loadConfig", () => {
       rulesChannelId: "333333333333333333",
       welcomeChannelId: "444444444444444444",
       staffLogChannelId: "555555555555555555",
+      memberCommandsPublic: true,
+      memberRoleId: "666666666666666666",
     });
   });
 
   it("treats empty values as unset, as in a copied .env.example", () => {
-    const config = loadConfig({ ...valid, SITE_API_URL: "", SITE_API_KEY: "", HEALTH_PORT: " ", LOG_LEVEL: "", RULES_CHANNEL_ID: "" });
+    const config = loadConfig({ ...valid, SITE_API_URL: "", SITE_API_KEY: "", HEALTH_PORT: " ", LOG_LEVEL: "", RULES_CHANNEL_ID: "", MEMBER_COMMANDS_PUBLIC: "" });
     expect(config).toMatchObject({
+      memberCommandsPublic: false,
       siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
@@ -87,6 +94,8 @@ describe("loadConfig", () => {
       STAFF_LOG_CHANNEL_ID: "staff-log",
       SITE_API_URL: "secret-looking-3",
       SITE_API_KEY: "secret looking 4",
+      MEMBER_COMMANDS_PUBLIC: "yes",
+      MEMBER_ROLE_ID: "member",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -98,6 +107,8 @@ describe("loadConfig", () => {
       "RULES_CHANNEL_ID is not a Discord id",
       "WELCOME_CHANNEL_ID is not a Discord id",
       "STAFF_LOG_CHANNEL_ID is not a Discord id",
+      "MEMBER_ROLE_ID is not a Discord id",
+      "MEMBER_COMMANDS_PUBLIC is not true or false",
       "SITE_API_URL is not an http(s) URL",
       "SITE_API_KEY contains a space",
     ]);

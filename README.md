@@ -47,6 +47,8 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
 | `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
 | `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs each [`/umumkan`](#umumkan) send. Unset, sends are only in the bot's log. |
+| `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
+| `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. |
 
 ## Logs
 

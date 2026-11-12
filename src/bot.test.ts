@@ -21,6 +21,8 @@ const config: Config = {
   rulesChannelId: undefined,
   welcomeChannelId: undefined,
   staffLogChannelId: undefined,
+  memberCommandsPublic: false,
+  memberRoleId: undefined,
 };
 
 /** Just enough of discord.js's Client for startBot and readHealth. */

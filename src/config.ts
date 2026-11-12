@@ -19,6 +19,13 @@ export interface Config {
   welcomeChannelId: string | undefined;
   /** Where /umumkan also logs each send; unset, it logs to stdout only. */
   staffLogChannelId: string | undefined;
+  /**
+   * Whether /event, /tugas and /profil are for everyone. Off, they are for Manage Server
+   * only, so data from the site's staging deployment never reaches the whole server.
+   */
+  memberCommandsPublic: boolean;
+  /** The Member role the site gives linked members; unset, /profil can't tell who has it. */
+  memberRoleId: string | undefined;
 }
 
 export interface SiteApiConfig {
@@ -85,6 +92,10 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const welcomeChannelId = snowflake("WELCOME_CHANNEL_ID", optional("WELCOME_CHANNEL_ID"));
   const staffLogChannelId = snowflake("STAFF_LOG_CHANNEL_ID", optional("STAFF_LOG_CHANNEL_ID"));
 
+  const memberRoleId = snowflake("MEMBER_ROLE_ID", optional("MEMBER_ROLE_ID"));
+  const publicSwitch = optional("MEMBER_COMMANDS_PUBLIC")?.toLowerCase() ?? "false";
+  if (publicSwitch !== "true" && publicSwitch !== "false") problems.push("MEMBER_COMMANDS_PUBLIC is not true or false");
+
   // One without the other is a typo, not a choice: say so rather than quietly leave the features off.
   const siteApiUrl = origin("SITE_API_URL", optional("SITE_API_URL"));
   const siteApiKey = optional("SITE_API_KEY");
@@ -105,5 +116,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     rulesChannelId,
     welcomeChannelId,
     staffLogChannelId,
+    memberCommandsPublic: publicSwitch === "true",
+    memberRoleId,
   };
 }

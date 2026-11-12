@@ -69,11 +69,13 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `DISCORD_CLIENT_ID`: the application id.
 - `DISCORD_GUILD_ID`: the chapter server.
 - `SITE_URL=https://www.gdgocipb.com`: the production site, not staging, because this is the chapter's live bot.
-- `SITE_API_URL` and `SITE_API_KEY`: the site's bot API, described in gdgoc-web's `docs/BOT_API.md`. The URL is a Convex deployment's `.convex.site` origin, and the key is the `BOT_READ_KEY` set on that deployment. While the site's production release is on hold (decided on 12 November 2026), use the development deployment's, which backs staging; once the site releases, switch to production's `https://adamant-lobster-969.convex.site` and its key. Leave both out to keep the features that read the site off.
+- `SITE_API_URL` and `SITE_API_KEY`: the site's bot API, described in gdgoc-web's `docs/BOT_API.md`. The URL is a Convex deployment's `.convex.site` origin, and the key is the `BOT_READ_KEY` set on that deployment. While the site's production release is on hold (decided on 12 November 2026), use the development deployment's, which backs staging, and keep `MEMBER_COMMANDS_PUBLIC` off; once the site releases, switch to production's `https://adamant-lobster-969.convex.site` and its key. Leave both out to keep the features that read the site off.
 - `HEALTH_PORT`: only if 3110 is taken.
 - `RULES_CHANNEL_ID=1570045531567300641`: `#「📰」rules`, for the rules post.
 - `WELCOME_CHANNEL_ID=1570108793042378853`: `#「📢」announcements`, for the welcome post.
 - `STAFF_LOG_CHANNEL_ID`: optional, a staff-only channel where `/umumkan` sends are logged too. Leave it out to keep them in the journal only.
+- `MEMBER_COMMANDS_PUBLIC`: leave it out, or `false`, while `SITE_API_URL` is the development deployment's, so `/event`, `/tugas` and `/profil` stay with Manage Server and staging data never reaches the whole server. Set `true` once the bot reads production.
+- `MEMBER_ROLE_ID=1570125291073048617`: "Member Team", the role the site manages, for `/profil`.
 
 In both post channels the bot needs View Channel, Send Messages, Embed Links, Attach Files (for the banner) and Read Message History. Both are read-only for `@everyone`, so each has a permission overwrite that allows the bot's role to send. The README's "Posts" describes what the bot does there.
 
