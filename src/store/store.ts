@@ -42,6 +42,15 @@ export const MIGRATIONS: readonly string[] = [
      PRIMARY KEY (task_id, hours_before, due_at)
    ) STRICT;
    CREATE INDEX reminders_pending ON reminders (send_at) WHERE state = 'pending';`,
+  // 3 (#6): the chat's last exchanges per channel or DM, kept a day, and its requests per quota day.
+  `CREATE TABLE chat_turns (
+     conversation TEXT NOT NULL,
+     asked_at INTEGER NOT NULL,
+     question TEXT NOT NULL,
+     answer TEXT NOT NULL
+   ) STRICT;
+   CREATE INDEX chat_turns_by_conversation ON chat_turns (conversation, asked_at);
+   CREATE TABLE chat_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL, quota_errors INTEGER NOT NULL) STRICT;`,
 ];
 
 export type AnnouncementKind = "event" | "task";
@@ -81,6 +90,24 @@ export interface Reminder {
   changedAt: number;
 }
 
+/** A question the chat answered, as it was sent to the model, and the answer it posted. */
+export interface ChatTurn {
+  /** The channel or DM channel it was asked in. */
+  conversation: string;
+  askedAt: number;
+  question: string;
+  answer: string;
+}
+
+/** The chat's use of the model on one quota day, for the daily limit and staff's /status. */
+export interface ChatUsage {
+  /** YYYY-MM-DD in Pacific time, when Google's daily quotas reset. */
+  day: string;
+  requests: number;
+  /** Answers of 429 from the model. */
+  quotaErrors: number;
+}
+
 /** The store couldn't be opened; names the file and the reason, nothing from it. */
 export class StoreError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -101,6 +128,17 @@ export interface Store {
   saveReminder(reminder: Reminder): void;
   /** The pending reminders, the soonest first. */
   pendingReminders(): Reminder[];
+  /** The conversation's last `count` turns asked at or after `since`, the oldest first. */
+  chatTurns(conversation: string, since: number, count: number): ChatTurn[];
+  /** Adds a turn and drops the conversation's older ones beyond the last `keep`. */
+  addChatTurn(turn: ChatTurn, keep: number): void;
+  /** Deletes every turn asked before `before`, and says how many. */
+  purgeChatTurns(before: number): number;
+  /** The day's usage, zero when nothing was counted yet. */
+  chatUsage(day: string): ChatUsage;
+  /** Counts a request to the model on the day, and returns the day's requests. */
+  countChatRequest(day: string): number;
+  countChatQuotaError(day: string): void;
   close(): void;
 }
 
@@ -151,6 +189,28 @@ function statements(db: DatabaseSync): Store {
        ping_role_id = excluded.ping_role_id, message_id = excluded.message_id, changed_at = excluded.changed_at`,
   );
 
+  const selectTurns = db.prepare(
+    `SELECT conversation, askedAt, question, answer FROM (
+       SELECT conversation, asked_at AS askedAt, question, answer, rowid FROM chat_turns
+        WHERE conversation = ? AND asked_at >= ? ORDER BY asked_at DESC, rowid DESC LIMIT ?
+     ) ORDER BY askedAt, rowid`,
+  );
+  const insertTurn = db.prepare("INSERT INTO chat_turns (conversation, asked_at, question, answer) VALUES ($conversation, $askedAt, $question, $answer)");
+  const trimTurns = db.prepare(
+    `DELETE FROM chat_turns WHERE conversation = ? AND rowid NOT IN (
+       SELECT rowid FROM chat_turns WHERE conversation = ? ORDER BY asked_at DESC, rowid DESC LIMIT ?
+     )`,
+  );
+  const deleteTurns = db.prepare("DELETE FROM chat_turns WHERE asked_at < ?");
+  const selectUsage = db.prepare("SELECT day, requests, quota_errors AS quotaErrors FROM chat_usage WHERE day = ?");
+  const countRequest = db.prepare(
+    `INSERT INTO chat_usage (day, requests, quota_errors) VALUES (?, 1, 0)
+     ON CONFLICT (day) DO UPDATE SET requests = requests + 1 RETURNING requests`,
+  );
+  const countQuotaError = db.prepare(
+    "INSERT INTO chat_usage (day, requests, quota_errors) VALUES (?, 0, 1) ON CONFLICT (day) DO UPDATE SET quota_errors = quota_errors + 1",
+  );
+
   return {
     announcement: (kind, itemId) => selectAnnouncement.get({ kind, itemId }) as Announcement | undefined,
     saveAnnouncement: (announcement) => void upsertAnnouncement.run({ ...announcement }),
@@ -159,6 +219,15 @@ function statements(db: DatabaseSync): Store {
     reminder: (taskId, hoursBefore, dueAt) => selectReminder.get({ taskId, hoursBefore, dueAt }) as Reminder | undefined,
     saveReminder: (reminder) => void upsertReminder.run({ ...reminder }),
     pendingReminders: () => selectPending.all() as unknown as Reminder[],
+    chatTurns: (conversation, since, count) => selectTurns.all(conversation, since, count) as unknown as ChatTurn[],
+    addChatTurn: (turn, keep) => {
+      insertTurn.run({ ...turn });
+      trimTurns.run(turn.conversation, turn.conversation, keep);
+    },
+    purgeChatTurns: (before) => Number(deleteTurns.run(before).changes),
+    chatUsage: (day) => (selectUsage.get(day) as ChatUsage | undefined) ?? { day, requests: 0, quotaErrors: 0 },
+    countChatRequest: (day) => (countRequest.get(day) as { requests: number }).requests,
+    countChatQuotaError: (day) => void countQuotaError.run(day),
     close: () => db.close(),
   };
 }

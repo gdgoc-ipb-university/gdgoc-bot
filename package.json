@@ -13,7 +13,8 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "check": "pnpm lint && pnpm typecheck",
-    "test": "vitest run"
+    "test": "vitest run",
+    "eval:chat": "node --env-file-if-exists=.env scripts/eval-chat.ts"
   },
   "packageManager": "pnpm@11.22.0",
   "dependencies": {

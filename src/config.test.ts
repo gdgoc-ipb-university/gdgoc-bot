@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, DEFAULT_ANNOUNCE_INTERVAL_MINUTES, DEFAULT_HEALTH_PORT, loadConfig } from "./config.ts";
+import {
+  ConfigError,
+  DEFAULT_ANNOUNCE_INTERVAL_MINUTES,
+  DEFAULT_CHAT_DAILY_LIMIT,
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_HEALTH_PORT,
+  loadConfig,
+} from "./config.ts";
 
 const valid = {
   DISCORD_BOT_TOKEN: "test-token-value",
@@ -28,8 +35,7 @@ describe("loadConfig", () => {
       siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
-      rulesChannelId: undefined,
-      welcomeChannelId: undefined,
+      postChannels: { rules: undefined, welcome: undefined, perkenalan: undefined },
       staffLogChannelId: undefined,
       memberCommandsPublic: false,
       memberRoleId: undefined,
@@ -41,6 +47,7 @@ describe("loadConfig", () => {
         intervalMinutes: DEFAULT_ANNOUNCE_INTERVAL_MINUTES,
       },
       remind: { beforeHours: [24, 2], pingRoleId: undefined },
+      chat: undefined,
     });
   });
 
@@ -53,6 +60,7 @@ describe("loadConfig", () => {
       LOG_LEVEL: "debug",
       RULES_CHANNEL_ID: "333333333333333333",
       WELCOME_CHANNEL_ID: "444444444444444444",
+      PERKENALAN_CHANNEL_ID: "888888888888888888",
       STAFF_LOG_CHANNEL_ID: "555555555555555555",
       MEMBER_COMMANDS_PUBLIC: "TRUE",
       MEMBER_ROLE_ID: "666666666666666666",
@@ -63,13 +71,17 @@ describe("loadConfig", () => {
       ANNOUNCE_INTERVAL_MINUTES: "2",
       REMIND_BEFORE_HOURS: " 2, 48 ,24,2",
       REMIND_PING_ROLE_ID: "777777777777777775",
+      GEMINI_API_KEY: "gemini-key",
+      GEMINI_MODEL: "gemini-3.1-flash-lite",
+      CHAT_CHANNEL_IDS: "888888888888888881, 888888888888888882,",
+      CHAT_DMS: "True",
+      CHAT_DAILY_LIMIT: "250",
     });
     expect(config).toMatchObject({
       siteApi: { url: "https://example-deployment.convex.site", key: "read-key" },
       healthPort: 3999,
       logLevel: "debug",
-      rulesChannelId: "333333333333333333",
-      welcomeChannelId: "444444444444444444",
+      postChannels: { rules: "333333333333333333", welcome: "444444444444444444", perkenalan: "888888888888888888" },
       staffLogChannelId: "555555555555555555",
       memberCommandsPublic: true,
       memberRoleId: "666666666666666666",
@@ -81,17 +93,33 @@ describe("loadConfig", () => {
         intervalMinutes: 2,
       },
       remind: { beforeHours: [48, 24, 2], pingRoleId: "777777777777777775" },
+      chat: {
+        apiKey: "gemini-key",
+        model: "gemini-3.1-flash-lite",
+        channelIds: ["888888888888888881", "888888888888888882"],
+        dms: true,
+        dailyLimit: 250,
+      },
     });
   });
 
   it("treats empty values as unset, as in a copied .env.example", () => {
-    const config = loadConfig({ ...valid, SITE_API_URL: "", SITE_API_KEY: "", HEALTH_PORT: " ", LOG_LEVEL: "", RULES_CHANNEL_ID: "", MEMBER_COMMANDS_PUBLIC: "" });
+    const config = loadConfig({
+      ...valid,
+      SITE_API_URL: "",
+      SITE_API_KEY: "",
+      HEALTH_PORT: " ",
+      LOG_LEVEL: "",
+      RULES_CHANNEL_ID: "",
+      PERKENALAN_CHANNEL_ID: "",
+      MEMBER_COMMANDS_PUBLIC: "",
+    });
     expect(config).toMatchObject({
       memberCommandsPublic: false,
       siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
-      rulesChannelId: undefined,
+      postChannels: { rules: undefined, perkenalan: undefined },
     });
   });
 
@@ -114,6 +142,7 @@ describe("loadConfig", () => {
       LOG_LEVEL: "loud",
       RULES_CHANNEL_ID: "#rules",
       WELCOME_CHANNEL_ID: "1234",
+      PERKENALAN_CHANNEL_ID: "perkenalan",
       STAFF_LOG_CHANNEL_ID: "staff-log",
       SITE_API_URL: "secret-looking-3",
       SITE_API_KEY: "secret looking 4",
@@ -124,6 +153,11 @@ describe("loadConfig", () => {
       ANNOUNCE_INTERVAL_MINUTES: "0.5",
       REMIND_BEFORE_HOURS: "24,0",
       REMIND_PING_ROLE_ID: "@cohort",
+      GEMINI_API_KEY: "secret looking 5",
+      GEMINI_MODEL: "models/secret-looking-6?",
+      CHAT_CHANNEL_IDS: "888888888888888881,#bot-testing",
+      CHAT_DMS: "on",
+      CHAT_DAILY_LIMIT: "0",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -134,6 +168,7 @@ describe("loadConfig", () => {
       "LOG_LEVEL is not one of debug, info, warn, error",
       "RULES_CHANNEL_ID is not a Discord id",
       "WELCOME_CHANNEL_ID is not a Discord id",
+      "PERKENALAN_CHANNEL_ID is not a Discord id",
       "STAFF_LOG_CHANNEL_ID is not a Discord id",
       "MEMBER_ROLE_ID is not a Discord id",
       "MEMBER_COMMANDS_PUBLIC is not true or false",
@@ -144,6 +179,11 @@ describe("loadConfig", () => {
       "REMIND_PING_ROLE_ID is not a Discord id",
       "SITE_API_URL is not an http(s) URL",
       "SITE_API_KEY contains a space",
+      "GEMINI_API_KEY contains a space",
+      "GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite",
+      "CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids",
+      "CHAT_DMS is not true or false",
+      "CHAT_DAILY_LIMIT is not a whole number from 1 to 10000",
     ]);
     expect(problems.join(" ")).not.toMatch(/secret.looking|test-token-value/);
   });
@@ -153,5 +193,33 @@ describe("loadConfig", () => {
       "SITE_API_URL is set without SITE_API_KEY",
     ]);
     expect(problemsOf({ ...valid, SITE_API_KEY: "read-key" })).toEqual(["SITE_API_KEY is set without SITE_API_URL"]);
+  });
+
+  describe("chat", () => {
+    const channel = "888888888888888881";
+
+    it("is off without a channel and without DMs, also with a key", () => {
+      expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key" }).chat).toBeUndefined();
+      expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: " , ", CHAT_DMS: "false" }).chat).toBeUndefined();
+    });
+
+    it("answers in the listed channels, with DMs off and the defaults", () => {
+      expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel }).chat).toEqual({
+        apiKey: "gemini-key",
+        model: DEFAULT_GEMINI_MODEL,
+        channelIds: [channel],
+        dms: false,
+        dailyLimit: DEFAULT_CHAT_DAILY_LIMIT,
+      });
+    });
+
+    it("can answer DMs only", () => {
+      expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_DMS: "true" }).chat).toMatchObject({ channelIds: [], dms: true });
+    });
+
+    it("wants the key once a channel or DMs are set", () => {
+      expect(problemsOf({ ...valid, CHAT_CHANNEL_IDS: channel })).toEqual(["CHAT_CHANNEL_IDS or CHAT_DMS is set without GEMINI_API_KEY"]);
+      expect(problemsOf({ ...valid, CHAT_DMS: "true" })).toEqual(["CHAT_CHANNEL_IDS or CHAT_DMS is set without GEMINI_API_KEY"]);
+    });
   });
 });

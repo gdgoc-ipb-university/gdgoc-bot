@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { MIGRATIONS, StoreError, defaultStoreFile, openStore, type Announcement, type Reminder } from "./store.ts";
+import { MIGRATIONS, StoreError, defaultStoreFile, openStore, type Announcement, type ChatTurn, type Reminder } from "./store.ts";
 
 async function tempFile() {
   return join(await mkdtemp(join(tmpdir(), "store-")), "nested", "store.db");
@@ -122,6 +122,56 @@ describe("openStore", () => {
     expect(store.pendingReminders()).toHaveLength(1);
     store.close();
     expect(userVersion(file)).toBe(MIGRATIONS.length);
+  });
+
+  it("keeps the chat's last turns per conversation, the oldest first", () => {
+    const store = openStore(":memory:");
+    const turn = (conversation: string, askedAt: number): ChatTurn => ({ conversation, askedAt, question: `q${askedAt}`, answer: `a${askedAt}` });
+    for (const askedAt of [1, 2, 3, 4]) store.addChatTurn(turn("channel-1", askedAt), 3);
+    store.addChatTurn(turn("dm-1", 5), 3);
+
+    // Only the last three were kept, and a conversation only sees its own.
+    expect(store.chatTurns("channel-1", 0, 10).map((row) => ({ ...row }))).toEqual([turn("channel-1", 2), turn("channel-1", 3), turn("channel-1", 4)]);
+    expect(store.chatTurns("channel-1", 3, 10).map((row) => row.askedAt)).toEqual([3, 4]);
+    expect(store.chatTurns("channel-1", 0, 2).map((row) => row.askedAt)).toEqual([3, 4]);
+    expect(store.chatTurns("dm-1", 0, 10)).toHaveLength(1);
+    expect(store.chatTurns("other", 0, 10)).toEqual([]);
+
+    expect(store.purgeChatTurns(4)).toBe(2);
+    expect(store.chatTurns("channel-1", 0, 10).map((row) => row.askedAt)).toEqual([4]);
+    expect(store.chatTurns("dm-1", 0, 10)).toHaveLength(1);
+    store.close();
+  });
+
+  it("adds the chat's tables to a store with reminders, keeping them", async () => {
+    const file = await tempFile();
+    // As #5's release left it: two migrations, with a pending reminder.
+    await mkdir(dirname(file), { recursive: true });
+    const old = new DatabaseSync(file);
+    old.exec(`${MIGRATIONS[0] ?? ""}; ${MIGRATIONS[1] ?? ""}; PRAGMA user_version = 2;`);
+    old
+      .prepare("INSERT INTO reminders (task_id, hours_before, due_at, send_at, state, title, url, channel_id, changed_at) VALUES (?, 24, ?, ?, 'pending', 't', 'https://www.example.com/', '300000000000000001', 1)")
+      .run("task-1", DUE, DUE - 24 * HOUR);
+    old.close();
+
+    const store = openStore(file);
+    expect(store.pendingReminders()).toHaveLength(1);
+    store.addChatTurn({ conversation: "channel-1", askedAt: 1, question: "q", answer: "a" }, 3);
+    expect(store.chatTurns("channel-1", 0, 3)).toHaveLength(1);
+    store.close();
+    expect(userVersion(file)).toBe(3);
+  });
+
+  it("counts the chat's requests and quota errors per day", () => {
+    const store = openStore(":memory:");
+    expect(store.chatUsage("2026-11-12")).toEqual({ day: "2026-11-12", requests: 0, quotaErrors: 0 });
+    expect(store.countChatRequest("2026-11-12")).toBe(1);
+    expect(store.countChatRequest("2026-11-12")).toBe(2);
+    store.countChatQuotaError("2026-11-12");
+    store.countChatQuotaError("2026-11-13");
+    expect({ ...store.chatUsage("2026-11-12") }).toEqual({ day: "2026-11-12", requests: 2, quotaErrors: 1 });
+    expect({ ...store.chatUsage("2026-11-13") }).toEqual({ day: "2026-11-13", requests: 0, quotaErrors: 1 });
+    store.close();
   });
 
   it("keeps everything across a restart without applying migrations again", async () => {

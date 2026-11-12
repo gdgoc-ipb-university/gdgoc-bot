@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { RESTJSONErrorCodes, type APIEmbed, type Client } from "discord.js";
-import type { Config } from "../config.ts";
+import { POSTS, type Config, type PostName } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { readPost, type Post } from "./render.ts";
 
@@ -54,7 +54,7 @@ type PostsState = Record<string, (Known & { channelId: string }) | undefined>;
 
 export interface SyncOptions {
   client: Client<true>;
-  config: Pick<Config, "rulesChannelId" | "welcomeChannelId">;
+  config: Pick<Config, "postChannels">;
   log: Logger;
   stateFile?: string;
   scanLimit?: number;
@@ -63,17 +63,15 @@ export interface SyncOptions {
 }
 
 /**
- * Brings the rules and the welcome post in Discord up to date with `content/posts/`. Each
- * post is its own: a failure is logged and the next post still syncs. Never throws.
+ * Brings the posts in Discord up to date with `content/posts/`. Each post is its own: a
+ * failure is logged and the next post still syncs. Never throws.
  */
 export async function syncPosts(options: SyncOptions): Promise<void> {
   const { client, config, log, stateFile = defaultStateFile(), scanLimit = SCAN_LIMIT, render = readPost } = options;
-  const posts = [
-    { name: "rules", channelId: config.rulesChannelId, variable: "RULES_CHANNEL_ID" },
-    { name: "welcome", channelId: config.welcomeChannelId, variable: "WELCOME_CHANNEL_ID" },
-  ].flatMap(({ name, channelId, variable }) => {
+  const posts = (Object.keys(POSTS) as PostName[]).flatMap((name) => {
+    const channelId = config.postChannels[name];
     if (channelId) return [{ name, channelId }];
-    log.info("post skipped: its channel isn't set", { post: name, variable });
+    log.info("post skipped: its channel isn't set", { post: name, variable: POSTS[name] });
     return [];
   });
   if (posts.length === 0) return;

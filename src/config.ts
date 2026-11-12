@@ -14,9 +14,8 @@ export interface Config {
   siteApi: SiteApiConfig | undefined;
   healthPort: number;
   logLevel: LogLevel;
-  /** Where the bot keeps the rules and the welcome post; a post without a channel is skipped. */
-  rulesChannelId: string | undefined;
-  welcomeChannelId: string | undefined;
+  /** Where the bot keeps each post; a post without a channel is skipped. */
+  postChannels: PostChannels;
   /** Where /umumkan also logs each send; unset, it logs to stdout only. */
   staffLogChannelId: string | undefined;
   /**
@@ -28,6 +27,8 @@ export interface Config {
   memberRoleId: string | undefined;
   announce: AnnounceConfig;
   remind: RemindConfig;
+  /** Answers when mentioned, replied to or sent a DM (#6); unset, the chat is off. */
+  chat?: ChatConfig;
 }
 
 /** Posts for new events and tasks on the site (#4). A kind without a channel isn't posted. */
@@ -43,6 +44,18 @@ export interface AnnounceConfig {
 
 export const DEFAULT_ANNOUNCE_INTERVAL_MINUTES = 5;
 
+/**
+ * The posts the bot keeps in sync at every start, each from `content/posts/<name>.md`, by
+ * the variable that names its channel. Another post is one more line here.
+ */
+export const POSTS = {
+  rules: "RULES_CHANNEL_ID",
+  welcome: "WELCOME_CHANNEL_ID",
+  perkenalan: "PERKENALAN_CHANNEL_ID",
+} as const;
+export type PostName = keyof typeof POSTS;
+export type PostChannels = Readonly<Partial<Record<PostName, string>>>;
+
 /** Deadline reminders (#5), in the announcements' tasks channel or a cohort's own. */
 export interface RemindConfig {
   /** Hours before each deadline, the longest first; only the last reminder pings. */
@@ -52,6 +65,24 @@ export interface RemindConfig {
 }
 
 export const DEFAULT_REMIND_BEFORE_HOURS = [24, 2];
+
+/**
+ * The chat (#6), on Gemini's free tier (docs/decisions/0005-chat-on-gemini-free-tier.md). It answers only in the
+ * listed channels, and in DMs when they're allowed.
+ */
+export interface ChatConfig {
+  /** A Google AI Studio key, sent as `x-goog-api-key`. */
+  apiKey: string;
+  model: string;
+  /** Channels the chat answers in; threads in them count too. */
+  channelIds: readonly string[];
+  dms: boolean;
+  /** Requests to the model per quota day, kept under the free tier's daily quota. */
+  dailyLimit: number;
+}
+
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+export const DEFAULT_CHAT_DAILY_LIMIT = 400;
 
 export interface SiteApiConfig {
   /** The Convex deployment's `.convex.site` origin, without a trailing slash. */
@@ -113,8 +144,9 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     problems.push(`LOG_LEVEL is not one of ${LOG_LEVELS.join(", ")}`);
   }
 
-  const rulesChannelId = snowflake("RULES_CHANNEL_ID", optional("RULES_CHANNEL_ID"));
-  const welcomeChannelId = snowflake("WELCOME_CHANNEL_ID", optional("WELCOME_CHANNEL_ID"));
+  const postChannels: PostChannels = Object.fromEntries(
+    Object.entries(POSTS).map(([name, variable]) => [name, snowflake(variable, optional(variable))]),
+  );
   const staffLogChannelId = snowflake("STAFF_LOG_CHANNEL_ID", optional("STAFF_LOG_CHANNEL_ID"));
 
   const memberRoleId = snowflake("MEMBER_ROLE_ID", optional("MEMBER_ROLE_ID"));
@@ -151,6 +183,24 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (siteApiKey && !siteApiUrl) problems.push("SITE_API_KEY is set without SITE_API_URL");
   if (siteApiKey && /\s/.test(siteApiKey)) problems.push("SITE_API_KEY contains a space");
 
+  // Without a channel or DMs the chat is off, also with a key; the key alone serves `pnpm eval:chat`.
+  const geminiApiKey = optional("GEMINI_API_KEY");
+  if (geminiApiKey && /\s/.test(geminiApiKey)) problems.push("GEMINI_API_KEY contains a space");
+  const geminiModel = optional("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL;
+  // It becomes part of the request's path.
+  if (!/^[a-z0-9][a-z0-9.-]*$/.test(geminiModel)) problems.push("GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite");
+  const chatChannelIds = (optional("CHAT_CHANNEL_IDS") ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+  if (chatChannelIds.some((id) => !SNOWFLAKE.test(id))) problems.push("CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids");
+  const dmSwitch = optional("CHAT_DMS")?.toLowerCase() ?? "false";
+  if (dmSwitch !== "true" && dmSwitch !== "false") problems.push("CHAT_DMS is not true or false");
+  const limit = optional("CHAT_DAILY_LIMIT");
+  const dailyLimit = limit === undefined ? DEFAULT_CHAT_DAILY_LIMIT : Number(limit);
+  if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 10_000) {
+    problems.push("CHAT_DAILY_LIMIT is not a whole number from 1 to 10000");
+  }
+  const chatWanted = chatChannelIds.length > 0 || dmSwitch === "true";
+  if (chatWanted && !geminiApiKey) problems.push("CHAT_CHANNEL_IDS or CHAT_DMS is set without GEMINI_API_KEY");
+
   if (problems.length > 0) throw new ConfigError(problems);
 
   return {
@@ -161,12 +211,15 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     siteApi: siteApiUrl && siteApiKey ? { url: siteApiUrl, key: siteApiKey } : undefined,
     healthPort,
     logLevel: level as LogLevel,
-    rulesChannelId,
-    welcomeChannelId,
+    postChannels,
     staffLogChannelId,
     memberCommandsPublic: publicSwitch === "true",
     memberRoleId,
     announce,
     remind,
+    chat:
+      chatWanted && geminiApiKey
+        ? { apiKey: geminiApiKey, model: geminiModel, channelIds: chatChannelIds, dms: dmSwitch === "true", dailyLimit }
+        : undefined,
   };
 }

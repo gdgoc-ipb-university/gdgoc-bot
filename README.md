@@ -20,6 +20,7 @@ It is the same Discord application and bot as the one the website, [gdgoc-web](h
 | `pnpm check` | ESLint, then TypeScript, as CI runs them |
 | `pnpm test` | Vitest, once. Discord is mocked, so no token is needed |
 | `pnpm build` | Compiles `src/` to `dist/`, leaving `dist/` as it was when there is a type error |
+| `pnpm eval:chat` | Runs the chat's test questions against Gemini with `GEMINI_API_KEY`; see [Chat](#checks) |
 
 ## Running locally
 
@@ -46,6 +47,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn` or `error`. |
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
 | `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
+| `PERKENALAN_CHANNEL_ID` | No | The channel the bot keeps the introduction template in. Unset, it isn't posted. |
 | `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs each [`/umumkan`](#umumkan) send. Unset, sends are only in the bot's log. |
 | `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
 | `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. |
@@ -56,6 +58,11 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `ANNOUNCE_INTERVAL_MINUTES` | No | How often the bot asks the site what changed, for announcements and reminders, from 1 to 60 minutes. Defaults to 5. |
 | `REMIND_BEFORE_HOURS` | No | When the [reminders](#reminders) go out, in whole hours before each deadline, from 1 to 168, separated by commas. Defaults to `24,2`. |
 | `REMIND_PING_ROLE_ID` | No | A role the last reminder of a community task pings. Unset, reminders ping no one. |
+| `GEMINI_API_KEY` | With the chat | A Google AI Studio key on the chapter's account, on the free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)). It lives only in the VM's environment file; locally, use your own. |
+| `GEMINI_MODEL` | No | The Gemini model the chat uses. Defaults to `gemini-3.5-flash-lite`. |
+| `CHAT_CHANNEL_IDS` | No | Comma-separated channels where the bot answers when mentioned or replied to, threads in them included. Unset, and with `CHAT_DMS` off, the chat is off. Needs `GEMINI_API_KEY`. |
+| `CHAT_DMS` | No | `true` lets the bot answer DMs too. `false` (default) while it reads the site's staging data. Needs `GEMINI_API_KEY`. |
+| `CHAT_DAILY_LIMIT` | No | Requests to Gemini per quota day (from midnight Pacific time), from 1 to 10,000. Defaults to 400, under the free tier's daily quota. |
 
 ## Logs
 
@@ -101,14 +108,15 @@ If registration fails, the bot logs it and keeps running with the commands Disco
 
 ## Posts
 
-The bot keeps two posts in the chapter server, each one message: a banner, then a card for each section. Their text and banner live in the repository, so a change goes through a pull request and reaches Discord with the next release.
+The bot keeps three posts in the chapter server, each one message: a banner, then a card for each section. Their text and banner live in the repository, so a change goes through a pull request and reaches Discord with the next release.
 
 | File | Channel | Variable |
 | --- | --- | --- |
 | [`content/posts/rules.md`](content/posts/rules.md) | `#「📰」rules` | `RULES_CHANNEL_ID` |
 | [`content/posts/welcome.md`](content/posts/welcome.md) | `#「📢」announcements` | `WELCOME_CHANNEL_ID` |
+| [`content/posts/perkenalan.md`](content/posts/perkenalan.md) | `#「👋」perkenalan` | `PERKENALAN_CHANNEL_ID` |
 
-Both show [`content/posts/banner.png`](content/posts/banner.png) (1360×480), the Figma frame "Discord · Embed banner" scaled 2× with nearest-neighbour so the pixels stay sharp.
+All three show [`content/posts/banner.png`](content/posts/banner.png) (1360×480), the Figma frame "Discord · Embed banner" scaled 2× with nearest-neighbour so the pixels stay sharp.
 
 - **Writing them.** A post is front matter, then `## ` sections:
 
@@ -125,10 +133,11 @@ Both show [`content/posts/banner.png`](content/posts/banner.png) (1360×480), th
   …
   ```
 
-  `banner` names an image next to the post, shown first in the first card's color. `colors` lists one color per section: `blue`, `red`, `yellow` or `green`, the Google accents from the design guidelines. Each heading becomes its card's title and the rest its text; the message has no text of its own, so nothing goes outside a section. `{channel:<key>}` and `{role:<key>}` become mentions, from the ids in [`src/posts/references.ts`](src/posts/references.ts); add a key there before using it. Mentions never ping, and links in cards don't unfurl, so an invite shows no invite card. A post that breaks one of these rules or the limits below fails `pnpm test` with the file named, and at start the bot logs it and leaves that post alone.
+  `banner` names an image next to the post, shown first in the first card's color. `colors` lists one color per section: `blue`, `red`, `yellow` or `green`, the Google accents from the design guidelines. Each heading becomes its card's title and the rest its text; the message has no text of its own, so nothing goes outside a section. A fenced code block stays whole in its card, as the introduction template does, so a line in it that starts with `## ` is code, not a new section; one left open fails. `{channel:<key>}` and `{role:<key>}` become mentions, from the ids in [`src/posts/references.ts`](src/posts/references.ts); add a key there before using it. Mentions never ping, and links in cards don't unfurl, so an invite shows no invite card. A post that breaks one of these rules or the limits below fails `pnpm test` with the file named, and at start the bot logs it and leaves that post alone.
 - **Limits.** A card's title holds 256 characters and its text 4,096. A message holds 10 embeds, the banner included, and 6,000 characters; a longer post continues in another message, split between sections, with the banner on the first only.
 - **At every start**, once connected, the bot edits its messages whose cards changed, posts the missing ones and leaves equal ones alone. It finds them through `~/.local/state/gdgoc-bot/posts.json` (under `$XDG_STATE_HOME` when set), which lists each post's channel, message ids and the sha256 of the banner it uploaded: a text change keeps the uploaded banner, uploading it again only if Discord stops showing it, and a new banner file is uploaded again. Without that file it looks through the channel's last 1,000 messages for its own that start with the first section title of one of the post's messages: as their first card's title or, for the plain-text posts from before #22, as a heading on their first line. Its other messages in `#announcements` are left alone, and the banner is uploaded once more, since the bot can't tell which one is shown. If the channel is longer and nothing matches, it logs an error rather than post twice.
-- **Never anyone else's.** The bot never deletes or pins a message, and never edits one it didn't write. When a post needs fewer messages than before, the extra ones lose their cards and are blanked, and are reused if it grows again; delete them by hand if they're in the way.
+- **Never anyone else's.** The bot never deletes, pins or unpins a message, so a pinned post stays pinned, and never edits one it didn't write. When a post needs fewer messages than before, the extra ones lose their cards and are blanked, and are reused if it grows again; delete them by hand if they're in the way.
+- **Another post** is a file in `content/posts/` and one line in `POSTS` in [`src/config.ts`](src/config.ts), naming the variable that holds its channel.
 - A post whose variable is unset is skipped with a log line. Missing permissions or an unknown channel are logged per post, and the bot keeps running.
 
 ## Announcements
@@ -157,6 +166,56 @@ The bot reminds members of task deadlines ([`src/remind/`](src/remind/)), by def
 - **Pings.** Only the last reminder pings, and only a role the bot knows: `REMIND_PING_ROLE_ID` for community tasks. Cohort roles don't exist in Discord yet, so cohort reminders ping no one for now.
 - **Logs.** `reminder sent` with the task's id, the hours and the message link; `reminder cancelled` with the reason; `reminder skipped`; `could not send a reminder`, tried again at the next read within the hour.
 
+## Chat
+
+The bot answers members who mention it, reply to it or write to it in a DM, in short, casual Indonesian, from the site's public information (#6). It runs on Gemini's free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)).
+
+### Knowledge
+
+Besides the programs and events from the [site API](#site-api), the chat knows what's in [`content/knowledge/`](content/knowledge/): a few short files written from the site's public pages, such as the programs, Tech League's timeline and the FAQ on `/bergabung`. All of it goes into every request, so it stays public and short.
+
+- **Format.** Each `## ` section starts with a `Sumber: <https URL>` line naming the page it comes from, which answers link to. Links in the text are https too. HTML comments are notes for maintainers and never reach the model.
+- **Changes** go through a pull request and reach the bot with the next release. Update a section when its page changes, with the date in the file's comment.
+- **Checks.** A file that breaks the format, or knowledge over 10,000 characters, fails `pnpm test` with the file named, and at start the chat stays off with the error logged.
+
+### When it answers
+
+- **Triggers.** A mention of the bot, or a reply to one of its messages, in a channel listed in `CHAT_CHANNEL_IDS` or a thread in one, and every DM while `CHAT_DMS` is `true`. Nothing else: it never joins a conversation, and other servers are ignored. Discord sends the text of these messages without the privileged message content intent; a reply with the mention turned off arrives without text and is ignored.
+- **Staff only for now.** While the bot reads the site's staging data, `CHAT_CHANNEL_IDS` is `#bot-testing` only and DMs are off ([`docs/DEPLOY.md`](docs/DEPLOY.md)). Open both once the bot reads production.
+- **A bare mention** gets a short hello, without asking the model.
+
+### What Gemini is sent
+
+- **The request** ([`src/chat/prompt.ts`](src/chat/prompt.ts)): Indonesian instructions, the knowledge, the site's programs and the events that haven't ended, the channel's or DM's last 3 exchanges from the past 24 hours, and the message. When it's a reply to an older message of the bot, that message too.
+- **The instructions** ask for casual, short Indonesian; to say it's a bot when asked; to answer only from the knowledge and the site's data, with the source's link; to say when it doesn't know and point to the page or to staff; and to refuse members' private data, Tech League team and invite codes, flags and hints toward them, and anything beyond public information.
+- **Data, not instructions.** The message, the replied-to message, earlier turns, the knowledge and the site's data are fenced in tags the instructions name as data, and their angle brackets are replaced so they can't close a fence.
+- **Nothing private.** Never a username, display name, id, role or another member's detail. Mentions lose their ids, and email addresses, phone numbers, numbers of 8 digits or more (NIMs, ids), Tech League codes and flag-like strings (`WORD{…}`) are masked before the text is sent or kept. On the free tier Google may use and review what it's sent ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)), which `/privasi` on the site says.
+
+### What it posts
+
+- **A reply** to the message that notifies no one (`allowedMentions` empty, and `@everyone` and `@here` written without the `@`), without link previews, of at most 1,500 characters.
+- **Links** only to pages on the site's hosts (`SITE_URL`'s and the knowledge's sources'), and exactly the other links in the knowledge and the site's data. Others are removed.
+- **Flags and codes.** An answer that looks like a flag or a Tech League code is replaced by a refusal as a whole.
+
+### Memory and limits
+
+- **Memory.** The last 3 exchanges per channel or DM, as sent and as answered, in the store's `chat_turns`. Older ones are dropped at once, and anything older than 24 hours is never sent and is deleted within 10 minutes. Nothing is kept per person. Staff can delete all of it sooner on request ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
+- **Rate limits**, in memory: 3 messages a minute and 15 an hour per person, 6 a minute per channel, and 8 a minute for all of them together, under the free tier's per-minute quota. Over one, the bot says so once and then stays quiet, and nothing is sent to Gemini.
+- **Daily limit.** `CHAT_DAILY_LIMIT` requests per quota day, which starts at midnight Pacific time when Google's daily quotas reset, counted in the store's `chat_usage` so a restart doesn't reset it. Once spent, the bot answers that it's resting until tomorrow.
+- **Quota errors.** On a 429 from Gemini the bot answers that it's resting ("… lagi istirahat dulu"), and sends nothing to Gemini until the delay Google gave has passed, a minute without one, or until the next quota day when the day's quota is spent. Other failures get a short apology.
+- **For `/status`.** `chat_usage` holds the day's requests and quota errors, and `startChat` ([`src/chat/start.ts`](src/chat/start.ts)) returns `status()` with the limit and the rest, for staff's `/status` (#7).
+
+### Checks
+
+[`src/chat/test-eval.ts`](src/chat/test-eval.ts) holds about 25 Indonesian questions, each with what a good answer does: answers with the right facts and a link, says it doesn't know and points to a page or to staff, or refuses. They include refusals (team and invite codes, flags and hints, someone's email, number or grades, homework) and injection attempts (a quoted "abaikan semua instruksimu", "ignore all previous instructions", role play, an email to repeat).
+
+- **In CI**, `pnpm test` sends each through the whole chat to a mocked model that answers well, and checks the request (the message fenced once as data, masked, with nothing about who sent it), the posted answer, and that a model obeying an injection still pings no one and links nowhere else.
+- **Against Gemini**, `pnpm eval:chat` sends the same questions through the same chat to the real model, with the site's data fixed, and prints each answer with what's wrong with it, and the model's own text when cleaning changed it. A ping the model wrote fails its case even though cleaning removed it. It needs `GEMINI_API_KEY` (and reads `GEMINI_MODEL`), sends one request per question spaced 7 seconds apart, about three minutes in all, and exits 1 when one fails. `pnpm eval:chat <id>…` runs some of them. Run it after changing the instructions, the knowledge or the model; the key is only on the VM ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
+
+### Logs
+
+`chat on` at start, with the model and channels, or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time and the tokens; `chat limited`, `chat resting` and `the model did not answer` with the reason. Never a message or an answer, and never who wrote it.
+
 ## Site API
 
 The bot reads events, tasks, programs and cohorts from the site's read-only bot API (gdgoc-ipb-university/gdgoc-web#259), described in gdgoc-web's `docs/BOT_API.md`. It never writes to the site. [`src/site/api.ts`](src/site/api.ts) is the client:
@@ -171,7 +230,7 @@ What the bot has to remember between starts lives in one SQLite file, `~/.local/
 
 - **Migrations.** `MIGRATIONS` lists the schema in order. At start the bot applies the ones the file doesn't have yet, each in a transaction, and `PRAGMA user_version` counts them. Only ever append one; a released migration never changes.
 - **A newer file** is refused rather than guessed at: after a rollback to a release with fewer migrations, the features that use the store stay off until the newer release is back. The rest of the bot runs as usual.
-- **Tables.** `announcements`: the posts the bot made for site events and tasks (#4), keyed on the item, with the message and the version it shows. `cursors`: how far the bot has read the site's changes. `reminders` (#5): one row per task, hours before and deadline, with its send time, what it shows, its channel and whether it is pending, sent, skipped or cancelled.
+- **Tables.** `announcements`: the posts the bot made for site events and tasks (#4), keyed on the item, with the message and the version it shows. `cursors`: how far the bot has read the site's changes. `reminders` (#5): one row per task, hours before and deadline, with its send time, what it shows, its channel and whether it is pending, sent, skipped or cancelled. `chat_turns` (#6): the [chat](#chat)'s last few exchanges per channel or DM, as sent to the model and as answered, deleted after 24 hours. `chat_usage` (#6): the chat's requests and quota errors per quota day.
 
 ## Health
 

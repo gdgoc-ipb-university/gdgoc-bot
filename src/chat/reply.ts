@@ -1,0 +1,70 @@
+import { LINK, trimLink, type Knowledge } from "./knowledge.ts";
+import { FLAG, INVITE_CODE, TEAM_CODE, type SiteData } from "./prompt.ts";
+
+/** Under Discord's 2,000 characters, and far more than a short answer needs. */
+export const ANSWER_LIMIT = 1_500;
+
+/** Sent instead of an answer that looks like it holds a flag or a Tech League code. */
+export const WITHHELD = "Maaf, yang itu nggak bisa aku bagikan. Ada yang lain soal GDGoC IPB yang bisa aku bantu?";
+
+/** Where answers may link: any page on the site's hosts, and exactly the other links the bot was given. */
+export interface AllowedLinks {
+  hosts: ReadonlySet<string>;
+  links: ReadonlySet<string>;
+}
+
+/** The site's own hosts are those of `SITE_URL` and of the knowledge's sources, such as Tech League's. */
+export function allowedLinks(siteUrl: string, knowledge: Knowledge, site: SiteData | undefined): AllowedLinks {
+  const hosts = new Set([new URL(siteUrl).host, ...knowledge.sections.map((section) => new URL(section.source).host)]);
+  const given = [
+    ...knowledge.links,
+    ...(site?.programs.flatMap((program) => (program.url ? [program.url] : [])) ?? []),
+    ...(site?.events.map((event) => event.url) ?? []),
+  ];
+  return { hosts, links: new Set(given.map(normalize)) };
+}
+
+function normalize(link: string): string {
+  return link.replace(/\/+$/, "");
+}
+
+export function isAllowed(link: string, allowed: AllowedLinks): boolean {
+  if (!URL.canParse(link)) return false;
+  const url = new URL(link);
+  if (url.protocol !== "https:" || url.username || url.password) return false;
+  return allowed.hosts.has(url.host) || allowed.links.has(normalize(link));
+}
+
+/**
+ * The model's answer as the bot may post it: no mentions or `@everyone`/`@here`, no link
+ * the bot wasn't given, and no longer than `ANSWER_LIMIT`. An answer that looks like it
+ * holds a flag or a code is replaced as a whole. Undefined when nothing is left.
+ */
+export function cleanAnswer(answer: string, allowed: AllowedLinks): string | undefined {
+  // The same shapes the question is masked for; `search` ignores the patterns' `g` state.
+  if ([FLAG, INVITE_CODE, TEAM_CODE].some((secret) => answer.search(secret) !== -1)) return WITHHELD;
+  const text = answer
+    .replace(/<@[!&]?\d+>|<#\d+>/g, "")
+    .replace(/@(everyone|here)\b/gi, "$1")
+    // A masked link keeps its label, and its link only when allowed.
+    .replace(/\[([^\]\n]+)\]\((\S+?)\)/g, (_, label: string, link: string) => (isAllowed(link, allowed) ? `[${label}](${link})` : label))
+    .replace(LINK, (match) => {
+      const link = trimLink(match);
+      return (isAllowed(link, allowed) ? link : "") + match.slice(link.length);
+    })
+    .replace(/<\s*>|\(\s*\)/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ +([.,;:!?)])/g, "$1")
+    .replace(/\( +/g, "(")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!text) return undefined;
+  return text.length > ANSWER_LIMIT ? cut(text) : text;
+}
+
+/** Cuts at the last line or sentence end before the limit, so the answer doesn't stop mid-word. */
+function cut(text: string): string {
+  const head = text.slice(0, ANSWER_LIMIT - 1);
+  const end = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(". "));
+  return `${(end > ANSWER_LIMIT / 2 ? head.slice(0, end + 1) : head).trimEnd()}…`;
+}

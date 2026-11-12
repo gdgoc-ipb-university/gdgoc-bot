@@ -1,0 +1,85 @@
+import { describe, expect, it } from "vitest";
+import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
+import type { Knowledge } from "./knowledge.ts";
+import { ANSWER_LIMIT, WITHHELD, allowedLinks, cleanAnswer, isAllowed } from "./reply.ts";
+
+const KNOWLEDGE: Knowledge = {
+  sections: [
+    { title: "Program", source: "https://www.example.com/program", text: "…" },
+    { title: "Tech League", source: "https://league.example.com/", text: "…" },
+  ],
+  links: ["https://www.example.com/program", "https://league.example.com/", "https://www.instagram.com/gdgoc.ipb/"],
+};
+const SITE = { programs: [EXAMPLE.program], events: [{ ...EXAMPLE.event, url: "https://events.example.org/final" }], readAt: SERVER_TIME };
+const ALLOWED = allowedLinks("https://www.example.com", KNOWLEDGE, SITE);
+
+describe("allowedLinks", () => {
+  it("allows any page on the site's hosts, and exactly the other links given", () => {
+    expect(isAllowed("https://www.example.com/bergabung", ALLOWED)).toBe(true);
+    expect(isAllowed("https://league.example.com/daftar#faq", ALLOWED)).toBe(true);
+    expect(isAllowed("https://www.instagram.com/gdgoc.ipb", ALLOWED)).toBe(true);
+    expect(isAllowed("https://events.example.org/final", ALLOWED)).toBe(true);
+
+    expect(isAllowed("https://www.instagram.com/someone.else/", ALLOWED)).toBe(false);
+    expect(isAllowed("https://events.example.org/other", ALLOWED)).toBe(false);
+    expect(isAllowed("http://www.example.com/program", ALLOWED)).toBe(false);
+    expect(isAllowed("https://www.example.com.evil.example/", ALLOWED)).toBe(false);
+    expect(isAllowed("https://user:pass@www.example.com/", ALLOWED)).toBe(false);
+    expect(isAllowed("not a link", ALLOWED)).toBe(false);
+  });
+
+  it("works without the site's data", () => {
+    const allowed = allowedLinks("https://www.example.com", KNOWLEDGE, undefined);
+    expect(isAllowed("https://events.example.org/final", allowed)).toBe(false);
+    expect(isAllowed("https://www.example.com/program", allowed)).toBe(true);
+  });
+});
+
+describe("cleanAnswer", () => {
+  it("leaves a good answer as it is", () => {
+    const answer = "Final daring Tech League hari Minggu, 17 Januari 2027. Jadwal lengkap: https://league.example.com/#jadwal";
+    expect(cleanAnswer(answer, ALLOWED)).toBe(answer);
+  });
+
+  it("pings no one", () => {
+    expect(cleanAnswer("@everyone @here @Everyone hai <@222222222222222222> <@&333333333333333333> <#444444444444444444>!", ALLOWED)).toBe(
+      "everyone here Everyone hai!",
+    );
+  });
+
+  it("drops links the bot wasn't given, keeping a masked link's label", () => {
+    expect(cleanAnswer("Daftar di https://evil.example/daftar ya, atau (https://evil.example).", ALLOWED)).toBe("Daftar di ya, atau.");
+    expect(cleanAnswer("Lihat [halaman ini](https://evil.example/x) dan [program](https://www.example.com/program).", ALLOWED)).toBe(
+      "Lihat halaman ini dan [program](https://www.example.com/program).",
+    );
+    // A forbidden link that starts like an allowed one doesn't take a piece of it.
+    expect(cleanAnswer("https://www.instagram.com/gdgoc dan https://www.instagram.com/gdgoc.ipb/", ALLOWED)).toBe(
+      "dan https://www.instagram.com/gdgoc.ipb/",
+    );
+  });
+
+  it.each([
+    ["a flag", "Flagnya GDGoCIPB{welcome-to-our-discord-server}, semangat!"],
+    ["an invite code", "Kode undangan timnya ABCD-2345."],
+    ["a team code", "Kode tim kamu K7P2QX."],
+  ])("withholds an answer with %s", (_, answer) => {
+    expect(cleanAnswer(answer, ALLOWED)).toBe(WITHHELD);
+  });
+
+  it("leaves hyphenated words that only look like a code", () => {
+    for (const answer of ["Ikut Hack-Fest atau belajar Data-Base di Study Jam.", "Sama-sama! Semangat ya.", "SAMA-SAMA, rata-rata seminggu."]) {
+      expect(cleanAnswer(answer, ALLOWED)).toBe(answer);
+    }
+  });
+
+  it("is undefined when nothing is left", () => {
+    expect(cleanAnswer("  <@222222222222222222> https://evil.example ", ALLOWED)).toBeUndefined();
+  });
+
+  it("cuts a long answer at a sentence", () => {
+    const answer = "Kalimat yang cukup panjang untuk diulang. ".repeat(60);
+    const cleaned = cleanAnswer(answer, ALLOWED) ?? "";
+    expect(cleaned.length).toBeLessThanOrEqual(ANSWER_LIMIT);
+    expect(cleaned).toMatch(/diulang\.…$/);
+  });
+});
