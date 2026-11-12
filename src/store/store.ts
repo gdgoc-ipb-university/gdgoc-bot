@@ -25,6 +25,23 @@ export const MIGRATIONS: readonly string[] = [
      PRIMARY KEY (kind, item_id)
    ) STRICT;
    CREATE TABLE cursors (name TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;`,
+  // 2 (#5): deadline reminders, one per task, hours before and deadline, so a moved deadline gets new rows.
+  `CREATE TABLE reminders (
+     task_id TEXT NOT NULL,
+     hours_before INTEGER NOT NULL,
+     due_at INTEGER NOT NULL,
+     send_at INTEGER NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('pending', 'sent', 'skipped', 'cancelled')),
+     title TEXT NOT NULL,
+     url TEXT NOT NULL,
+     cohort_name TEXT,
+     channel_id TEXT NOT NULL,
+     ping_role_id TEXT,
+     message_id TEXT,
+     changed_at INTEGER NOT NULL,
+     PRIMARY KEY (task_id, hours_before, due_at)
+   ) STRICT;
+   CREATE INDEX reminders_pending ON reminders (send_at) WHERE state = 'pending';`,
 ];
 
 export type AnnouncementKind = "event" | "task";
@@ -43,6 +60,27 @@ export interface Announcement {
   postedAt: number;
 }
 
+export type ReminderState = "pending" | "sent" | "skipped" | "cancelled";
+
+/** A reminder of a task's deadline: what it shows and where, as of the last read of the site. */
+export interface Reminder {
+  taskId: string;
+  hoursBefore: number;
+  /** The deadline it is for; a moved deadline gets reminders of its own. */
+  dueAt: number;
+  sendAt: number;
+  state: ReminderState;
+  title: string;
+  url: string;
+  cohortName: string | null;
+  channelId: string;
+  pingRoleId: string | null;
+  /** Once sent. */
+  messageId: string | null;
+  /** When its state last changed. */
+  changedAt: number;
+}
+
 /** The store couldn't be opened; names the file and the reason, nothing from it. */
 export class StoreError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -58,6 +96,11 @@ export interface Store {
   saveAnnouncement(announcement: Announcement): void;
   cursor(name: string): number | undefined;
   setCursor(name: string, value: number): void;
+  reminder(taskId: string, hoursBefore: number, dueAt: number): Reminder | undefined;
+  /** Adds the reminder, or replaces the one for its task, hours before and deadline. */
+  saveReminder(reminder: Reminder): void;
+  /** The pending reminders, the soonest first. */
+  pendingReminders(): Reminder[];
   close(): void;
 }
 
@@ -94,12 +137,28 @@ function statements(db: DatabaseSync): Store {
   );
   const selectCursor = db.prepare("SELECT value FROM cursors WHERE name = ?");
   const upsertCursor = db.prepare("INSERT INTO cursors (name, value) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET value = excluded.value");
+  const reminderColumns = `task_id AS taskId, hours_before AS hoursBefore, due_at AS dueAt, send_at AS sendAt, state, title, url,
+    cohort_name AS cohortName, channel_id AS channelId, ping_role_id AS pingRoleId, message_id AS messageId, changed_at AS changedAt`;
+  const selectReminder = db.prepare(
+    `SELECT ${reminderColumns} FROM reminders WHERE task_id = $taskId AND hours_before = $hoursBefore AND due_at = $dueAt`,
+  );
+  const selectPending = db.prepare(`SELECT ${reminderColumns} FROM reminders WHERE state = 'pending' ORDER BY send_at, task_id`);
+  const upsertReminder = db.prepare(
+    `INSERT INTO reminders (task_id, hours_before, due_at, send_at, state, title, url, cohort_name, channel_id, ping_role_id, message_id, changed_at)
+     VALUES ($taskId, $hoursBefore, $dueAt, $sendAt, $state, $title, $url, $cohortName, $channelId, $pingRoleId, $messageId, $changedAt)
+     ON CONFLICT (task_id, hours_before, due_at) DO UPDATE SET send_at = excluded.send_at, state = excluded.state,
+       title = excluded.title, url = excluded.url, cohort_name = excluded.cohort_name, channel_id = excluded.channel_id,
+       ping_role_id = excluded.ping_role_id, message_id = excluded.message_id, changed_at = excluded.changed_at`,
+  );
 
   return {
     announcement: (kind, itemId) => selectAnnouncement.get({ kind, itemId }) as Announcement | undefined,
     saveAnnouncement: (announcement) => void upsertAnnouncement.run({ ...announcement }),
     cursor: (name) => (selectCursor.get(name) as { value: number } | undefined)?.value,
     setCursor: (name, value) => void upsertCursor.run(name, value),
+    reminder: (taskId, hoursBefore, dueAt) => selectReminder.get({ taskId, hoursBefore, dueAt }) as Reminder | undefined,
+    saveReminder: (reminder) => void upsertReminder.run({ ...reminder }),
+    pendingReminders: () => selectPending.all() as unknown as Reminder[],
     close: () => db.close(),
   };
 }
