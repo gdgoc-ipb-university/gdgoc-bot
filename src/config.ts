@@ -26,7 +26,21 @@ export interface Config {
   memberCommandsPublic: boolean;
   /** The Member role the site gives linked members; unset, /profil can't tell who has it. */
   memberRoleId: string | undefined;
+  announce: AnnounceConfig;
 }
+
+/** Posts for new events and tasks on the site (#4). A kind without a channel isn't posted. */
+export interface AnnounceConfig {
+  eventsChannelId: string | undefined;
+  /** For tasks whose cohort has no channel of its own. */
+  tasksChannelId: string | undefined;
+  /** Pinged on new posts only; unset, posts ping no one. */
+  eventsPingRoleId: string | undefined;
+  tasksPingRoleId: string | undefined;
+  intervalMinutes: number;
+}
+
+export const DEFAULT_ANNOUNCE_INTERVAL_MINUTES = 5;
 
 export interface SiteApiConfig {
   /** The Convex deployment's `.convex.site` origin, without a trailing slash. */
@@ -96,6 +110,19 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const publicSwitch = optional("MEMBER_COMMANDS_PUBLIC")?.toLowerCase() ?? "false";
   if (publicSwitch !== "true" && publicSwitch !== "false") problems.push("MEMBER_COMMANDS_PUBLIC is not true or false");
 
+  const interval = optional("ANNOUNCE_INTERVAL_MINUTES");
+  const intervalMinutes = interval === undefined ? DEFAULT_ANNOUNCE_INTERVAL_MINUTES : Number(interval);
+  if (!Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 60) {
+    problems.push("ANNOUNCE_INTERVAL_MINUTES is not a whole number of minutes from 1 to 60");
+  }
+  const announce = {
+    eventsChannelId: snowflake("ANNOUNCE_EVENTS_CHANNEL_ID", optional("ANNOUNCE_EVENTS_CHANNEL_ID")),
+    tasksChannelId: snowflake("ANNOUNCE_TASKS_CHANNEL_ID", optional("ANNOUNCE_TASKS_CHANNEL_ID")),
+    eventsPingRoleId: snowflake("ANNOUNCE_EVENTS_PING_ROLE_ID", optional("ANNOUNCE_EVENTS_PING_ROLE_ID")),
+    tasksPingRoleId: snowflake("ANNOUNCE_TASKS_PING_ROLE_ID", optional("ANNOUNCE_TASKS_PING_ROLE_ID")),
+    intervalMinutes,
+  };
+
   // One without the other is a typo, not a choice: say so rather than quietly leave the features off.
   const siteApiUrl = origin("SITE_API_URL", optional("SITE_API_URL"));
   const siteApiKey = optional("SITE_API_KEY");
@@ -118,5 +145,6 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     staffLogChannelId,
     memberCommandsPublic: publicSwitch === "true",
     memberRoleId,
+    announce,
   };
 }

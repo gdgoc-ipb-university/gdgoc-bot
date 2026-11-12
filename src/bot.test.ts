@@ -23,6 +23,13 @@ const config: Config = {
   staffLogChannelId: undefined,
   memberCommandsPublic: false,
   memberRoleId: undefined,
+  announce: {
+    eventsChannelId: undefined,
+    tasksChannelId: undefined,
+    eventsPingRoleId: undefined,
+    tasksPingRoleId: undefined,
+    intervalMinutes: 5,
+  },
 };
 
 /** Just enough of discord.js's Client for startBot and readHealth. */

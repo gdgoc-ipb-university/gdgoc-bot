@@ -76,6 +76,11 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `STAFF_LOG_CHANNEL_ID`: optional, a staff-only channel where `/umumkan` sends are logged too. Leave it out to keep them in the journal only.
 - `MEMBER_COMMANDS_PUBLIC`: leave it out, or `false`, while `SITE_API_URL` is the development deployment's, so `/event`, `/tugas` and `/profil` stay with Manage Server and staging data never reaches the whole server. Set `true` once the bot reads production.
 - `MEMBER_ROLE_ID=1570125291073048617`: "Member Team", the role the site manages, for `/profil`.
+- `ANNOUNCE_EVENTS_CHANNEL_ID=1570312647302320218` and `ANNOUNCE_TASKS_CHANNEL_ID=1570312647302320218`: `#bot-testing` for both while the bot reads the development deployment (decided on #4, 12 November 2026). Event posts move to `#「📢」announcements` (`1570108793042378853`) once it reads production; task posts go to their cohort's channel once the site creates them (gdgoc-ipb-university/gdgoc-web#244), without a change here.
+- `ANNOUNCE_EVENTS_PING_ROLE_ID` and `ANNOUNCE_TASKS_PING_ROLE_ID`: leave them out until there are roles to ping, such as the "Kabar …" roles.
+- `ANNOUNCE_INTERVAL_MINUTES`: only to poll the site more or less often than every 5 minutes.
+
+In each announcement channel, and in cohort channels once the site creates them, the bot needs View Channel, Send Messages and Embed Links, and Mention @everyone, @here, and All Roles to ping a role that isn't mentionable.
 
 In both post channels the bot needs View Channel, Send Messages, Embed Links, Attach Files (for the banner) and Read Message History. Both are read-only for `@everyone`, so each has a permission overwrite that allows the bot's role to send. The README's "Posts" describes what the bot does there.
 

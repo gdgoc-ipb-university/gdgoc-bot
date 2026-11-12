@@ -49,6 +49,11 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs each [`/umumkan`](#umumkan) send. Unset, sends are only in the bot's log. |
 | `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
 | `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. |
+| `ANNOUNCE_EVENTS_CHANNEL_ID` | No | Where the bot posts new events from the site (see [Announcements](#announcements)). Unset, events aren't posted. |
+| `ANNOUNCE_TASKS_CHANNEL_ID` | No | Where it posts new tasks whose cohort has no channel of its own. Unset, those aren't posted. |
+| `ANNOUNCE_EVENTS_PING_ROLE_ID` | No | A role pinged by each new event post. Unset, event posts ping no one. |
+| `ANNOUNCE_TASKS_PING_ROLE_ID` | No | A role pinged by each new task post. Unset, task posts ping no one. |
+| `ANNOUNCE_INTERVAL_MINUTES` | No | How often the bot asks the site what changed, from 1 to 60 minutes. Defaults to 5. |
 
 ## Logs
 
