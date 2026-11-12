@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GDGoC Web board
+    url: https://github.com/orgs/gdgoc-ipb-university/projects/1
+    about: Priorities, epics and what is being worked on. Issues from this repository are added to it by hand.

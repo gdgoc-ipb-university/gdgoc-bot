@@ -1,0 +1,60 @@
+name: Bug
+description: The bot does something it shouldn't, or doesn't do what it's documented to do.
+type: Bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repository is private, but the whole organization can read its issues. Leave out members' names, Discord usernames and ids, and what they wrote; describe the situation instead. Never paste a token or key.
+
+        If the bot is posting something it shouldn't, or a token may have leaked, message Web Tech on Discord first and open this issue after.
+  - type: input
+    id: where
+    attributes:
+      label: Where
+      description: The command, channel or DM, e.g. `/ping` in a cohort channel, a mention in #general, a DM.
+      placeholder: /ping in #general
+    validations:
+      required: true
+  - type: input
+    id: when
+    attributes:
+      label: When
+      description: Date and time in WIB, so the logs can be found.
+      placeholder: 2026-11-12 19:40 WIB
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. As a member, run ...
+        2. Mention the bot with ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual
+      description: What happened instead. The bot's reply, an error, or a screenshot with names and avatars cropped out.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Runtime & deploy
+        - Member commands
+        - Announcements
+        - Reminders
+        - Chat
+        - Staff commands
+        - Repo & docs
