@@ -13,10 +13,13 @@ export function eventCard(event: SiteEvent, programName: string | undefined): AP
   return { title: title(event.title), url: event.url, color: COLORS.blue, description: lines.join("\n"), footer: { text: "Tanggal dalam WIB" } };
 }
 
-/** A task's card: green, the title linked to the task, its cohort and the deadline in WIB. */
+export const NO_DEADLINE = "Tanpa tenggat";
+
+/** A task's card: green, the title linked to the task, its cohort and the deadline in WIB, or that it has none. */
 export function taskCard(task: SiteTask): APIEmbed {
   const cohort = task.cohort ? `${escapeMarkdown(task.cohort.name)} · ` : "";
-  return { title: title(task.title), url: task.url, color: COLORS.green, description: `${cohort}Tenggat ${formatDateTime(task.dueAt)}` };
+  const due = task.dueAt === null ? NO_DEADLINE : `Tenggat ${formatDateTime(task.dueAt)}`;
+  return { title: title(task.title), url: task.url, color: COLORS.green, description: `${cohort}${due}` };
 }
 
 /** What a post is compared by: an update that leaves the card as it is isn't edited. */

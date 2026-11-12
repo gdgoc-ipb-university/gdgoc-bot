@@ -11,7 +11,7 @@ export interface SiteApi {
   programs(): Promise<SitePrograms>;
   events(): Promise<SiteEvents>;
   cohorts(): Promise<SiteCohorts>;
-  /** Open tasks members can see, soonest deadline first. */
+  /** Open tasks members can see, soonest deadline first, then those without one. */
   tasks(): Promise<SiteTasks>;
   /** Tasks and events changed after `since` (epoch ms); pass `next` as the following `since`. */
   changes(since: number): Promise<SiteChanges>;
@@ -48,8 +48,9 @@ const task = object({
   kind: oneOf("regular", "flag"),
   /** `roles` are the cohort role keys it is for, empty for all; null for a community task. */
   cohort: nullable(object({ id: string, name: string, roles: array(string) })),
-  dueAt: number,
-  dueAtIso: string,
+  /** Both null for a task without a deadline (gdgoc-web#276). Older sites always send a date. */
+  dueAt: nullable(number),
+  dueAtIso: nullable(string),
   url: link,
   publishedAt: nullable(number),
   updatedAt: number,

@@ -137,6 +137,17 @@ describe("pollChanges", () => {
     expect(store.announcement("task", EXAMPLE.task.id)?.updatedAt).toBe(LATER + 2);
   });
 
+  it("says a task has no deadline, editing its post when the deadline is removed", async () => {
+    const { poll, channel } = await started();
+    await poll({ tasks: [task()] });
+    const undated = task({ dueAt: null, dueAtIso: null, updatedAt: LATER + 1 });
+    await poll({ tasks: [undated] });
+    expect(channel(TASKS).messages.edit).toHaveBeenCalledWith(`${TASKS}-1`, { embeds: [taskCard(undated)], allowedMentions: NO_PINGS });
+    expect(taskCard(undated).description).toBe("Tanpa tenggat");
+    const cohort = { id: EXAMPLE.cohort.id, name: "GDGoC Catalyst 2026/27", roles: [] };
+    expect(taskCard({ ...undated, cohort }).description).toBe("GDGoC Catalyst 2026/27 · Tanpa tenggat");
+  });
+
   it("doesn't post a task that only changed, having been published before", async () => {
     const { poll, channel } = await started();
     await poll({ tasks: [task({ publishedAt: SERVER_TIME - 3_600_000 }), task({ id: "old", publishedAt: null })] });

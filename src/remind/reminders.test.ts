@@ -138,6 +138,35 @@ describe("reminders", () => {
     expect(channel(TASKS).send).toHaveBeenCalledTimes(1);
   });
 
+  it("schedules nothing for a task without a deadline", async () => {
+    const { tick, at, channel, store } = setup({ tasks: [task({ dueAt: null, dueAtIso: null })] });
+    await tick();
+    expect(store.pendingReminders()).toEqual([]);
+    at(DUE - 2 * HOUR);
+    await tick();
+    expect(channel(TASKS).send).not.toHaveBeenCalled();
+  });
+
+  it("cancels the reminders of a deadline that is removed, and schedules again when one is set", async () => {
+    const { tick, at, channel, tasks, store, logged } = setup();
+    await tick();
+    tasks([task({ dueAt: null, dueAtIso: null })]);
+    await tick();
+    expect(store.pendingReminders()).toEqual([]);
+    expect(logged("reminder cancelled").map((entry) => entry.reason)).toEqual(["the deadline was removed", "the deadline was removed"]);
+    at(DUE - 24 * HOUR);
+    await tick();
+    expect(channel(TASKS).send).not.toHaveBeenCalled();
+
+    // Set again at the 24-hour mark: that reminder's time has come and gone, so only the last one is left.
+    tasks([task()]);
+    await tick();
+    expect(store.pendingReminders().map((reminder) => reminder.hoursBefore)).toEqual([2]);
+    at(DUE - 2 * HOUR);
+    await tick();
+    expect(channel(TASKS).send).toHaveBeenCalledTimes(1);
+  });
+
   it("cancels the reminders of a task that closes early", async () => {
     const { tick, at, channel, tasks, store, logged } = setup();
     await tick();

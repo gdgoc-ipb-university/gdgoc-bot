@@ -56,6 +56,18 @@ export const EXAMPLE = {
     publishedAt: 1794470400000,
     updatedAt: 1794470400000,
   } satisfies SiteTask,
+  /** A flag task without a deadline (gdgoc-web#276). */
+  undatedTask: {
+    id: "task-2",
+    title: "Join Discord",
+    kind: "flag",
+    cohort: null,
+    dueAt: null,
+    dueAtIso: null,
+    url: "https://www.example.com/dashboard/tugas/join-discord",
+    publishedAt: 1794470400000,
+    updatedAt: 1794470400000,
+  } satisfies SiteTask,
 };
 
 /** A site API answering with these lists, or failing every call with `error`. */
