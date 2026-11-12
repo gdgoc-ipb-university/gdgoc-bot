@@ -73,8 +73,11 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `HEALTH_PORT`: only if 3110 is taken.
 - `RULES_CHANNEL_ID=1570045531567300641`: `#「📰」rules`, for the rules post.
 - `WELCOME_CHANNEL_ID=1570108793042378853`: `#「📢」announcements`, for the welcome post.
+- `STAFF_LOG_CHANNEL_ID`: optional, a staff-only channel where `/umumkan` sends are logged too. Leave it out to keep them in the journal only.
 
-In both channels the bot needs View Channel, Send Messages, Embed Links and Read Message History. Both are read-only for `@everyone`, so each has a permission overwrite that allows the bot's role to send. The README's "Posts" describes what the bot does there.
+In both post channels the bot needs View Channel, Send Messages, Embed Links and Read Message History. Both are read-only for `@everyone`, so each has a permission overwrite that allows the bot's role to send. The README's "Posts" describes what the bot does there.
+
+For `/umumkan`, the bot needs View Channel, Send Messages and Embed Links in each channel staff post to, Attach Files for images, and Mention @everyone, @here, and All Roles to ping `@everyone` or a role that isn't mentionable. Without one, the command names it instead of posting. In the staff log channel it needs View Channel and Send Messages.
 
 ### 4. Units and lingering
 
@@ -121,4 +124,5 @@ The update log ends with `deployed <commit>; the bot is connected`, and health a
 - **Rolling back.** Revert the change on `main` and release again. In an emergency, stop the timer (`systemctl --user stop gdgoc-bot-update.timer`), `git -C ~/gdgoc-bot reset --hard <good commit>`, run `pnpm install --frozen-lockfile && pnpm build` there with Node 24 on `PATH`, and restart the bot. Start the timer again once `release` holds the fix, or it will deploy `release` on its next run.
 - **Rotating the token.** Reset it in the Discord developer portal, then set it in the environment file and restart, and set it on both of gdgoc-web's Convex deployments.
 - **Posts.** At every start the bot brings the rules and the welcome post up to date and logs `post synced` with what it posted and edited, or `could not sync post` with the reason. `~/.local/state/gdgoc-bot/posts.json` remembers their message ids; if it's lost, the bot finds the posts by their headings.
+- **Who sent what.** Every `/umumkan` send logs `announcement sent` with the sender's id, the channel id and the message link: `journalctl --user -u gdgoc-bot -o cat | grep 'announcement sent'`.
 - **Commands missing in Discord.** If the bot's log says `could not register slash commands` with `Missing Access`, the bot was added without the `applications.commands` scope. Open `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands` and pick the chapter server again.
