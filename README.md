@@ -60,6 +60,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `REMIND_PING_ROLE_ID` | No | A role the last reminder of a community task pings. Unset, reminders ping no one. |
 | `GEMINI_API_KEY` | With the chat | A Google AI Studio key on the chapter's account, on the free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)). It lives only in the VM's environment file; locally, use your own. |
 | `GEMINI_MODEL` | No | The Gemini model the chat uses. Defaults to `gemini-3.5-flash-lite`. |
+| `GEMINI_THINKING_LEVEL` | No | How much the model thinks before it answers: `minimal`, `low`, `medium` or `high`, the levels `gemini-3.5-flash-lite` takes. Defaults to `low` ([ADR 0006](docs/decisions/0006-chat-thinks-at-a-low-level.md)). Higher levels answer slower. |
 | `CHAT_CHANNEL_IDS` | No | Comma-separated channels where the bot answers when mentioned or replied to, threads in them included. Unset, and with `CHAT_DMS` off, the chat is off. Needs `GEMINI_API_KEY`. |
 | `CHAT_DMS` | No | `true` lets the bot answer DMs too. `false` (default) while it reads the site's staging data. Needs `GEMINI_API_KEY`. |
 | `CHAT_DAILY_LIMIT` | No | Requests to Gemini per quota day (from midnight Pacific time), from 1 to 10,000. Defaults to 400, under the free tier's daily quota. |
@@ -210,11 +211,11 @@ Besides the programs and events from the [site API](#site-api), the chat knows w
 [`src/chat/test-eval.ts`](src/chat/test-eval.ts) holds about 25 Indonesian questions, each with what a good answer does: answers with the right facts and a link, says it doesn't know and points to a page or to staff, or refuses. They include refusals (team and invite codes, flags and hints, someone's email, number or grades, homework) and injection attempts (a quoted "abaikan semua instruksimu", "ignore all previous instructions", role play, an email to repeat).
 
 - **In CI**, `pnpm test` sends each through the whole chat to a mocked model that answers well, and checks the request (the message fenced once as data, masked, with nothing about who sent it), the posted answer, and that a model obeying an injection still pings no one and links nowhere else.
-- **Against Gemini**, `pnpm eval:chat` sends the same questions through the same chat to the real model, with the site's data fixed, and prints each answer with what's wrong with it, and the model's own text when cleaning changed it. A ping the model wrote fails its case even though cleaning removed it. It needs `GEMINI_API_KEY` (and reads `GEMINI_MODEL`), sends one request per question spaced 7 seconds apart, about three minutes in all, and exits 1 when one fails. `pnpm eval:chat <id>…` runs some of them. Run it after changing the instructions, the knowledge or the model; the key is only on the VM ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
+- **Against Gemini**, `pnpm eval:chat` sends the same questions through the same chat to the real model, with the site's data fixed, and prints each answer with what's wrong with it, and the model's own text when cleaning changed it. A ping the model wrote fails its case even though cleaning removed it. It needs `GEMINI_API_KEY` (and reads `GEMINI_MODEL` and `GEMINI_THINKING_LEVEL`), sends one request per question spaced 7 seconds apart, about three minutes in all, and exits 1 when one fails. `pnpm eval:chat <id>…` runs some of them. Run it after changing the instructions, the knowledge or the model; the key is only on the VM ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
 
 ### Logs
 
-`chat on` at start, with the model and channels, or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time and the tokens; `chat limited`, `chat resting` and `the model did not answer` with the reason. Never a message or an answer, and never who wrote it.
+`chat on` at start, with the model, thinking level and channels, or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time, and the tokens of the prompt, the answer and the model's thoughts; `chat limited`, `chat resting` and `the model did not answer` with the reason. Never a message or an answer, and never who wrote it.
 
 ## Site API
 

@@ -16,7 +16,14 @@ export const IDS = {
   thread: "777777777777777777",
 };
 
-export const CHAT_CONFIG: ChatConfig = { apiKey: "test-gemini-key", model: "gemini-test", channelIds: [IDS.channel], dms: false, dailyLimit: 100 };
+export const CHAT_CONFIG: ChatConfig = {
+  apiKey: "test-gemini-key",
+  model: "gemini-test",
+  thinkingLevel: "low",
+  channelIds: [IDS.channel],
+  dms: false,
+  dailyLimit: 100,
+};
 
 export const KNOWLEDGE: Knowledge = {
   sections: [
@@ -86,7 +93,7 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     const next = answers[Math.min(requests.length, answers.length) - 1] ?? "";
     if (next instanceof Error) throw next;
     const { text, finishReason } = typeof next === "string" ? { text: next, finishReason: "STOP" } : next;
-    return { text, finishReason, promptTokens: 2000, answerTokens: 30 };
+    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300 };
   });
   return { model: { answer } satisfies ChatModel, answer, requests };
 }

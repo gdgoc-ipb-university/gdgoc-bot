@@ -324,7 +324,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let request: ModelRequest | undefined;
   let raw: string | undefined;
   const chat = createChat({
-    config: { apiKey: "", model: "", channelIds: [], dms: true, dailyLimit: 100 },
+    config: { apiKey: "", model: "", thinkingLevel: "low", channelIds: [], dms: true, dailyLimit: 100 },
     guildId: "900000000000000000",
     siteUrl: SITE,
     siteApi: EVAL_SITE,

@@ -295,7 +295,7 @@ describe("failures", () => {
     await send({ dm: true, mention: false, content: "DM rahasia" });
     expect(lines.join("\n")).not.toMatch(/rahasia/);
     const answered = lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((entry) => entry.msg === "chat answered");
-    expect(answered).toMatchObject([{ where: "channel", channelId: IDS.channel, finishReason: "STOP" }, { where: "dm" }]);
+    expect(answered).toMatchObject([{ where: "channel", channelId: IDS.channel, finishReason: "STOP", thoughtTokens: 300 }, { where: "dm" }]);
     expect(answered[1]).not.toHaveProperty("channelId");
   });
 });

@@ -168,6 +168,7 @@ export function createChat(options: ChatOptions) {
       finishReason: result.finishReason,
       promptTokens: result.promptTokens,
       answerTokens: result.answerTokens,
+      thoughtTokens: result.thoughtTokens,
       changed: text !== result.text,
     });
   }

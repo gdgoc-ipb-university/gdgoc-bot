@@ -10,7 +10,7 @@ beforeAll(async () => {
 
 /** A model that always answers with this text. */
 const answering = (text: string): ChatModel => ({
-  answer: async () => ({ text, finishReason: "STOP", promptTokens: 2000, answerTokens: 40 }),
+  answer: async () => ({ text, finishReason: "STOP", promptTokens: 2000, answerTokens: 40, thoughtTokens: 300 }),
 });
 
 const byId = (id: string): EvalCase => {
