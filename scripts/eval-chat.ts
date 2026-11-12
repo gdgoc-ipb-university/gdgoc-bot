@@ -43,6 +43,7 @@ for (const [index, evalCase] of cases.entries()) {
   console.log(`${result.problems.length === 0 ? "PASS" : "FAIL"} ${evalCase.id} (${evalCase.expect})`);
   console.log(`  Q: ${oneLine(evalCase.question)}`);
   console.log(`  A: ${oneLine(result.answer ?? "(no reply)")}`);
+  if (result.raw !== undefined && result.raw !== result.answer) console.log(`  (model: ${oneLine(result.raw)})`);
   for (const problem of result.problems) console.log(`  ! ${problem}`);
   if (result.problems.some((problem) => problem.endsWith(": quota"))) {
     console.log("\nGemini answered 429: the free tier's quota is spent for now. Stopping; try again later.");
