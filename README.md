@@ -132,6 +132,14 @@ The bot reads events, tasks, programs and cohorts from the site's read-only bot 
 - **Errors.** A wrong key (401), the rate limit (429, with `Retry-After`), a deployment without the key (503), other server errors, no answer within 5 seconds, a network failure and a malformed response each throw a `SiteApiError` with its own `kind`. Error messages name the endpoint and the field, never a value or the key.
 - **Cache.** Lists are kept in memory for as long as the site's `Cache-Control: max-age` allows, a minute today, and never past it, so nothing older is shown as current. A failed request doesn't fall back to an older copy. `/changes` isn't cached.
 
+## Store
+
+What the bot has to remember between starts lives in one SQLite file, `~/.local/state/gdgoc-bot/store.db` (under `$XDG_STATE_HOME` when set), next to `posts.json`. [`src/store/store.ts`](src/store/store.ts) opens it with Node's built-in `node:sqlite`, so there is no native module to build or match to the VM's Node, and gives each table typed functions.
+
+- **Migrations.** `MIGRATIONS` lists the schema in order. At start the bot applies the ones the file doesn't have yet, each in a transaction, and `PRAGMA user_version` counts them. Only ever append one; a released migration never changes.
+- **A newer file** is refused rather than guessed at: after a rollback to a release with fewer migrations, the features that use the store stay off until the newer release is back. The rest of the bot runs as usual.
+- **Tables.** `announcements`: the posts the bot made for site events and tasks (#4), keyed on the item, with the message and the version it shows. `cursors`: how far the bot has read the site's changes.
+
 ## Health
 
 `GET http://127.0.0.1:<HEALTH_PORT>/health` answers `200` with `{"status":"ok","gatewayPingMs":…,"uptimeSeconds":…}` while the bot is connected to Discord's gateway, and `503` with `"starting"` or `"reconnecting"` otherwise. It listens on 127.0.0.1 only, for the host's own checks.
