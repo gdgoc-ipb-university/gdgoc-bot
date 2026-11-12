@@ -1,0 +1,119 @@
+# Deploying the bot
+
+The bot runs on the staging VM "Tsukuru" (`durin@tsukuru-vm-hlp01`) as a systemd user service, built from the `release` branch ([ADR 0004](decisions/0004-bot-runs-release-on-the-staging-vm.md)). It is the only copy that uses the chapter's bot token: there is no staging bot, because two copies would answer every message twice.
+
+## How a release reaches the VM
+
+Nothing on GitHub connects to the VM. The VM pulls:
+
+1. `gdgoc-bot-update.timer` starts `gdgoc-bot-update.service` every 5 minutes.
+2. It runs [`deploy/update.sh`](../deploy/update.sh), which fetches `release` through a read-only deploy key. When `release` is the last healthy commit, it stops there, silently.
+3. Otherwise it resets the checkout to `release`, runs `pnpm install --frozen-lockfile` and `pnpm build`, restarts `gdgoc-bot.service`, and waits up to 90 seconds for `GET /health` to answer 200.
+4. When the bot reports healthy, the commit is recorded in `~/.local/state/gdgoc-bot/deployed`. If any step fails, the run exits non-zero and the next run tries again. A failed build leaves the running bot and its `dist/` alone; `tsc` writes nothing when there is a type error.
+
+So a merged release pull request is live within about 5 minutes, plus the install and build.
+
+| File in `deploy/` | Installed as | What it does |
+| --- | --- | --- |
+| `gdgoc-bot.service` | `~/.config/systemd/user/gdgoc-bot.service` | Runs `node dist/index.js` with the environment file. Restarts on any exit except 78, starts at boot through lingering, and is capped at 512 MB. |
+| `gdgoc-bot-update.service` | `~/.config/systemd/user/gdgoc-bot-update.service` | Runs `deploy/update.sh` from the checkout, at a lower CPU priority. |
+| `gdgoc-bot-update.timer` | `~/.config/systemd/user/gdgoc-bot-update.timer` | Starts the update every 5 minutes. |
+| `update.sh` | Runs from the checkout | The update described above. |
+
+## One-time setup
+
+The orchestrator does this once on the VM, as `durin`. Before starting:
+
+- **Node:** 24.20.0 is in `~/.nvm`. Both service units put `~/.nvm/versions/node/v24.20.0/bin` on `PATH`, because nvm is not on a non-interactive `PATH`.
+- **pnpm:** it must be on that Node's `bin`. If `~/.nvm/versions/node/v24.20.0/bin/pnpm` doesn't exist, run `corepack enable pnpm` with that Node. Either way, pnpm switches to the version in `packageManager`.
+- **Tools:** `git`, `curl` and `flock` are on `/usr/bin`.
+- **systemd 254 or later** (`systemctl --version`) for the growing restart delay. Older versions ignore `RestartSteps` and `RestartMaxDelaySec` and restart every 15 seconds.
+- **Port:** 3110 is free for the health endpoint (`ss -ltn 'sport = :3110'` prints only the header). Otherwise pick another port and set `HEALTH_PORT`.
+
+### 1. Deploy key
+
+```sh
+ssh-keygen -t ed25519 -N "" -C "tsukuru gdgoc-bot read-only" -f ~/.ssh/gdgoc-bot-deploy
+cat ~/.ssh/gdgoc-bot-deploy.pub
+```
+
+Add the public key under **Settings → Deploy keys → Add deploy key** in `gdgoc-ipb-university/gdgoc-bot`, titled "Tsukuru (read-only)", with **Allow write access** off. Or, from a machine where `gh` has admin rights on the repository:
+
+```sh
+gh repo deploy-key add gdgoc-bot-deploy.pub -R gdgoc-ipb-university/gdgoc-bot -t "Tsukuru (read-only)"
+```
+
+### 2. Checkout
+
+The checkout lives at `~/gdgoc-bot` and is only ever written by the update script. The key is set for this checkout only, so it doesn't affect other repositories on the VM.
+
+```sh
+ssh-keyscan github.com >> ~/.ssh/known_hosts   # skip if github.com is already known
+GIT_SSH_COMMAND='ssh -i ~/.ssh/gdgoc-bot-deploy -o IdentitiesOnly=yes' \
+  git clone --branch release git@github.com:gdgoc-ipb-university/gdgoc-bot.git ~/gdgoc-bot
+git -C ~/gdgoc-bot config core.sshCommand 'ssh -i ~/.ssh/gdgoc-bot-deploy -o IdentitiesOnly=yes'
+```
+
+`release` must exist first; it is created from `main` once.
+
+### 3. Environment file
+
+```sh
+install -d -m 700 ~/.config/gdgoc-bot
+install -m 600 /dev/null ~/.config/gdgoc-bot/env
+```
+
+Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`](../.env.example). The README describes each variable.
+
+- `DISCORD_BOT_TOKEN`: the same token as `DISCORD_BOT_TOKEN` on gdgoc-web's production Convex deployment.
+- `DISCORD_CLIENT_ID`: the application id.
+- `DISCORD_GUILD_ID`: the chapter server.
+- `SITE_URL=https://www.gdgocipb.com`: the production site, not staging, because this is the chapter's live bot.
+- `BOT_READ_KEY`: leave it out until gdgoc-ipb-university/gdgoc-web#259 ships.
+- `HEALTH_PORT`: only if 3110 is taken.
+
+### 4. Units and lingering
+
+```sh
+mkdir -p ~/.config/systemd/user
+install -m 644 ~/gdgoc-bot/deploy/gdgoc-bot.service ~/gdgoc-bot/deploy/gdgoc-bot-update.service \
+  ~/gdgoc-bot/deploy/gdgoc-bot-update.timer ~/.config/systemd/user/
+systemctl --user daemon-reload
+loginctl show-user "$USER" -p Linger   # Linger=yes keeps user services running without a login, and starts them at boot
+sudo loginctl enable-linger "$USER"    # only if it said Linger=no
+systemctl --user enable gdgoc-bot.service
+systemctl --user enable --now gdgoc-bot-update.timer
+```
+
+`MemoryMax` only works when the user manager has the memory controller. `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers` should list `memory`.
+
+### 5. First run
+
+```sh
+systemctl --user start gdgoc-bot-update.service   # returns when the update is done
+journalctl --user -u gdgoc-bot-update -n 50 --no-pager
+systemctl --user status gdgoc-bot --no-pager
+curl -s http://127.0.0.1:3110/health
+```
+
+The update log ends with `deployed <commit>; the bot is connected`, and health answers `{"status":"ok",…}`. In the chapter server, the bot shows as online and `/ping` answers.
+
+## Operating
+
+| To | Run |
+| --- | --- |
+| Follow the bot's log | `journalctl --user -u gdgoc-bot -f` (`-o cat` for the bare JSON lines) |
+| See what the updater did | `journalctl --user -u gdgoc-bot-update -n 50 --no-pager` |
+| See the next update | `systemctl --user list-timers gdgoc-bot-update.timer` |
+| Update now | `systemctl --user start gdgoc-bot-update.service` |
+| Redeploy the same commit | `rm ~/.local/state/gdgoc-bot/deployed`, then update now |
+| Restart after editing the environment file | `systemctl --user restart gdgoc-bot` |
+| Stop the bot | `systemctl --user stop gdgoc-bot`; add `disable` to keep it off after a reboot |
+
+- **Unit changes.** A release that changes a file in `deploy/` needs that file installed again, as in step 4, followed by `systemctl --user daemon-reload` and a restart. The update log warns while an installed unit differs from the checkout. `update.sh` itself runs from the checkout, so it needs nothing.
+- **Upgrading Node.** Change the `PATH` line in both service units, install them again, then update now. The version is pinned in the units, not taken from nvm's default.
+- **Exit 78.** The bot refused its configuration or Discord refused the token, and systemd doesn't restart it. The log says which. Fix the environment file, then restart.
+- **Restart delay.** Any other exit restarts the bot after 15 seconds, growing to 10 minutes on repeated failures. Discord allows a token 1,000 gateway logins a day and resets it past that, which would also break the website's Discord features, so a crash loop must stay slow.
+- **Rolling back.** Revert the change on `main` and release again. In an emergency, stop the timer (`systemctl --user stop gdgoc-bot-update.timer`), `git -C ~/gdgoc-bot reset --hard <good commit>`, run `pnpm install --frozen-lockfile && pnpm build` there with Node 24 on `PATH`, and restart the bot. Start the timer again once `release` holds the fix, or it will deploy `release` on its next run.
+- **Rotating the token.** Reset it in the Discord developer portal, then set it in the environment file and restart, and set it on both of gdgoc-web's Convex deployments.
+- **Commands missing in Discord.** If the bot's log says `could not register slash commands` with `Missing Access`, the bot was added without the `applications.commands` scope. Open `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands` and pick the chapter server again.

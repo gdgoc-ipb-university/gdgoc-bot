@@ -72,6 +72,10 @@ Every copy that logs in with a token receives every event, so two copies would b
 
 The process exits with code 78 when the configuration or the token is refused, which the VM's systemd unit treats as "don't restart", since neither fixes itself. Any other exit is restarted with a growing delay: Discord allows a token 1,000 gateway logins a day and resets it past that, which would also cut off the website's use of it.
 
+## Deployment
+
+The bot runs on the staging VM as a systemd user service, built from the `release` branch, never from `main` ([ADR 0004](docs/decisions/0004-bot-runs-release-on-the-staging-vm.md)). A timer on the VM pulls `release` every 5 minutes and, when it has moved, installs, builds, restarts the bot and checks its health; nothing on GitHub connects to the VM. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the one-time setup, the files in `deploy/`, and how to operate it.
+
 ## Contributing
 
 Every change starts from an issue and lands through a squash-merged pull request; see [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md). GitHub enforces none of the merge rules in this private repository, so read "What GitHub does not enforce here" before your first merge. Decisions are recorded in [`docs/decisions/`](docs/decisions/README.md).
