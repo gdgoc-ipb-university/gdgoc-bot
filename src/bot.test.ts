@@ -32,6 +32,7 @@ const config: Config = {
     tasksPingRoleId: undefined,
     intervalMinutes: 5,
   },
+  remind: { beforeHours: [24, 2], pingRoleId: undefined },
 };
 
 /** Just enough of discord.js's Client for startBot and readHealth. */
@@ -94,7 +95,7 @@ describe("startBot", () => {
       expect(client.login).toHaveBeenCalledWith("test-token");
       expect(entries().map((entry) => entry.msg)).toEqual([
         "health endpoint listening",
-        "site api not configured, so /event, /tugas and announcements are off",
+        "site api not configured, so /event, /tugas, announcements and reminders are off",
         "registered slash commands",
       ]);
       expect((await fetch(healthUrl())).status).toBe(503);
@@ -181,6 +182,28 @@ describe("startBot with announcements", () => {
     expect(siteApi.changes).toHaveBeenCalledOnce();
   });
 
+  it("reads the site's tasks for reminders with the tasks channel set, and stops with the bot", async () => {
+    const siteApi = fakeSiteApi();
+    const withTasks = { ...announcing, announce: { ...announcing.announce, tasksChannelId: "444444444444444444" } };
+    const { client, entries, start } = await setup({ config: withTasks, siteApi });
+    const bot = await start();
+    expect(entries().find((entry) => entry.msg === "reminders on")).toMatchObject({ beforeHours: [24, 2] });
+    expect(siteApi.tasks).not.toHaveBeenCalled();
+    client.connect([config.discordGuildId]);
+    await vi.waitFor(() => expect(siteApi.tasks).toHaveBeenCalledOnce());
+    await bot.stop();
+  });
+
+  it("leaves reminders off without the tasks channel", async () => {
+    const siteApi = fakeSiteApi();
+    const { client, entries, start } = await setup({ config: announcing, siteApi });
+    const bot = await start();
+    client.connect([config.discordGuildId]);
+    await bot.stop();
+    expect(entries().map((entry) => entry.msg)).toContain("reminders are off: ANNOUNCE_TASKS_CHANNEL_ID isn't set");
+    expect(siteApi.tasks).not.toHaveBeenCalled();
+  });
+
   it("stays off without a channel", async () => {
     const siteApi = fakeSiteApi();
     const off = { ...announcing, announce: config.announce };
@@ -189,7 +212,7 @@ describe("startBot with announcements", () => {
     client.connect([config.discordGuildId]);
     await bot.stop();
     expect(entries().map((entry) => entry.msg)).toContain(
-      "announcements are off: neither ANNOUNCE_EVENTS_CHANNEL_ID nor ANNOUNCE_TASKS_CHANNEL_ID is set",
+      "announcements and reminders are off: neither ANNOUNCE_EVENTS_CHANNEL_ID nor ANNOUNCE_TASKS_CHANNEL_ID is set",
     );
     expect(siteApi.changes).not.toHaveBeenCalled();
   });
@@ -203,7 +226,7 @@ describe("startBot with announcements", () => {
     expect(client.login).toHaveBeenCalled();
     client.connect([config.discordGuildId]);
     await bot.stop();
-    expect(entries().find((entry) => entry.level === "error")?.msg).toBe("could not open the store, so announcements are off");
+    expect(entries().find((entry) => entry.level === "error")?.msg).toBe("could not open the store, so announcements and reminders are off");
     expect(siteApi.changes).not.toHaveBeenCalled();
   });
 });

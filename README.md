@@ -53,7 +53,9 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `ANNOUNCE_TASKS_CHANNEL_ID` | No | Where it posts new tasks whose cohort has no channel of its own. Unset, those aren't posted. |
 | `ANNOUNCE_EVENTS_PING_ROLE_ID` | No | A role pinged by each new event post. Unset, event posts ping no one. |
 | `ANNOUNCE_TASKS_PING_ROLE_ID` | No | A role pinged by each new task post. Unset, task posts ping no one. |
-| `ANNOUNCE_INTERVAL_MINUTES` | No | How often the bot asks the site what changed, from 1 to 60 minutes. Defaults to 5. |
+| `ANNOUNCE_INTERVAL_MINUTES` | No | How often the bot asks the site what changed, for announcements and reminders, from 1 to 60 minutes. Defaults to 5. |
+| `REMIND_BEFORE_HOURS` | No | When the [reminders](#reminders) go out, in whole hours before each deadline, from 1 to 168, separated by commas. Defaults to `24,2`. |
+| `REMIND_PING_ROLE_ID` | No | A role the last reminder of a community task pings. Unset, reminders ping no one. |
 
 ## Logs
 
@@ -141,6 +143,19 @@ The bot posts what's new on the site. Every `ANNOUNCE_INTERVAL_MINUTES` (5 by de
 - **Edits.** When an item the bot posted changes and its card with it (title, days, deadline, program or cohort), the bot edits its post. It never deletes one, also when a task closes, and a post someone deleted stays deleted.
 - **Failures.** A site outage, a rate limit or a post Discord refuses is logged, and the poll runs again after the interval, or after the site's `Retry-After` when that is longer. The cursor moves on only when every item of a poll went through, so a failed post comes again. Nothing here stops the bot or touches its commands and posts.
 - **Logs.** `announcement posted` and `announcement edited` with the kind, the item's id, the channel and the message, never the title.
+
+## Reminders
+
+The bot reminds members of task deadlines ([`src/remind/`](src/remind/)), by default 24 and 2 hours before each one (`REMIND_BEFORE_HOURS`).
+
+- **Schedule.** Every `ANNOUNCE_INTERVAL_MINUTES` the bot reads the site's open tasks (`/bot/v1/tasks`, the whole list) and keeps one reminder per task and per hour count in the [store](#store). A moved deadline cancels the pending reminders and schedules new ones. A task no longer in the list, closed early or removed, has its pending reminders cancelled. A reminder whose time has already passed when its task or deadline appears isn't sent.
+- **On time.** Between reads the bot wakes for the next reminder at its time, reads the open tasks once more, and sends it if the task still has that deadline. When the site doesn't answer then, it sends from the schedule as last read.
+- **Once.** A sent reminder stays recorded as sent, and is never sent again, however often the site is read or the bot restarts. A deadline that moves again gets reminders of its own.
+- **Restarts.** The schedule is kept in the store. A reminder missed by less than an hour while the bot was down is still sent, saying how long is left; an older one is skipped with a log line, and none goes out after its deadline.
+- **Where.** The task's cohort channel when the site gives one (gdgoc-ipb-university/gdgoc-web#244), else `ANNOUNCE_TASKS_CHANNEL_ID`, like the task announcements. While that is unset, there are no reminders.
+- **Card.** "Pengingat tenggat" above the title linked to the task, then its cohort, the deadline in WIB and the time left: yellow, and red for the last reminder. It never says who has or hasn't submitted; the site doesn't tell the bot.
+- **Pings.** Only the last reminder pings, and only a role the bot knows: `REMIND_PING_ROLE_ID` for community tasks. Cohort roles don't exist in Discord yet, so cohort reminders ping no one for now.
+- **Logs.** `reminder sent` with the task's id, the hours and the message link; `reminder cancelled` with the reason; `reminder skipped`; `could not send a reminder`, tried again at the next read within the hour.
 
 ## Site API
 

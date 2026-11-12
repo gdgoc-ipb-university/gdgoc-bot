@@ -27,6 +27,7 @@ export interface Config {
   /** The Member role the site gives linked members; unset, /profil can't tell who has it. */
   memberRoleId: string | undefined;
   announce: AnnounceConfig;
+  remind: RemindConfig;
 }
 
 /** Posts for new events and tasks on the site (#4). A kind without a channel isn't posted. */
@@ -41,6 +42,16 @@ export interface AnnounceConfig {
 }
 
 export const DEFAULT_ANNOUNCE_INTERVAL_MINUTES = 5;
+
+/** Deadline reminders (#5), in the announcements' tasks channel or a cohort's own. */
+export interface RemindConfig {
+  /** Hours before each deadline, the longest first; only the last reminder pings. */
+  beforeHours: number[];
+  /** Pinged by the last reminder of a community task; unset, reminders ping no one. */
+  pingRoleId: string | undefined;
+}
+
+export const DEFAULT_REMIND_BEFORE_HOURS = [24, 2];
 
 export interface SiteApiConfig {
   /** The Convex deployment's `.convex.site` origin, without a trailing slash. */
@@ -123,6 +134,16 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     intervalMinutes,
   };
 
+  const hours = optional("REMIND_BEFORE_HOURS");
+  const beforeHours = hours === undefined ? DEFAULT_REMIND_BEFORE_HOURS : hours.split(",").map((part) => part.trim());
+  if (beforeHours.some((hour) => !/^\d+$/.test(String(hour)) || Number(hour) < 1 || Number(hour) > 168)) {
+    problems.push("REMIND_BEFORE_HOURS is not a list of whole hours from 1 to 168, such as 24,2");
+  }
+  const remind = {
+    beforeHours: [...new Set(beforeHours.map(Number))].sort((a, b) => b - a),
+    pingRoleId: snowflake("REMIND_PING_ROLE_ID", optional("REMIND_PING_ROLE_ID")),
+  };
+
   // One without the other is a typo, not a choice: say so rather than quietly leave the features off.
   const siteApiUrl = origin("SITE_API_URL", optional("SITE_API_URL"));
   const siteApiKey = optional("SITE_API_KEY");
@@ -146,5 +167,6 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     memberCommandsPublic: publicSwitch === "true",
     memberRoleId,
     announce,
+    remind,
   };
 }
