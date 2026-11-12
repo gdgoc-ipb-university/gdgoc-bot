@@ -21,6 +21,8 @@ const CONTENT = new URL("content/posts/", ROOT);
 /** Anything shaped like a placeholder, so a typo in the kind fails too instead of showing braces. */
 const PLACEHOLDER = /\{([a-z]+):([^{}\n]*)\}/g;
 const FRONT_MATTER = /^---\n([^]*?)\n---\n/;
+/** A line that opens or closes a fenced code block, as CommonMark reads one: three or more ` or ~. */
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 /** A plain file name next to the post, so the banner can't come from anywhere else. */
 const IMAGE = /^[\w-]+\.(?:png|jpe?g|gif|webp)$/;
 
@@ -60,7 +62,7 @@ export function renderPost(markdown: string, references: References = REFERENCES
   if (!frontMatter) throw new PostError("it doesn't start with front matter between --- lines");
   const { banner, colors } = parseFrontMatter(frontMatter[1] ?? "");
 
-  const [before = "", ...parts] = resolvePlaceholders(text.slice(frontMatter[0].length), references).split(/^## /m);
+  const [before = "", ...parts] = splitSections(resolvePlaceholders(text.slice(frontMatter[0].length), references));
   if (before.trim()) throw new PostError("it has text before its first ## heading, which no card would show");
   if (parts.length === 0) throw new PostError("it has no ## sections");
   if (colors.length !== parts.length) {
@@ -102,6 +104,31 @@ export function splitMessages(embeds: readonly APIEmbed[]): APIEmbed[][] {
     }
   }
   return messages;
+}
+
+/**
+ * Splits the text before each `## ` heading, the text before the first heading first and
+ * then each section starting with its title. A fenced code block stays whole: a line
+ * inside one is code, whatever it starts with.
+ */
+function splitSections(text: string): string[] {
+  let current: string[] = [];
+  const parts = [current];
+  let fence: string | undefined;
+  for (const line of text.split("\n")) {
+    if (fence === undefined && line.startsWith("## ")) {
+      current = [line.slice(3)];
+      parts.push(current);
+      continue;
+    }
+    const marker = FENCE.exec(line)?.[1];
+    if (fence === undefined) fence = marker;
+    // Closed by a line of only the same character, at least as many of it.
+    else if (line.trim() === marker && marker.startsWith(fence)) fence = undefined;
+    current.push(line);
+  }
+  if (fence !== undefined) throw new PostError(`it has a ${fence} code block that isn't closed`);
+  return parts.map((lines) => lines.join("\n"));
 }
 
 function parseFrontMatter(block: string) {

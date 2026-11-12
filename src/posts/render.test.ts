@@ -27,6 +27,19 @@ describe("renderPost", () => {
     });
   });
 
+  it("keeps a fenced code block whole in its card, even a ## line inside it", () => {
+    const template = "Copy this:\n```\nName:\n\n## Not a heading\n```\nThen send it.";
+    const nested = "~~~~md\n## Also code\n```\n~~~~";
+    const [[, ...cards] = []] = renderPost(
+      post("blue, red", `## Template\n${template}\n\n## Next\n${nested}\n`),
+      references,
+    ).messages;
+    expect(cards).toEqual([
+      { title: "Template", description: template, color: 0x4285f4 },
+      { title: "Next", description: nested, color: 0xea4335 },
+    ]);
+  });
+
   it("knows the four Google accents", () => {
     const [[, ...cards] = []] = renderPost(post("blue, red, yellow, green", sections(4)), references).messages;
     expect(cards.map((card) => card.color)).toEqual([0x4285f4, 0xea4335, 0xfbbc05, 0x34a853]);
@@ -42,6 +55,7 @@ describe("renderPost", () => {
     ["text outside a section", post("blue", `Hi\n\n${sections(1)}`), "text before its first ## heading"],
     ["no sections", post("", "\n"), "it has no ## sections"],
     ["a section without a title", post("blue", "## \nHi"), "section 1 has no title"],
+    ["a code block left open", post("blue, red", "## One\n```\nCode\n\n## Two\n"), "it has a ``` code block that isn't closed"],
     [
       "an unknown placeholder",
       post("blue", "## {channel:random}\n{role:staff} {chanel:general}"),
