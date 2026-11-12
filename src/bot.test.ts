@@ -66,7 +66,11 @@ describe("startBot", () => {
     try {
       expect(rest.put).toHaveBeenCalledOnce();
       expect(client.login).toHaveBeenCalledWith("test-token");
-      expect(entries().map((entry) => entry.msg)).toEqual(["health endpoint listening", "registered slash commands"]);
+      expect(entries().map((entry) => entry.msg)).toEqual([
+        "health endpoint listening",
+        "site api not configured, so /event is off",
+        "registered slash commands",
+      ]);
       expect((await fetch(healthUrl())).status).toBe(503);
 
       client.connect([config.discordGuildId]);
