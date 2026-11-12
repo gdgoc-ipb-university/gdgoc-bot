@@ -54,7 +54,8 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
     })
     .replace(/<\s*>|\(\s*\)/g, "")
     .replace(/[ \t]+/g, " ")
-    .replace(/ +([.,;:!?])/g, "$1")
+    .replace(/ +([.,;:!?)])/g, "$1")
+    .replace(/\( +/g, "(")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   if (!text) return undefined;
