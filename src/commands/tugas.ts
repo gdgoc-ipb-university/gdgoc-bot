@@ -1,4 +1,5 @@
 import { MessageFlags, escapeMarkdown, type APIEmbed, type ChatInputCommandInteraction } from "discord.js";
+import { NO_DEADLINE } from "../announce/cards.ts";
 import { COLORS } from "../posts/render.ts";
 import type { SiteTask } from "../site/api.ts";
 import { formatDateTime } from "../wib.ts";
@@ -12,6 +13,8 @@ export const TUGAS_TEXT = {
   title: "Tugas terbuka",
   due: (when: string) => `Tenggat ${when}`,
   late: (when: string) => `**Terlambat**, tenggat ${when}. Masih bisa dikumpulkan.`,
+  /** A task without a deadline is never late; it stays open until staff close it. */
+  noDeadline: NO_DEADLINE,
   more: (count: number, link: string) => `Dan ${count} tugas lain di ${link}.`,
   cohort: (link: string) => `Tugas cohort ada di ${link}.`,
   noneForCommunity: "Belum ada tugas terbuka untuk komunitas.",
@@ -46,8 +49,12 @@ export function tasksFor(tasks: readonly SiteTask[], cohorts: readonly CallerCoh
 /** Up to MAX_TASKS tasks, a late one marked rather than hidden, then `notes`. */
 export function tasksEmbed(tasks: readonly SiteTask[], now: number, notes: readonly string[]): APIEmbed {
   const lines = tasks.slice(0, MAX_TASKS).map((task) => {
-    const when = formatDateTime(task.dueAt);
-    const due = task.dueAt < now ? TUGAS_TEXT.late(when) : TUGAS_TEXT.due(when);
+    const due =
+      task.dueAt === null
+        ? TUGAS_TEXT.noDeadline
+        : task.dueAt < now
+          ? TUGAS_TEXT.late(formatDateTime(task.dueAt))
+          : TUGAS_TEXT.due(formatDateTime(task.dueAt));
     const cohort = task.cohort ? `${escapeMarkdown(task.cohort.name)} · ` : "";
     return `**${maskedLink(task.title, task.url)}**\n${cohort}${due}`;
   });

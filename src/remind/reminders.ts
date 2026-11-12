@@ -32,8 +32,9 @@ export interface RemindOptions {
 /**
  * Brings the schedule in line with the open tasks on the site. `/tasks` is the whole
  * list, so a task missing from it has closed or gone, and its pending reminders are
- * cancelled, as are those for a deadline that moved. A sent reminder stays sent, and a
- * reminder whose time had passed when its task or deadline appeared is never sent.
+ * cancelled, as are those for a deadline that moved. A task without a deadline gets
+ * none. A sent reminder stays sent, and a reminder whose time had passed when its task
+ * or deadline appeared is never sent.
  * Throws a SiteApiError when the site fails, leaving the schedule as it was.
  */
 export async function syncReminders({ siteApi, store, config, log, now = Date.now }: RemindOptions): Promise<void> {
@@ -60,6 +61,8 @@ export async function syncReminders({ siteApi, store, config, log, now = Date.no
 
   const last = Math.min(...config.beforeHours);
   for (const { task, channelId } of open.values()) {
+    const { dueAt } = task;
+    if (dueAt === null) continue;
     for (const hoursBefore of config.beforeHours) {
       const shows = {
         title: task.title,
@@ -69,7 +72,7 @@ export async function syncReminders({ siteApi, store, config, log, now = Date.no
         // Cohort roles aren't in Discord yet (gdgoc-web#244), so a cohort task's reminder pings no one for now.
         pingRoleId: hoursBefore === last && task.cohort === null ? (config.pingRoleId ?? null) : null,
       };
-      const known = store.reminder(task.id, hoursBefore, task.dueAt);
+      const known = store.reminder(task.id, hoursBefore, dueAt);
       if (known?.state === "sent" || known?.state === "skipped") continue;
       if (known?.state === "pending") {
         const changed = (Object.keys(shows) as (keyof typeof shows)[]).some((key) => known[key] !== shows[key]);
@@ -77,9 +80,9 @@ export async function syncReminders({ siteApi, store, config, log, now = Date.no
         continue;
       }
       // New, or cancelled before and back: a deadline moved back, a task opened again.
-      const sendAt = task.dueAt - hoursBefore * HOUR_MS;
+      const sendAt = dueAt - hoursBefore * HOUR_MS;
       const state = sendAt > time ? "pending" : "skipped";
-      store.saveReminder({ taskId: task.id, hoursBefore, dueAt: task.dueAt, sendAt, state, ...shows, messageId: null, changedAt: time });
+      store.saveReminder({ taskId: task.id, hoursBefore, dueAt, sendAt, state, ...shows, messageId: null, changedAt: time });
       log.debug(state === "pending" ? "reminder scheduled" : "reminder not scheduled: its time has passed", {
         taskId: task.id,
         hoursBefore,

@@ -62,6 +62,11 @@ describe("createSiteApi", () => {
     await expect(api.changes(1.5)).rejects.toThrow(RangeError);
   });
 
+  it("takes a task without a deadline, and one with a date as before", async () => {
+    const { api } = setup([ok({ tasks: [EXAMPLE.task, EXAMPLE.undatedTask], serverTime: SERVER_TIME })]);
+    expect(await api.tasks()).toEqual({ tasks: [EXAMPLE.task, EXAMPLE.undatedTask], serverTime: SERVER_TIME });
+  });
+
   it("drops fields the document doesn't list, and freezes what it returns", async () => {
     const { api } = setup([ok({ tasks: [{ ...EXAMPLE.task, description: "secret" }], serverTime: SERVER_TIME, extra: 1 })]);
     const { tasks } = await api.tasks();

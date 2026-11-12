@@ -75,6 +75,17 @@ describe("/tugas", () => {
     });
   });
 
+  it("says a task has no deadline, and never marks it late", async () => {
+    const undated: SiteTask = { ...task("Join Discord", "2026-12-01"), dueAt: null, dueAtIso: null };
+    const { interaction, run } = setup({ tasks: [TASKS[2] as SiteTask, undated] });
+    await run();
+    expect(parts(interaction)).toEqual([
+      `**[Kuis Git](${DASHBOARD}/kuis-git)**\nTenggat Selasa, 15 Desember 2026, 23.59 WIB`,
+      `**[Join Discord](${DASHBOARD}/join-discord)**\nTanpa tenggat`,
+      COHORT_LINE,
+    ]);
+  });
+
   it("says when there are no tasks", async () => {
     const { interaction, run } = setup({ tasks: [TASKS[0] as SiteTask] });
     await run();
