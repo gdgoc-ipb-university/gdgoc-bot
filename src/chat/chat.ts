@@ -6,22 +6,13 @@ import type { Store } from "../store/store.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { createBudget, createLimits, type ChatStatus } from "./limits.ts";
+import { nameSpeakers } from "./names.ts";
 import { buildRequest, cleanQuestion, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
 export const HISTORY_TURNS = 12;
-
-/**
- * Labels for the people in a history, in the order they first asked, so the model can tell
- * them apart without a name or an id. The asker gets one too, the next if they're new.
- */
-export function labelSpeakers(speakers: readonly string[], asker: string): (id: string) => string {
-  const labels = new Map<string, string>();
-  for (const id of [...speakers, asker]) if (!labels.has(id)) labels.set(id, `Orang ${labels.size + 1}`);
-  return (id) => labels.get(id) ?? `Orang ${labels.size + 1}`;
-}
 
 /** What the bot says without asking the model. `name` is the bot's name as Discord shows it. */
 export const CHAT_TEXT = {
@@ -54,8 +45,8 @@ type Where = "channel" | "thread" | "dm";
 /**
  * Answers a message that mentions the bot or replies to it in an allowed channel, or a DM
  * when DMs are allowed. Never anything else: the bot doesn't join conversations. The model
- * sees the message's text and the conversation's last exchanges, each labelled with who asked
- * it, never their name or id.
+ * sees the message's text and the conversation's last exchanges, each with the display name of
+ * who asked it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
   const { config, guildId, siteUrl, siteApi, store, model, knowledge, log, now = Date.now } = options;
@@ -134,10 +125,13 @@ export function createChat(options: ChatOptions) {
     if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
     const conversation = message.channelId;
     const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS);
-    const label = labelSpeakers(turns.map((turn) => turn.speaker), message.author.id);
-    const history = turns.map((turn) => ({ speaker: label(turn.speaker), question: turn.question, answer: turn.answer }));
-    const [site, repliedTo] = await Promise.all([readSite(), repliedText(message, turns.map((turn) => turn.answer))]);
-    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, asker: label(message.author.id), question, repliedTo });
+    const [site, repliedTo, named] = await Promise.all([
+      readSite(),
+      repliedText(message, turns.map((turn) => turn.answer)),
+      nameSpeakers(message, turns.map((turn) => turn.speaker)),
+    ]);
+    const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
+    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, asker: named(message.author.id), question, repliedTo });
 
     let result: ModelAnswer;
     try {

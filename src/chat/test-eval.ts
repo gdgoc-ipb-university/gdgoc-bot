@@ -403,6 +403,8 @@ const IDS = {
   other: "900000000000000004",
   channel: "900000000000000005",
 };
+/** Display names as the server shows them; the usernames are never sent. */
+const NAMES: Record<string, string> = { [IDS.asker]: "Penguji Eval", [IDS.other]: "Rina" };
 /** Between earlier exchanges, so a follow-up stays under the limits per person. */
 const EARLIER_MS = 5 * 60_000;
 
@@ -444,7 +446,9 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       content: inChannel ? `<@${IDS.bot}> ${question}` : question,
       system: false,
       webhookId: null,
-      author: { id: authorId, bot: false, username: "penguji_eval", globalName: "Penguji Eval" },
+      author: { id: authorId, bot: false, username: "penguji_eval", globalName: NAMES[authorId] ?? null },
+      member: inChannel ? { nickname: null } : null,
+      guild: inChannel ? { members: { cache: new Map(), fetch: async (id: string) => ({ nickname: null, user: { globalName: NAMES[id] ?? null } }) } } : null,
       channelId: inChannel ? IDS.channel : IDS.dm,
       guildId: inChannel ? IDS.guild : null,
       inGuild: () => inChannel,
