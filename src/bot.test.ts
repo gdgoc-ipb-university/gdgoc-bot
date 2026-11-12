@@ -1,4 +1,7 @@
 import { EventEmitter } from "node:events";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Collection, Events, Status, type Client } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import { readHealth, startBot } from "./bot.ts";
@@ -15,6 +18,8 @@ const config: Config = {
   botReadKey: undefined,
   healthPort: 0,
   logLevel: "debug",
+  rulesChannelId: undefined,
+  welcomeChannelId: undefined,
 };
 
 /** Just enough of discord.js's Client for startBot and readHealth. */
@@ -23,6 +28,7 @@ class FakeClient extends EventEmitter {
   ws = { ping: -1, shards: new Collection([[0, { status: Status.Connecting }]]) };
   login = vi.fn(async () => "test-token");
   destroy = vi.fn(async () => {});
+  channels = { fetch: vi.fn(async () => Promise.reject(Object.assign(new Error("Missing Access"), { code: 50001 }))) };
   isReady() {
     return this.readyAt !== null && this.ws.shards.get(0)?.status === Status.Ready;
   }
@@ -30,11 +36,12 @@ class FakeClient extends EventEmitter {
     this.readyAt = new Date();
     this.ws.ping = 40;
     this.ws.shards.set(0, { status: Status.Ready });
-    this.emit(Events.ClientReady, { guilds: { cache: new Map(guildIds.map((id) => [id, {}])) } });
+    const guilds = { cache: new Map(guildIds.map((id) => [id, {}])) };
+    this.emit(Events.ClientReady, { guilds, user: { id: config.discordClientId }, channels: this.channels });
   }
 }
 
-async function setup(options: { put?: () => Promise<unknown>; login?: () => Promise<string> } = {}) {
+async function setup(options: { put?: () => Promise<unknown>; login?: () => Promise<string>; config?: Config } = {}) {
   const lines: string[] = [];
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
   const client = new FakeClient();
@@ -42,7 +49,9 @@ async function setup(options: { put?: () => Promise<unknown>; login?: () => Prom
   const rest = { put: vi.fn(options.put ?? (async () => [])) };
   const command: Command = { data: { name: "ping", description: "test" }, execute: vi.fn(async () => {}) };
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  const start = () => startBot({ config, log, client: client as unknown as Client, rest, commands: [command] });
+  const postsStateFile = join(await mkdtemp(join(tmpdir(), "bot-")), "posts.json");
+  const start = () =>
+    startBot({ config: options.config ?? config, log, client: client as unknown as Client, rest, commands: [command], postsStateFile });
   const healthUrl = () => `http://127.0.0.1:${String(entries().find((entry) => entry.msg === "health endpoint listening")?.port)}/health`;
   return { client, rest, command, entries, start, healthUrl };
 }
@@ -61,7 +70,7 @@ describe("startBot", () => {
       const response = await fetch(healthUrl());
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ status: "ok", gatewayPingMs: 40 });
-      expect(entries().at(-1)).toMatchObject({ msg: "connected to discord", guilds: 1 });
+      expect(entries().find((entry) => entry.msg === "connected to discord")).toMatchObject({ guilds: 1 });
     } finally {
       await bot.stop();
     }
@@ -73,7 +82,7 @@ describe("startBot", () => {
     const bot = await start();
     client.connect(["333333333333333333"]);
     await bot.stop();
-    expect(entries().at(-1)).toMatchObject({ level: "warn", guildId: config.discordGuildId });
+    expect(entries().find((entry) => entry.level === "warn")).toMatchObject({ guildId: config.discordGuildId });
   });
 
   it("routes slash commands to their handler", async () => {
@@ -81,6 +90,19 @@ describe("startBot", () => {
     const bot = await start();
     client.emit(Events.InteractionCreate, fakeInteraction());
     await vi.waitFor(() => expect(command.execute).toHaveBeenCalledOnce());
+    await bot.stop();
+  });
+
+  it("syncs the posts once connected, logging what fails", async () => {
+    const { client, entries, start } = await setup({ config: { ...config, rulesChannelId: "333333333333333333" } });
+    const bot = await start();
+    client.connect([config.discordGuildId]);
+    await vi.waitFor(() => expect(entries().find((entry) => entry.msg === "could not sync post")).toBeDefined());
+    expect(client.channels.fetch).toHaveBeenCalledWith("333333333333333333");
+    expect(entries().filter((entry) => entry.post)).toMatchObject([
+      { msg: "post skipped: its channel isn't set", post: "welcome" },
+      { msg: "could not sync post", post: "rules", error: { code: 50001 } },
+    ]);
     await bot.stop();
   });
 

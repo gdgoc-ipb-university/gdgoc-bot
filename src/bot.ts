@@ -6,6 +6,7 @@ import type { Config } from "./config.ts";
 import { HEALTH_HOST, startHealthServer, type Health } from "./health.ts";
 import { createInteractionHandler } from "./interactions.ts";
 import type { Logger } from "./log.ts";
+import { syncPosts } from "./posts/sync.ts";
 import { registerCommands, type Registrar } from "./register.ts";
 
 export interface BotOptions {
@@ -15,6 +16,7 @@ export interface BotOptions {
   client?: Client;
   rest?: Registrar;
   commands?: readonly Command[];
+  postsStateFile?: string;
 }
 
 export interface RunningBot {
@@ -22,7 +24,8 @@ export interface RunningBot {
 }
 
 /**
- * Starts the health endpoint, registers the slash commands and logs in.
+ * Starts the health endpoint, registers the slash commands and logs in. Once connected,
+ * it brings the rules and the welcome post up to date.
  *
  * Only one copy may run: every copy that logs in receives every event, so two would
  * both answer each mention and race to answer each command. The health port is bound
@@ -41,6 +44,8 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
     if (!ready.guilds.cache.has(config.discordGuildId)) {
       log.warn("the bot is not in the server named by DISCORD_GUILD_ID", { guildId: config.discordGuildId });
     }
+    // In the background, so commands are answered meanwhile. It logs its own failures.
+    void syncPosts({ client: ready, config, log, stateFile: options.postsStateFile });
   });
   client.on(Events.ShardDisconnect, (event, shardId) => log.warn("gateway disconnected", { shardId, code: event.code }));
   client.on(Events.ShardReconnecting, (shardId) => log.info("gateway reconnecting", { shardId }));
