@@ -28,8 +28,7 @@ describe("loadConfig", () => {
       siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
-      rulesChannelId: undefined,
-      welcomeChannelId: undefined,
+      postChannels: { rules: undefined, welcome: undefined, perkenalan: undefined },
       staffLogChannelId: undefined,
       memberCommandsPublic: false,
       memberRoleId: undefined,
@@ -53,6 +52,7 @@ describe("loadConfig", () => {
       LOG_LEVEL: "debug",
       RULES_CHANNEL_ID: "333333333333333333",
       WELCOME_CHANNEL_ID: "444444444444444444",
+      PERKENALAN_CHANNEL_ID: "888888888888888888",
       STAFF_LOG_CHANNEL_ID: "555555555555555555",
       MEMBER_COMMANDS_PUBLIC: "TRUE",
       MEMBER_ROLE_ID: "666666666666666666",
@@ -68,8 +68,7 @@ describe("loadConfig", () => {
       siteApi: { url: "https://example-deployment.convex.site", key: "read-key" },
       healthPort: 3999,
       logLevel: "debug",
-      rulesChannelId: "333333333333333333",
-      welcomeChannelId: "444444444444444444",
+      postChannels: { rules: "333333333333333333", welcome: "444444444444444444", perkenalan: "888888888888888888" },
       staffLogChannelId: "555555555555555555",
       memberCommandsPublic: true,
       memberRoleId: "666666666666666666",
@@ -85,13 +84,22 @@ describe("loadConfig", () => {
   });
 
   it("treats empty values as unset, as in a copied .env.example", () => {
-    const config = loadConfig({ ...valid, SITE_API_URL: "", SITE_API_KEY: "", HEALTH_PORT: " ", LOG_LEVEL: "", RULES_CHANNEL_ID: "", MEMBER_COMMANDS_PUBLIC: "" });
+    const config = loadConfig({
+      ...valid,
+      SITE_API_URL: "",
+      SITE_API_KEY: "",
+      HEALTH_PORT: " ",
+      LOG_LEVEL: "",
+      RULES_CHANNEL_ID: "",
+      PERKENALAN_CHANNEL_ID: "",
+      MEMBER_COMMANDS_PUBLIC: "",
+    });
     expect(config).toMatchObject({
       memberCommandsPublic: false,
       siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
-      rulesChannelId: undefined,
+      postChannels: { rules: undefined, perkenalan: undefined },
     });
   });
 
@@ -114,6 +122,7 @@ describe("loadConfig", () => {
       LOG_LEVEL: "loud",
       RULES_CHANNEL_ID: "#rules",
       WELCOME_CHANNEL_ID: "1234",
+      PERKENALAN_CHANNEL_ID: "perkenalan",
       STAFF_LOG_CHANNEL_ID: "staff-log",
       SITE_API_URL: "secret-looking-3",
       SITE_API_KEY: "secret looking 4",
@@ -134,6 +143,7 @@ describe("loadConfig", () => {
       "LOG_LEVEL is not one of debug, info, warn, error",
       "RULES_CHANNEL_ID is not a Discord id",
       "WELCOME_CHANNEL_ID is not a Discord id",
+      "PERKENALAN_CHANNEL_ID is not a Discord id",
       "STAFF_LOG_CHANNEL_ID is not a Discord id",
       "MEMBER_ROLE_ID is not a Discord id",
       "MEMBER_COMMANDS_PUBLIC is not true or false",
