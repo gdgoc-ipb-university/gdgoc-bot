@@ -15,7 +15,7 @@ const config: Config = {
   discordClientId: "111111111111111111",
   discordGuildId: "222222222222222222",
   siteUrl: "https://www.example.com",
-  botReadKey: undefined,
+  siteApi: undefined,
   healthPort: 0,
   logLevel: "debug",
   rulesChannelId: undefined,

@@ -40,7 +40,8 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `DISCORD_CLIENT_ID` | Yes | The application id. |
 | `DISCORD_GUILD_ID` | Yes | The server the bot serves and registers its slash commands on: the chapter server on the VM, your test server locally. |
 | `SITE_URL` | Yes | The website's origin, for example `https://www.gdgocipb.com`. Only the origin is kept. |
-| `BOT_READ_KEY` | No | Read-only key for the site's bot endpoints (gdgoc-ipb-university/gdgoc-web#259). Unused until those exist. |
+| `SITE_API_URL` | No | The `.convex.site` origin of the site deployment whose read-only bot API the bot reads. Set it with `SITE_API_KEY`; with neither, the features that read the site are off. |
+| `SITE_API_KEY` | No | That deployment's `BOT_READ_KEY`, sent as a bearer token. Set it with `SITE_API_URL`. |
 | `HEALTH_PORT` | No | Port of the health endpoint on 127.0.0.1. Defaults to 3110, because 3104 on the VM is the website's. |
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn` or `error`. |
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
