@@ -51,8 +51,8 @@ export interface PromptInput {
   context?: readonly Said[];
   /** Whether the bot reads every message in its chat channels, for what it tells about privacy. */
   reads?: boolean;
-  /** The message doesn't mention the bot or reply to it, so the model may stay silent. */
-  follow?: boolean;
+  /** The message doesn't mention the bot or reply to it: the model decides whether it's for it. */
+  follow?: Following;
   /** Who is asking now, named like the speakers in the history. */
   asker: string;
   /** The member's message, cleaned by `cleanQuestion`. */
@@ -61,8 +61,21 @@ export interface PromptInput {
   repliedTo?: string;
 }
 
-/** What the model answers when a message without a mention isn't for it; never posted. */
-export const SILENT = "[diam]";
+/** A message that doesn't mention the bot or reply to it, weighed as maybe for it (ADR 0007). */
+export interface Following {
+  /** The bot spoke there lately, or the message calls it by name. */
+  why: "window" | "name";
+  /** Its writer is the person the bot answered last there. */
+  answeredLast: boolean;
+  /** When the bot last spoke there, if it did lately. */
+  spokeAt: number | undefined;
+}
+
+/** The emoji the bot may react with: friendly, and alike on every platform. */
+export const REACTIONS = ["👍", "🙏", "😄", "😂", "👋", "🙌", "👌", "❤️", "🔥", "✨"] as const;
+
+/** The first line of the model's answer to a message without a mention: its decision. */
+export const DECISIONS = { reply: "[balas]", react: "[reaksi]", silent: "[diam]" } as const;
 
 /** Events the model sees, so a long list doesn't crowd out the rest. */
 export const EVENT_LIMIT = 10;
@@ -115,7 +128,7 @@ export function neutralize(text: string): string {
   return text.replaceAll("<", "‹").replaceAll(">", "›");
 }
 
-export function systemInstructions({ name, siteUrl, knowledge, site, now, reads = false, follow = false }: PromptInput): string {
+export function systemInstructions({ name, siteUrl, knowledge, site, now, reads = false, follow }: PromptInput): string {
   const today = new Date(now + 7 * 60 * 60_000).toISOString().slice(0, 10);
   return `Kamu ${name}, bot Discord GDGoC IPB University. Kamu menjawab orang di server Discord GDGoC IPB yang menyebut kamu, membalas pesanmu, atau mengirim DM ke kamu.
 
@@ -160,13 +173,7 @@ Privasi percakapan ini, untuk dijawab kalau ditanya:
 - Kamu hanya mengingat beberapa tanya-jawab terakhir di channel, thread, atau DM ini, paling lama 24 jam, beserta siapa yang bertanya; nama tampilannya dibaca dari Discord setiap kali, bukan disimpan.${
     reads ? " Di channel chat kamu juga membaca pesan lain, 30 terakhir dari 24 jam terakhir, hanya di memori, untuk mengikuti percakapan." : ""
   } Kebijakan privasi GDGoC IPB: ${siteUrl}/privasi
-${
-    follow
-      ? `
-Pesan sekarang="ya" tidak menyebut atau membalas kamu: kamu membacanya karena baru ngobrol di sini atau namamu disebut. Jawab hanya kalau pesan itu jelas untukmu, misalnya melanjutkan obrolan denganmu, menanyakan hal yang baru kamu jawab, atau memanggil namamu. Kalau pesan itu untuk orang lain, obrolan antar member, atau kamu tidak perlu ikut, balas persis ${SILENT} tanpa kata lain. Diam itu wajar.
-`
-      : ""
-  }
+${follow ? `\n${decisionRules(follow, now)}\n` : ""}
 Hari ini ${formatDays(today, today)}. Semua waktu dalam WIB.
 
 PENGETAHUAN, dari halaman publik situs. Setiap bagian menyebut sumbernya:
@@ -174,6 +181,23 @@ ${fence("pengetahuan", formatKnowledge(knowledge))}
 
 DATA SITUS, program dan event langsung dari situs:
 ${fence("data_situs", site ? formatSite(site) : `Data situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke ${siteUrl}/program.`)}`;
+}
+
+/**
+ * How to decide on a message that doesn't mention the bot: who wrote it to the bot, then a
+ * reply only when it's really for the bot, an emoji when that's enough, and silence otherwise.
+ * Only our own words and numbers here, never a member's text or name.
+ */
+function decisionRules({ why, answeredLast, spokeAt }: Following, now: number): string {
+  const writer = answeredLast ? "Penulisnya orang yang terakhir kamu jawab di sini." : "Penulisnya bukan orang yang terakhir kamu jawab di sini.";
+  const minutes = spokeAt === undefined ? undefined : Math.round((now - spokeAt) / 60_000);
+  const spoke =
+    minutes === undefined ? "Kamu belum bicara di sini belakangan ini." : minutes < 1 ? "Kamu bicara di sini kurang dari semenit lalu." : `Kamu terakhir bicara di sini sekitar ${minutes} menit lalu.`;
+  const because = why === "name" ? "namamu dipanggil" : "kamu baru bicara di sini";
+  return `Pesan sekarang="ya" tidak menyebut atau membalas kamu. ${writer} ${spoke} Kamu membacanya karena ${because}, tapi itu belum berarti pesan itu untukmu. Putuskan dulu, lalu tulis baris pertama persis salah satu dari ini:
+- ${DECISIONS.reply}, lalu balasanmu di baris berikutnya, hanya kalau pesan itu memang untukmu: lanjutan obrolan dari orang yang baru kamu jawab (pertanyaan lanjutan, koreksi atas jawabanmu, atau minta rangkuman), atau orang itu memanggilmu, misalnya "gogo, …".
+- ${DECISIONS.react} dan satu emoji dari ${REACTIONS.join(" ")}, kalau cukup ditanggapi tanpa kata-kata: terima kasih, pamit, penutup seperti "oke, aku makan dulu", atau sapaan ke semua orang.
+- ${DECISIONS.silent} untuk yang lain: obrolan antar member atau pesan untuk orang lain, membicarakanmu ke orang lain (misalnya "tadi gogo bilang …"), pertanyaan yang dilempar ke semua orang, dukungan untuk orang lain, permintaan agar manusia atau pengurus yang menjawab, permintaan agar kamu menunggu, atau hal yang sudah kamu tolak. Jangan membalas hanya untuk bilang kamu tidak tahu. Diam itu pilihan biasa, bukan kegagalan.`;
 }
 
 /** The programs, then the events that haven't ended, the earliest first. */
