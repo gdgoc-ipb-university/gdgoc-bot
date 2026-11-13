@@ -71,9 +71,12 @@ export const DEFAULT_REMIND_BEFORE_HOURS = [24, 2];
  * listed channels, and in DMs when they're allowed.
  */
 export interface ChatConfig {
-  /** A Google AI Studio key, sent as `x-goog-api-key`. */
+  /** Who answers: OpenRouter's free models, or Gemini on AI Studio's free tier (#69). */
+  provider: ChatProvider;
+  /** The provider's key: OpenRouter's, or the Google AI Studio key sent as `x-goog-api-key`. */
   apiKey: string;
-  model: string;
+  /** The models to ask, in order: OpenRouter's free models falling back one to the next, or Gemini's one model. */
+  models: readonly string[];
   /** How much the model thinks before it answers (docs/decisions/0006-chat-thinks-at-a-low-level.md). */
   thinkingLevel: ThinkingLevel;
   /** Channels the chat answers in; threads in them count too. */
@@ -89,7 +92,29 @@ export interface ChatConfig {
 }
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+/** Under Gemini's 500 requests a day for Flash-Lite on the free tier (ADR 0005). */
 export const DEFAULT_CHAT_DAILY_LIMIT = 400;
+
+export const CHAT_PROVIDERS = ["gemini", "openrouter"] as const;
+export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
+/** Gemini until the VM's environment file has an OpenRouter key; `CHAT_PROVIDER=openrouter` switches. */
+export const DEFAULT_CHAT_PROVIDER: ChatProvider = "gemini";
+/**
+ * Free models whose free endpoint doesn't train on prompts, in the order to try them; the live
+ * eval settles it (ADR 0008). NVIDIA's free endpoints train on prompts, and `openrouter/free`
+ * picks among models that may, so neither is a default.
+ */
+export const DEFAULT_OPENROUTER_MODELS: readonly string[] = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free", "baidu/ernie-5.5-flash-preview:free"];
+/** Under OpenRouter's 50 free requests a day while the account has bought fewer than 10 credits; raise it to about 950 after. */
+export const DEFAULT_OPENROUTER_DAILY_LIMIT = 45;
+
+/**
+ * Whether OpenRouter answers it free of charge: a `:free` model, or the router to them. A
+ * request that falls back to a paid model is billed at its price, so nothing else may be listed.
+ */
+export function isFreeModel(id: string): boolean {
+  return id === "openrouter/free" || /^[a-z0-9][\w.-]*\/[\w.-]+:free$/i.test(id);
+}
 
 /** The thinking levels Google documents for gemini-3.5-flash-lite, whose own default is minimal. */
 export const THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
@@ -200,8 +225,17 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (siteApiKey && /\s/.test(siteApiKey)) problems.push("SITE_API_KEY contains a space");
 
   // Without a channel or DMs the chat is off, also with a key; the key alone serves `pnpm eval:chat`.
+  const provider = optional("CHAT_PROVIDER")?.toLowerCase() ?? DEFAULT_CHAT_PROVIDER;
+  if (!CHAT_PROVIDERS.includes(provider as ChatProvider)) problems.push(`CHAT_PROVIDER is not one of ${CHAT_PROVIDERS.join(", ")}`);
   const geminiApiKey = optional("GEMINI_API_KEY");
   if (geminiApiKey && /\s/.test(geminiApiKey)) problems.push("GEMINI_API_KEY contains a space");
+  const openRouterApiKey = optional("OPENROUTER_API_KEY");
+  if (openRouterApiKey && /\s/.test(openRouterApiKey)) problems.push("OPENROUTER_API_KEY contains a space");
+  const listed = optional("OPENROUTER_MODELS");
+  const openRouterModels = listed === undefined ? DEFAULT_OPENROUTER_MODELS : listed.split(",").map((id) => id.trim()).filter(Boolean);
+  if (openRouterModels.length === 0 || !openRouterModels.every(isFreeModel)) {
+    problems.push("OPENROUTER_MODELS is not a comma-separated list of free models (ending in :free, or openrouter/free)");
+  }
   const geminiModel = optional("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL;
   // It becomes part of the request's path.
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(geminiModel)) problems.push("GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite");
@@ -214,12 +248,13 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const followSwitch = optional("CHAT_FOLLOW")?.toLowerCase() ?? "true";
   if (followSwitch !== "true" && followSwitch !== "false") problems.push("CHAT_FOLLOW is not true or false");
   const limit = optional("CHAT_DAILY_LIMIT");
-  const dailyLimit = limit === undefined ? DEFAULT_CHAT_DAILY_LIMIT : Number(limit);
+  const dailyLimit = limit !== undefined ? Number(limit) : provider === "openrouter" ? DEFAULT_OPENROUTER_DAILY_LIMIT : DEFAULT_CHAT_DAILY_LIMIT;
   if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 10_000) {
     problems.push("CHAT_DAILY_LIMIT is not a whole number from 1 to 10000");
   }
   const chatWanted = chatChannelIds.length > 0 || dmSwitch === "true";
-  if (chatWanted && !geminiApiKey) problems.push("CHAT_CHANNEL_IDS or CHAT_DMS is set without GEMINI_API_KEY");
+  const apiKey = provider === "openrouter" ? openRouterApiKey : geminiApiKey;
+  if (chatWanted && !apiKey) problems.push(`CHAT_CHANNEL_IDS or CHAT_DMS is set without ${provider === "openrouter" ? "OPENROUTER_API_KEY" : "GEMINI_API_KEY"}`);
 
   if (problems.length > 0) throw new ConfigError(problems);
 
@@ -238,10 +273,11 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     announce,
     remind,
     chat:
-      chatWanted && geminiApiKey
+      chatWanted && apiKey
         ? {
-            apiKey: geminiApiKey,
-            model: geminiModel,
+            provider: provider as ChatProvider,
+            apiKey,
+            models: provider === "openrouter" ? openRouterModels : [geminiModel],
             thinkingLevel: thinkingLevel as ThinkingLevel,
             channelIds: chatChannelIds,
             dms: dmSwitch === "true",

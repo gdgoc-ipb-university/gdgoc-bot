@@ -7,7 +7,7 @@ import { FOLLOW_WINDOW_MS, SETTLE_MS, createFollowBudget, decide, weigh } from "
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { createBudget, createLimits, type ChatStatus } from "./limits.ts";
+import { PACIFIC, createBudget, createLimits, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { displayName, nameSpeakers } from "./names.ts";
 import { buildRequest, cleanQuestion, type Following, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
@@ -59,9 +59,11 @@ type Followed = "window" | "name";
 export function createChat(options: ChatOptions) {
   const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, settleMs = SETTLE_MS } = options;
   const limits = createLimits();
-  const budget = createBudget(store, config.dailyLimit);
+  // Each provider's free day starts at its own midnight.
+  const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : PACIFIC;
+  const budget = createBudget(store, config.dailyLimit, zone);
   const buffer = createBuffer();
-  const follows = createFollowBudget(config.dailyLimit, limits);
+  const follows = createFollowBudget(config.dailyLimit, limits, zone);
   /** Messages without a mention waiting for their writer to finish, by channel and writer. */
   const waiting = new Map<string, NodeJS.Timeout>();
   const running = new Set<Promise<void>>();
@@ -248,7 +250,7 @@ export function createChat(options: ChatOptions) {
       return;
     }
     // Nobody asked, so the model decided first: a reply, an emoji, or silence, which is never posted.
-    const usage = { ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
+    const usage = { model: result.model, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
     const decision = following ? decide(result.text, following.why) : { kind: "reply" as const, text: result.text };
     if (decision.kind === "silent") {
       log.info("chat stayed silent", { where, followed, why: decision.why, ...usage });
@@ -283,6 +285,7 @@ export function createChat(options: ChatOptions) {
       finishReason: result.finishReason,
       promptTokens: result.promptTokens,
       answerTokens: result.answerTokens,
+      model: result.model,
       thoughtTokens: result.thoughtTokens,
       changed: text !== decision.text,
       untagged: "untagged" in decision ? decision.untagged : undefined,

@@ -467,6 +467,15 @@ describe("limits", () => {
     expect(answer).toHaveBeenCalledTimes(2);
   });
 
+  it("counts OpenRouter's free day from midnight UTC", async () => {
+    const { send, answer, now, advance } = setup({ config: { provider: "openrouter", dailyLimit: 1 } });
+    await send();
+    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo", "https://www.example.com")]);
+    advance(nextQuotaDay(now(), "UTC") - now());
+    expect(said(await send({ author: { id: "999999999999999992" } }))).toHaveLength(1);
+    expect(answer).toHaveBeenCalledTimes(2);
+  });
+
   it("rests as long as Google asks after a 429, without asking again meanwhile", async () => {
     const quota = new ModelError("quota", "answered 429 RESOURCE_EXHAUSTED", { status: 429, retryAfterMs: 30_000 });
     const { send, answer, chat, advance, now } = setup({ answers: [quota, "Sudah bisa lagi."] });
@@ -535,7 +544,7 @@ describe("failures", () => {
     await send({ dm: true, mention: false, content: "DM rahasia" });
     expect(lines.join("\n")).not.toMatch(/rahasia/);
     const answered = lines.map((line) => JSON.parse(line) as Record<string, unknown>).filter((entry) => entry.msg === "chat answered");
-    expect(answered).toMatchObject([{ where: "channel", channelId: IDS.channel, finishReason: "STOP", thoughtTokens: 300 }, { where: "dm" }]);
+    expect(answered).toMatchObject([{ where: "channel", channelId: IDS.channel, finishReason: "STOP", thoughtTokens: 300, model: "gemini-test" }, { where: "dm" }]);
     expect(answered[1]).not.toHaveProperty("channelId");
   });
 });

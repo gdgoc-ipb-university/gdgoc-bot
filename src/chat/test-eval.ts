@@ -670,7 +670,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let request: ModelRequest | undefined;
   let raw: string | undefined;
   const chat = createChat({
-    config: { apiKey: "", model: "", thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: Boolean(evalCase.unmentioned), dailyLimit: 100 },
+    config: { provider: "gemini", apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: Boolean(evalCase.unmentioned), dailyLimit: 100 },
     guildId: IDS.guild,
     siteUrl: SITE,
     siteApi: EVAL_SITE,

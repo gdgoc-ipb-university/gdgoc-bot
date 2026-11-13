@@ -58,13 +58,16 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `ANNOUNCE_INTERVAL_MINUTES` | No | How often the bot asks the site what changed, for announcements and reminders, from 1 to 60 minutes. Defaults to 5. |
 | `REMIND_BEFORE_HOURS` | No | When the [reminders](#reminders) go out, in whole hours before each deadline, from 1 to 168, separated by commas. Defaults to `24,2`. |
 | `REMIND_PING_ROLE_ID` | No | A role the last reminder of a community task pings. Unset, reminders ping no one. |
-| `GEMINI_API_KEY` | With the chat | A Google AI Studio key on the chapter's account, on the free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)). It lives only in the VM's environment file; locally, use your own. |
+| `CHAT_PROVIDER` | No | Who answers: `gemini` (default), Gemini on AI Studio's free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)), or `openrouter`, OpenRouter's free models ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)). |
+| `OPENROUTER_API_KEY` | With `openrouter` | A key on the chapter's OpenRouter account. It lives only in the VM's environment file; locally, use your own. |
+| `OPENROUTER_MODELS` | No | Comma-separated OpenRouter models, in the order to try them: each request falls back to the next. Free models only, ending in `:free`, or `openrouter/free`; anything else stops the bot at start, since a fallback to a paid model is billed. Defaults to `google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free,baidu/ernie-5.5-flash-preview:free`, free endpoints that don't train on prompts ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)). |
+| `GEMINI_API_KEY` | With `gemini` | A Google AI Studio key on the chapter's account, on the free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)). It lives only in the VM's environment file; locally, use your own. |
 | `GEMINI_MODEL` | No | The Gemini model the chat uses. Defaults to `gemini-3.5-flash-lite`. |
-| `GEMINI_THINKING_LEVEL` | No | How much the model thinks before it answers: `minimal`, `low`, `medium` or `high`, the levels `gemini-3.5-flash-lite` takes. Defaults to `low` ([ADR 0006](docs/decisions/0006-chat-thinks-at-a-low-level.md)). Higher levels answer slower. |
-| `CHAT_CHANNEL_IDS` | No | Comma-separated channels where the bot answers when mentioned or replied to, threads in them included. Unset, and with `CHAT_DMS` off, the chat is off. Needs `GEMINI_API_KEY`. |
-| `CHAT_DMS` | No | `true` lets the bot answer DMs too. `false` (default) while it reads the site's staging data. Needs `GEMINI_API_KEY`. |
+| `GEMINI_THINKING_LEVEL` | No | How much the model thinks before it answers: `minimal`, `low`, `medium` or `high`, the levels `gemini-3.5-flash-lite` takes. Defaults to `low` ([ADR 0006](docs/decisions/0006-chat-thinks-at-a-low-level.md)). Higher levels answer slower. With OpenRouter it's the reasoning effort, for the models that take one. |
+| `CHAT_CHANNEL_IDS` | No | Comma-separated channels where the bot answers when mentioned or replied to, threads in them included. Unset, and with `CHAT_DMS` off, the chat is off. Needs the provider's key. |
+| `CHAT_DMS` | No | `true` lets the bot answer DMs too. `false` (default) while it reads the site's staging data. Needs the provider's key. |
 | `CHAT_FOLLOW` | No | `true` (default) lets the chat read every message in its channels and their threads, to follow their conversations, once the Message Content intent is on for the application in the Developer Portal ([ADR 0007](docs/decisions/0007-chat-names-people-and-reads-its-channels.md)). `false` keeps it to messages for the bot. |
-| `CHAT_DAILY_LIMIT` | No | Requests to Gemini per quota day (from midnight Pacific time), from 1 to 10,000. Defaults to 400, under the free tier's daily quota. |
+| `CHAT_DAILY_LIMIT` | No | Requests to the model per quota day, from 1 to 10,000. With Gemini the day starts at midnight Pacific time, and the default 400 sits under the free tier's 500. With OpenRouter it starts at midnight UTC, and the default 45 sits under the 50 free requests a day an account gets until it has bought 10 credits; set about 950 once it has (1,000 a day). |
 
 ## Logs
 
@@ -170,7 +173,7 @@ The bot reminds members of task deadlines ([`src/remind/`](src/remind/)), by def
 
 ## Chat
 
-The bot answers members who mention it, reply to it or write to it in a DM, in short, casual Indonesian, from the site's public information (#6). It runs on Gemini's free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)).
+The bot answers members who mention it, reply to it or write to it in a DM, in short, casual Indonesian, from the site's public information (#6). It runs on Gemini's free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)), or, with `CHAT_PROVIDER=openrouter`, on OpenRouter's free models, each request falling back from one to the next ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)).
 
 ### Knowledge
 
@@ -233,7 +236,7 @@ While it reads its channels, the chat may also answer a message that doesn't men
 
 ### Logs
 
-`chat on` at start, with the model, thinking level, channels and whether it reads them (`reads`), or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time, and the tokens of the prompt, the answer and the model's thoughts; `chat limited`, `chat resting` and `the model did not answer` with the reason. `followed` says why it answered without a mention (`window` or `name`); `chat reacted` with the emoji, `chat stayed silent` when it chose not to (`why`: `chosen`, `untagged`, `emoji` or `empty`), and `chat let a message pass` (debug) with why it didn't weigh one: `elsewhere`, `brief`, `about` (talk about it) or `quiet` (outside the window). Never a message or an answer, and never who wrote it.
+`chat on` at start, with the provider, the models, the thinking level, the channels and whether it reads them (`reads`), or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time, the model that answered (`model`, with OpenRouter's fallbacks not always the first), and the tokens of the prompt, the answer and the model's thoughts; `chat limited`, `chat resting` and `the model did not answer` with the reason. `followed` says why it answered without a mention (`window` or `name`); `chat reacted` with the emoji, `chat stayed silent` when it chose not to (`why`: `chosen`, `untagged`, `emoji` or `empty`), and `chat let a message pass` (debug) with why it didn't weigh one: `elsewhere`, `brief`, `about` (talk about it) or `quiet` (outside the window). Never a message or an answer, and never who wrote it.
 
 ## Site API
 

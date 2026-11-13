@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import { OPENROUTER_API, createOpenRouter, type OpenRouterOptions } from "./openrouter.ts";
 import type { ModelRequest } from "./prompt.ts";
+import { createChatModel } from "./start.ts";
 
 const KEY = "test-openrouter-key";
 const MODELS = ["google/gemma-4-31b-it:free", "openrouter/free"];
@@ -146,5 +147,21 @@ describe("createOpenRouter", () => {
       const down = createOpenRouter({ apiKey: KEY, models: MODELS, fetch: () => Promise.reject(new Error("ECONNREFUSED")) });
       expect(await failure(down.answer(REQUEST))).toMatchObject({ kind: "network" });
     });
+  });
+});
+
+describe("createChatModel", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["openrouter", ["openrouter/free"], `${OPENROUTER_API}/chat/completions`],
+    ["gemini", ["gemini-3.5-flash-lite"], "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"],
+  ] as const)("asks %s's API", async (provider, models, url) => {
+    const fetch = vi.fn(async () => new Response("{}", { status: 500 }));
+    vi.stubGlobal("fetch", fetch);
+    await createChatModel({ provider, apiKey: KEY, models, thinkingLevel: "low" })
+      .answer(REQUEST)
+      .catch(() => undefined);
+    expect(fetch).toHaveBeenCalledWith(url, expect.anything());
   });
 });

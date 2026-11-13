@@ -1,7 +1,9 @@
 import { Events, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
 import { createChat, type ChatOptions } from "./chat.ts";
+import { DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
 import { createGemini, type ChatModel } from "./gemini.ts";
+import { createOpenRouter } from "./openrouter.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
 import type { ChatStatus } from "./limits.ts";
 
@@ -42,7 +44,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     return undefined;
   }
 
-  const model = options.model ?? createGemini({ apiKey: config.apiKey, model: config.model, thinkingLevel: config.thinkingLevel });
+  const model = options.model ?? createChatModel(config);
   const chat = createChat({ ...options, store, model, knowledge });
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
@@ -59,7 +61,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   const timer = setInterval(() => chat.purge(), PURGE_INTERVAL_MS);
   timer.unref();
   log.info("chat on", {
-    model: config.model,
+    provider: config.provider,
+    models: config.models,
     thinkingLevel: config.thinkingLevel,
     channelIds: config.channelIds,
     reads: options.reads ?? false,
@@ -79,4 +82,12 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       store.close();
     },
   };
+}
+
+/** The configured provider's client: OpenRouter's free models in order, or Gemini's one model. */
+export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" | "models" | "thinkingLevel">): ChatModel {
+  const { apiKey, models, thinkingLevel } = config;
+  return config.provider === "openrouter"
+    ? createOpenRouter({ apiKey, models, thinkingLevel })
+    : createGemini({ apiKey, model: models[0] ?? DEFAULT_GEMINI_MODEL, thinkingLevel });
 }

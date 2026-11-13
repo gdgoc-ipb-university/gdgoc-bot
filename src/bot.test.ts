@@ -250,7 +250,7 @@ describe("startBot with the chat", () => {
     const { model, answer } = fakeModel(["Hai!"]);
     const { client, entries, start } = await setup({ config: chatting, chatModel: model });
     const bot = await start();
-    expect(entries().find((entry) => entry.msg === "chat on")).toMatchObject({ model: "gemini-test", channelIds: CHAT_CONFIG.channelIds, dms: false });
+    expect(entries().find((entry) => entry.msg === "chat on")).toMatchObject({ provider: "gemini", models: ["gemini-test"], channelIds: CHAT_CONFIG.channelIds, dms: false });
     const fake = fakeMessage();
     client.emit(Events.MessageCreate, fake.message);
     await vi.waitFor(() => expect(fake.replies).toHaveLength(1));
