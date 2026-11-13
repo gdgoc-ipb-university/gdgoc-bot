@@ -61,7 +61,7 @@ export function createChat(options: ChatOptions) {
   const limits = createLimits();
   const budget = createBudget(store, config.dailyLimit);
   const buffer = createBuffer();
-  const follows = createFollowBudget(config.dailyLimit);
+  const follows = createFollowBudget(config.dailyLimit, limits);
   /** Messages without a mention waiting for their writer to finish, by channel and writer. */
   const waiting = new Map<string, NodeJS.Timeout>();
   const running = new Set<Promise<void>>();
@@ -173,7 +173,9 @@ export function createChat(options: ChatOptions) {
     if (followed) {
       // Quietly: nobody asked, so nobody is told to slow down or that the bot rests.
       const requests = budget.status(startedAt).requests;
-      if (!question || !follows.take(message.author.id, message.channelId, startedAt, requests)) {
+      // Talking on with the bot, rather than joining in: the bot's last answer there was theirs.
+      const answeredLast = store.chatTurns(message.channelId, startedAt - FOLLOW_WINDOW_MS, 1)[0]?.speaker === message.author.id;
+      if (!question || !follows.take(message.author.id, message.channelId, startedAt, requests, answeredLast)) {
         log.info("chat let a message pass", { where, why: "budget" });
         return;
       }

@@ -296,6 +296,29 @@ describe("answering without a mention", () => {
     expect(store.chatTurns(IDS.channel, 0, 10)).toHaveLength(2);
   });
 
+  it("answers a quick back-and-forth with the person it just answered, as in the live test at 03:36:14 and 03:36:28", async () => {
+    const replies = ["Iya, daring.", "Daftarnya 7 Desember.", "Minta kode ke kaptennya."];
+    const { send, chat, advance } = await talking(replies);
+    for (const [index, text] of ["online kan?", "terus daftarnya kapan?", "kalau gabung tim temen?"].entries()) {
+      const fake = await send({ content: text, mention: false });
+      await chat.settled();
+      expect(said(fake)).toEqual([replies[index]]);
+      advance(14_000);
+    }
+  });
+
+  it("still lets one person joining in through per channel per 30 seconds", async () => {
+    const { send, chat, advance, entries } = await talking(["Boleh kok.", "Tidak dipakai."]);
+    const joined = await send({ content: "gogo, aku boleh ikut nanya?", mention: false, author: { id: IDS.other } });
+    await chat.settled();
+    advance(10_000);
+    const third = await send({ content: "eh gogo, finalnya online?", mention: false, author: { id: "999999999999999995" } });
+    await chat.settled();
+    expect(said(joined)).toEqual(["Boleh kok."]);
+    expect(third.replies).toEqual([]);
+    expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["budget"]);
+  });
+
   it("stays silent when the model says so, posting and keeping nothing", async () => {
     const { send, chat, entries, store } = await talking(["[diam]"]);
     const fake = await send({ content: "rin nanti malam jadi nugas?", mention: false, author: { id: IDS.other } });

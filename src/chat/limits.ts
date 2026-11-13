@@ -9,6 +9,7 @@ export interface Window {
 /**
  * How often the chat answers, under the free tier's quota of about 10 requests a minute
  * (ADR 0005). A message over a limit isn't sent to the model; the first one is told why.
+ * `all` counts every request, those for messages without a mention too (`attention.ts`).
  */
 export const LIMITS = {
   person: [
@@ -56,6 +57,16 @@ export function createLimits(limits: Record<LimitScope, readonly Window[]> = LIM
       }
       for (const [, key] of keys) seen.set(key, [...recent(key, now), now]);
       return { ok: true };
+    },
+
+    /** How many requests the window of all of them held in the last minute, those noted included. */
+    load(now: number): number {
+      return recent("all", now).filter((at) => at > now - 60_000).length;
+    },
+
+    /** Counts a request that went through limits of its own, so the window of all of them covers it. */
+    note(now: number): void {
+      seen.set("all", [...recent("all", now), now]);
     },
 
     /** Forgets everything older than the longest window. */
