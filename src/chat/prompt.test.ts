@@ -116,12 +116,18 @@ describe("buildRequest", () => {
       "Penulisnya bukan orang yang terakhir kamu jawab di sini. Kamu belum bicara di sini belakangan ini. Kamu membacanya karena namamu dipanggil, tapi itu belum berarti pesan itu untukmu.",
       "- [balas], lalu balasanmu di baris berikutnya, hanya kalau pesan itu memang untukmu",
       `- [reaksi] dan satu emoji dari ${REACTIONS.join(" ")}, kalau cukup ditanggapi tanpa kata-kata`,
-      "- [diam] untuk yang lain: obrolan antar member atau pesan untuk orang lain, membicarakanmu ke orang lain",
+      'Pesan yang memanggil orang lain dengan namanya, misalnya "rin, …" atau "…, bener kan rin?", selalu [diam], walau isinya soal kamu atau soal jawabanmu.',
+      "Juga obrolan antar member atau pesan untuk orang lain, membicarakanmu ke orang lain",
       "Jangan membalas hanya untuk bilang kamu tidak tahu. Diam itu pilihan biasa, bukan kegagalan.",
     ]) {
       expect(system).toContain(rule);
     }
     expect(buildRequest(INPUT).system).not.toContain("[diam]");
+    // The last thing the model reads before it decides.
+    expect(buildRequest({ ...INPUT, follow: { why: "window", answeredLast: true, spokeAt: SERVER_TIME } }).turns.at(-1)?.text).toMatch(
+      /<\/pesan>\n\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/,
+    );
+    expect(buildRequest(INPUT).turns.at(-1)?.text).toMatch(/<\/pesan>$/);
   });
 
   it("says when the site's data is missing, rather than leave the model to guess", () => {

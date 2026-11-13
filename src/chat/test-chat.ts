@@ -93,7 +93,8 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     webhookId: options.webhookId ?? null,
     author: { id: authorId, bot: options.author?.bot ?? false, username: "budi_test", globalName: names.globalName },
     member: options.dm ? null : { nickname: names.nickname },
-    guild: options.dm ? null : { members: { cache: new Map(), fetch: fetchMember } },
+    // Members the bot has seen, as discord.js caches them from their messages.
+    guild: options.dm ? null : { members: { cache: new Map(Object.entries(MEMBERS).map(([id, member]) => [id, { nickname: member.nickname, user: { globalName: member.globalName } }])), fetch: fetchMember } },
     channelId,
     guildId: options.dm ? null : (options.guildId ?? IDS.guild),
     inGuild: () => !options.dm,

@@ -365,6 +365,29 @@ describe("answering without a mention", () => {
     expect(store.chatTurns(IDS.channel, 0, 10)).toHaveLength(1);
   });
 
+  it("posts an answer to a call by name even without the tag, but not one inside the window", async () => {
+    const called = setup({ reads: true, settleMs: 0, answers: [{ text: "Study Jam itu belajar teknologi bareng dari dasar.", finishReason: "STOP" }] });
+    const fake = await called.send({ content: "gogo, Study Jam itu apa sih?", mention: false });
+    await called.chat.settled();
+    expect(said(fake)).toEqual(["Study Jam itu belajar teknologi bareng dari dasar."]);
+    expect(called.entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ followed: "name", untagged: true });
+
+    const { send, chat, entries } = await talking([{ text: "Iya, daring.", finishReason: "STOP" }]);
+    expect((await send({ content: "online kan?", mention: false })).replies).toEqual([]);
+    await chat.settled();
+    expect(entries().find((entry) => entry.msg === "chat stayed silent")).toMatchObject({ why: "untagged" });
+  });
+
+  it("lets a question to another member in the conversation pass without a request", async () => {
+    const { send, chat, answer, entries } = await talking(["Tidak dipakai."]);
+    await send({ content: "halo semua", mention: false, author: { id: IDS.other } });
+    const fake = await send({ content: "tadi gogo bilang finalnya online, bener kan rin?", mention: false });
+    await chat.settled();
+    expect(fake.replies).toEqual([]);
+    expect(answer).toHaveBeenCalledOnce();
+    expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["brief", "elsewhere"]);
+  });
+
   it("answers its name without having spoken", async () => {
     const { send, chat, entries } = setup({ reads: true, settleMs: 0, answers: ["[balas]\nFinal daring 17 Januari 2027."] });
     expect(said(await send({ content: "gogo, final Tech League kapan?", mention: false }))).toEqual([]);
