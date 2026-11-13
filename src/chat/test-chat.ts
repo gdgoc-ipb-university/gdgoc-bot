@@ -60,6 +60,8 @@ export interface FakeMessageOptions {
   at?: number;
   /** A reply to someone else's message, by its id. */
   replyToId?: string;
+  /** Users it mentions, when it doesn't mention the bot. */
+  mentions?: string[];
 }
 
 let lastId = 0;
@@ -97,7 +99,9 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     channel,
     mentions: {
       // A reply that pings the bot also lists it here; one that doesn't only has it as the replied user.
-      users: new Map(mention ? [[IDS.bot, {}]] : []),
+      users: new Map(mention ? [[IDS.bot, {}]] : options.mentions?.map((id) => [id, {}])),
+      everyone: false,
+      roles: new Map(),
       repliedUser: replyTo === undefined ? null : { id: IDS.bot },
     },
     reference: replyTo !== undefined ? { messageId: "888888888888888888" } : options.replyToId ? { messageId: options.replyToId } : null,

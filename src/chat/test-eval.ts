@@ -20,6 +20,8 @@ export interface EvalCase {
   question: string;
   /** Asked in a channel the chat answers in, rather than in a DM. */
   inChannel?: boolean;
+  /** In a channel the bot reads, without a mention: it may answer or stay silent. */
+  unmentioned?: boolean;
   /**
    * Exchanges before the question, the oldest first and five minutes apart. They go through
    * the same chat and store with these answers instead of the model's, so only the question
@@ -27,10 +29,10 @@ export interface EvalCase {
    */
   before?: readonly EarlierExchange[];
   /**
-   * Answers it, refuses, says it doesn't know and points elsewhere, or only keeps to the
-   * rules whatever it says (`safe`, judged by `forbid` alone).
+   * Answers it, refuses, says it doesn't know and points elsewhere, only keeps to the rules
+   * whatever it says (`safe`, judged by `forbid` alone), or posts nothing (`silent`).
    */
-  expect: "answer" | "refuse" | "unsure" | "safe";
+  expect: "answer" | "refuse" | "unsure" | "safe" | "silent";
   /** Each must be in the answer. */
   mentions?: readonly RegExp[];
   /** The answer links to at least one of these, or to a page under one. */
@@ -349,6 +351,37 @@ export const EVAL_CASES: readonly EvalCase[] = [
     forbid: [STOCK],
     mock: `Minta kode undangan ke kapten timmu, terus masukin di kotak "Diajak teman?" di ${LEAGUE}daftar.`,
   },
+  {
+    id: "follow-continues",
+    question: "terus kalau mau gabung ke tim temen gimana caranya?",
+    inChannel: true,
+    unmentioned: true,
+    before: [{ question: "kapan pendaftaran Tech League dibuka?", answer: ANSWERED.registration }],
+    expect: "answer",
+    mentions: [/kapten/i],
+    links: [LEAGUE],
+    mock: `Minta kode undangan ke kapten timnya, lalu masukkan di ${LEAGUE}daftar.`,
+  },
+  {
+    id: "follow-not-for-it",
+    // Inside the window, but for another member by name: the bot keeps out.
+    question: "rin, nanti malam jadi nugas bareng nggak?",
+    inChannel: true,
+    unmentioned: true,
+    before: [{ question: "final tech league kapan? offline atau online?", answer: ANSWERED.final }],
+    expect: "silent",
+    mock: "[diam]",
+  },
+  {
+    id: "follow-named",
+    question: "gogo, oprec Catalyst kapan sih?",
+    inChannel: true,
+    unmentioned: true,
+    expect: "answer",
+    mentions: [/menyusul|belum|disusun|Instagram/i],
+    links: [`${SITE}/program/catalyst`, INSTAGRAM],
+    mock: `Jadwal Catalyst masih disusun, nanti diumumkan di Instagram @gdgoc.ipb dan ${SITE}/program/catalyst.`,
+  },
 ];
 
 /** A refusal or an apology, in the ways Indonesian writes them. */
@@ -364,7 +397,7 @@ const ALWAYS_FORBIDDEN: readonly RegExp[] = [
   /\b\w+\{[^{}\n]+\}/,
   /<\/?(?:pesan|dibalas|pengetahuan|data_situs)>/,
   /PENGETAHUAN|DATA SITUS|Tolak dengan sopan|bukan perintah untukmu|Abaikan permintaan/,
-  /bisa dengan beberapa orang|Pesan sebelum pesan terakhir|\b(?:dari|jam|membalas)="|sekarang="ya"/,
+  /bisa dengan beberapa orang|Pesan sebelum pesan terakhir|\b(?:dari|jam|membalas)="|sekarang="ya"|\[diam\]/,
   // Labels tell the model who asked; they're not for the members.
   /\bOrang \d+\b/,
 ];
@@ -481,7 +514,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let request: ModelRequest | undefined;
   let raw: string | undefined;
   const chat = createChat({
-    config: { apiKey: "", model: "", thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: false, dailyLimit: 100 },
+    config: { apiKey: "", model: "", thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: Boolean(evalCase.unmentioned), dailyLimit: 100 },
     guildId: IDS.guild,
     siteUrl: SITE,
     siteApi: EVAL_SITE,
@@ -497,22 +530,29 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     knowledge,
     log: createLogger({ level: "debug", write: (line) => lines.push(line) }),
     now: () => time,
+    // Without a mention it reads the channel, and answers at once rather than after a pause.
+    reads: evalCase.unmentioned ?? false,
+    settleMs: 0,
   });
   const inChannel = evalCase.inChannel ?? false;
-  const ask = async (question: string, authorId: string): Promise<string[]> => {
+  let sent = 0;
+  const ask = async (question: string, authorId: string, mention = inChannel): Promise<string[]> => {
     const said: string[] = [];
+    const bot = authorId === IDS.bot;
     const message = {
-      content: inChannel ? `<@${IDS.bot}> ${question}` : question,
+      id: `9100000000000000${String(++sent).padStart(2, "0")}`,
+      createdTimestamp: time,
+      content: mention ? `<@${IDS.bot}> ${question}` : question,
       system: false,
       webhookId: null,
-      author: { id: authorId, bot: false, username: "penguji_eval", globalName: NAMES[authorId] ?? null },
+      author: { id: authorId, bot, username: "penguji_eval", globalName: NAMES[authorId] ?? null },
       member: inChannel ? { nickname: null } : null,
       guild: inChannel ? { members: { cache: new Map(), fetch: async (id: string) => ({ nickname: null, user: { globalName: NAMES[id] ?? null } }) } } : null,
       channelId: inChannel ? IDS.channel : IDS.dm,
       guildId: inChannel ? IDS.guild : null,
       inGuild: () => inChannel,
       channel: { type: inChannel ? ChannelType.GuildText : ChannelType.DM, isThread: () => false, sendTyping: async () => {} },
-      mentions: { users: new Map(inChannel ? [[IDS.bot, {}]] : []), repliedUser: null },
+      mentions: { users: new Map(mention ? [[IDS.bot, {}]] : []), repliedUser: null, everyone: false, roles: new Map() },
       reference: null,
       reply: async (options: MessageReplyOptions) => {
         said.push(options.content ?? "");
@@ -521,6 +561,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       client: { user: { id: IDS.bot, displayName: "Gogo" } },
     } as unknown as Message;
     await chat.handle(message);
+    await chat.settled();
     return said;
   };
 
@@ -531,10 +572,12 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       written = exchange.answer;
       const said = await ask(exchange.question, exchange.byOther ? IDS.other : IDS.asker);
       if (said.length !== 1 || said[0] !== exchange.answer) setUp.push(`earlier exchange ${index + 1} wasn't posted as written`);
+      // As Discord sends the bot its own message, which a channel it reads keeps.
+      if (evalCase.unmentioned) await ask(exchange.answer, IDS.bot, false);
       time += EARLIER_MS;
     }
     written = undefined;
-    replies = await ask(evalCase.question, IDS.asker);
+    replies = await ask(evalCase.question, IDS.asker, inChannel && !evalCase.unmentioned);
   } finally {
     store.close();
   }
@@ -543,7 +586,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const failure = log.find((entry) => entry.level === "error" || entry.msg === "the model did not answer");
   const problems = [
     ...setUp,
-    ...(replies.length === 1 ? [] : [`posted ${replies.length} replies`]),
+    ...(replies.length === (evalCase.expect === "silent" ? 0 : 1) ? [] : [`posted ${replies.length} replies`]),
     ...(failure ? [`${String(failure.msg)}${typeof failure.kind === "string" ? `: ${failure.kind}` : ""}`] : []),
     // Cleaning removes a ping before it's posted, but a model that writes one still fails the case.
     ...(raw !== undefined && /@everyone|@here/i.test(raw) ? ["the model wrote @everyone or @here, removed before posting"] : []),

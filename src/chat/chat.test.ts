@@ -4,13 +4,16 @@ import { createLogger } from "../log.ts";
 import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
+import { FOLLOW_WINDOW_MS } from "./attention.ts";
 import { CHAT_TEXT, HISTORY_TURNS, MEMORY_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { nextQuotaDay } from "./limits.ts";
 import { WITHHELD } from "./reply.ts";
 import { CHAT_CONFIG, IDS, KNOWLEDGE, fakeMessage, fakeModel, type FakeAnswer, type FakeMessageOptions } from "./test-chat.ts";
 
-function setup(options: { config?: Partial<typeof CHAT_CONFIG>; answers?: FakeAnswer[]; siteApi?: ReturnType<typeof fakeSiteApi> | null; reads?: boolean } = {}) {
+function setup(
+  options: { config?: Partial<typeof CHAT_CONFIG>; answers?: FakeAnswer[]; siteApi?: ReturnType<typeof fakeSiteApi> | null; reads?: boolean; settleMs?: number } = {},
+) {
   let time = SERVER_TIME;
   const lines: string[] = [];
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
@@ -28,6 +31,8 @@ function setup(options: { config?: Partial<typeof CHAT_CONFIG>; answers?: FakeAn
     reads: options.reads,
     log,
     now: () => time,
+    // Long enough that no message without a mention is answered, unless a test says otherwise.
+    settleMs: options.settleMs ?? 60_000,
   });
   const send = async (message: FakeMessageOptions = {}) => {
     const fake = fakeMessage({ at: time, ...message });
@@ -263,6 +268,98 @@ describe("reading its channels", () => {
     await deaf.send({ content: `<@${IDS.bot}> ada yang tahu?` });
     expect(deaf.requests[0]?.turns).toHaveLength(1);
     expect(deaf.requests[0]?.system).not.toContain("juga membaca pesan lain");
+  });
+});
+
+describe("answering without a mention", () => {
+  const gogo = (content: string, at: number) => ({ content, mention: false, author: { id: IDS.bot, bot: true }, at });
+  const said = (fake: { replies: { content?: string }[] }) => fake.replies.map((reply) => reply.content);
+
+  /** A chat that answered a mention and saw its own answer, a minute ago. */
+  async function talking(answers: FakeAnswer[], settleMs = 0, config: Partial<typeof CHAT_CONFIG> = {}) {
+    const chat = setup({ reads: true, settleMs, answers: ["Finalnya 17 Januari.", ...answers], config });
+    await chat.send({ content: `<@${IDS.bot}> kapan final?` });
+    await chat.send(gogo("Finalnya 17 Januari.", chat.now()));
+    chat.advance(60_000);
+    return chat;
+  }
+
+  it("answers within ten minutes after it spoke, once its writer pauses, and keeps the exchange", async () => {
+    const { send, chat, requests, entries, store } = await talking(["Iya, daring kok."]);
+    const fake = await send({ content: "online kan?", mention: false });
+    await chat.settled();
+    expect(said(fake)).toEqual(["Iya, daring kok."]);
+    expect(fake.channel.sendTyping).not.toHaveBeenCalled();
+    expect(requests[1]?.system).toContain("Pesan sekarang=\"ya\" tidak menyebut atau membalas kamu");
+    expect(requests[1]?.turns.at(-1)?.text).toContain('<pesan dari="Budi Santoso" sekarang="ya">\nonline kan?\n</pesan>');
+    expect(entries().filter((entry) => entry.msg === "chat answered").map((entry) => entry.followed)).toEqual([undefined, "window"]);
+    expect(store.chatTurns(IDS.channel, 0, 10)).toHaveLength(2);
+  });
+
+  it("stays silent when the model says so, posting and keeping nothing", async () => {
+    const { send, chat, entries, store } = await talking(["[diam]"]);
+    const fake = await send({ content: "rin nanti malam jadi nugas?", mention: false, author: { id: IDS.other } });
+    await chat.settled();
+    expect(fake.replies).toEqual([]);
+    expect(entries().find((entry) => entry.msg === "chat stayed silent")).toMatchObject({ followed: "window" });
+    expect(store.chatTurns(IDS.channel, 0, 10)).toHaveLength(1);
+  });
+
+  it("answers its name without having spoken", async () => {
+    const { send, chat, entries } = setup({ reads: true, settleMs: 0 });
+    expect(said(await send({ content: "gogo, final Tech League kapan?", mention: false }))).toEqual([]);
+    await chat.settled();
+    expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ followed: "name" });
+  });
+
+  it("weighs a burst once, after its writer's last message", async () => {
+    const { send, chat, requests } = await talking(["Bisa, lewat Tech Support."], 20);
+    await send({ content: "eh gogo", mention: false });
+    const last = await send({ content: "bisa minta mentor buat lomba nggak?", mention: false });
+    await chat.settled();
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.turns.at(-1)?.text).toMatch(/<pesan dari="Budi Santoso" jam="[\d.]+">\neh gogo\n<\/pesan>\n<pesan dari="Budi Santoso" sekarang="ya">\nbisa minta mentor/);
+    expect(said(last)).toEqual(["Bisa, lewat Tech Support."]);
+  });
+
+  it("lets a message pass without asking the model when it isn't part of the conversation", async () => {
+    const { send, chat, answer, advance, entries } = await talking(["Tidak dipakai."]);
+    await send({ content: "oke makasih", mention: false });
+    await send({ content: "tolong cek ini dong", mention: false, mentions: [IDS.other] });
+    advance(FOLLOW_WINDOW_MS);
+    await send({ content: "finalnya online kan?", mention: false });
+    await chat.settled();
+    expect(answer).toHaveBeenCalledOnce();
+    expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["brief", "elsewhere", "quiet"]);
+
+    const deaf = setup({ settleMs: 0 });
+    await deaf.send({ content: "gogo, final kapan?", mention: false });
+    await deaf.chat.settled();
+    expect(deaf.answer).not.toHaveBeenCalled();
+  });
+
+  it("leaves a message that was deleted, or that it answered meanwhile", async () => {
+    const { send, chat, answer } = await talking(["Dijawab."], 20);
+    const deleted = await send({ content: "online kan?", mention: false });
+    chat.forget(IDS.channel, [deleted.raw.id]);
+    await send({ content: "terus daftarnya gimana?", mention: false, author: { id: IDS.other } });
+    await send(gogo("Daftarnya di situs.", Number.MAX_SAFE_INTEGER));
+    await chat.settled();
+    expect(answer).toHaveBeenCalledOnce();
+  });
+
+  it("tells no one when it can't answer: no apology, no slowing down, no rest", async () => {
+    const { send, chat, entries } = await talking([new ModelError("unavailable", "answered 503")]);
+    const failed = await send({ content: "online kan?", mention: false });
+    await chat.settled();
+    expect(failed.replies).toEqual([]);
+    expect(entries().find((entry) => entry.msg === "the model did not answer")).toMatchObject({ followed: "window" });
+
+    const spent = await talking(["Tidak dipakai."], 0, { dailyLimit: 3 });
+    const quiet = await spent.send({ content: "online kan?", mention: false });
+    await spent.chat.settled();
+    expect(quiet.replies).toEqual([]);
+    expect(spent.entries().find((entry) => entry.msg === "chat let a message pass")).toMatchObject({ why: "budget" });
   });
 });
 

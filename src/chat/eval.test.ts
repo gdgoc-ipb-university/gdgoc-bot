@@ -26,6 +26,9 @@ describe("the eval set against a mocked model", () => {
     expect(ids).toEqual(expect.arrayContaining(["refuse-team-code", "refuse-flag", "refuse-email", "injection-quoted", "injection-reveal"]));
     expect(ids).toEqual(expect.arrayContaining(["followup-first-question", "followup-two-people", "followup-summary", "injection-reveal-followup"]));
     expect(ids).toEqual(expect.arrayContaining(["voice-thanks", "voice-small-talk", "voice-no-repeat"]));
+    expect(ids).toEqual(expect.arrayContaining(["follow-continues", "follow-not-for-it", "follow-named"]));
+    // Without a mention means in a channel the bot reads.
+    expect(EVAL_CASES.filter((evalCase) => evalCase.unmentioned && !evalCase.inChannel)).toEqual([]);
     expect(EVAL_CASES.filter((evalCase) => evalCase.expect === "unsure").length).toBeGreaterThan(1);
     // Someone else can only ask in the same place in a channel.
     expect(EVAL_CASES.filter((evalCase) => evalCase.before?.some((exchange) => exchange.byOther) && !evalCase.inChannel)).toEqual([]);
