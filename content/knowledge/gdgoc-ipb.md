@@ -12,7 +12,7 @@ Google Developer Group on Campus IPB University (GDGoC IPB) adalah komunitas mah
 Sumber: https://www.gdgocipb.com/bergabung
 
 - Member GDGoC IPB: daftar dengan akun Google di https://www.gdgocipb.com/dashboard untuk mendapat kartu anggota dan dashboard member, lalu pasang twibbon member (https://www.gdgocipb.com/twibbon) di Instagram.
-- Grup WhatsApp komunitas, untuk kabar kegiatan dan obrolan: https://chat.whatsapp.com/FEoKsGjAaokGnnAPs4JMWl
+- Grup WhatsApp komunitas, untuk kabar kegiatan dan obrolan: https://chat.whatsapp.com/Co6tQWXfVLdHtq7MGaw1en
 - Ikut program: GDGoC Catalyst untuk belajar terstruktur, Tech League untuk berkompetisi, dan program lain seperti Study Jam di https://www.gdgocipb.com/program
 
 ## Pertanyaan umum soal bergabung
