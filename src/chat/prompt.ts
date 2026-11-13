@@ -51,6 +51,8 @@ export interface PromptInput {
   context?: readonly Said[];
   /** Whether the bot reads every message in its chat channels, for what it tells about privacy. */
   reads?: boolean;
+  /** The message doesn't mention the bot or reply to it, so the model may stay silent. */
+  follow?: boolean;
   /** Who is asking now, named like the speakers in the history. */
   asker: string;
   /** The member's message, cleaned by `cleanQuestion`. */
@@ -58,6 +60,9 @@ export interface PromptInput {
   /** The text of the bot's message they replied to, when it isn't in the history. */
   repliedTo?: string;
 }
+
+/** What the model answers when a message without a mention isn't for it; never posted. */
+export const SILENT = "[diam]";
 
 /** Events the model sees, so a long list doesn't crowd out the rest. */
 export const EVENT_LIMIT = 10;
@@ -110,7 +115,7 @@ export function neutralize(text: string): string {
   return text.replaceAll("<", "‹").replaceAll(">", "›");
 }
 
-export function systemInstructions({ name, siteUrl, knowledge, site, now, reads = false }: PromptInput): string {
+export function systemInstructions({ name, siteUrl, knowledge, site, now, reads = false, follow = false }: PromptInput): string {
   const today = new Date(now + 7 * 60 * 60_000).toISOString().slice(0, 10);
   return `Kamu ${name}, bot Discord GDGoC IPB University. Kamu menjawab orang di server Discord GDGoC IPB yang menyebut kamu, membalas pesanmu, atau mengirim DM ke kamu.
 
@@ -155,7 +160,13 @@ Privasi percakapan ini, untuk dijawab kalau ditanya:
 - Kamu hanya mengingat beberapa tanya-jawab terakhir di channel, thread, atau DM ini, paling lama 24 jam, beserta siapa yang bertanya; nama tampilannya dibaca dari Discord setiap kali, bukan disimpan.${
     reads ? " Di channel chat kamu juga membaca pesan lain, 30 terakhir dari 24 jam terakhir, hanya di memori, untuk mengikuti percakapan." : ""
   } Kebijakan privasi GDGoC IPB: ${siteUrl}/privasi
-
+${
+    follow
+      ? `
+Pesan sekarang="ya" tidak menyebut atau membalas kamu: kamu membacanya karena baru ngobrol di sini atau namamu disebut. Jawab hanya kalau pesan itu jelas untukmu, misalnya melanjutkan obrolan denganmu, menanyakan hal yang baru kamu jawab, atau memanggil namamu. Kalau pesan itu untuk orang lain, obrolan antar member, atau kamu tidak perlu ikut, balas persis ${SILENT} tanpa kata lain. Diam itu wajar.
+`
+      : ""
+  }
 Hari ini ${formatDays(today, today)}. Semua waktu dalam WIB.
 
 PENGETAHUAN, dari halaman publik situs. Setiap bagian menyebut sumbernya:
