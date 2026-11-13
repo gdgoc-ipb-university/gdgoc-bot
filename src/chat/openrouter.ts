@@ -149,3 +149,20 @@ function read(json: unknown, headers: Headers, now: number): ModelAnswer {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+/**
+ * How many free-model requests the key has left in the current UTC day, from `GET /key`,
+ * which spends none; undefined when OpenRouter doesn't say. For the eval, which shares the
+ * day's 50 with the bot.
+ */
+export async function freeRequestsLeft(apiKey: string, fetch: (url: string, init: RequestInit) => Promise<Response> = globalThis.fetch): Promise<number | undefined> {
+  try {
+    const response = await fetch(`${OPENROUTER_API}/key`, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(10_000) });
+    const json: unknown = await response.json();
+    const data = isRecord(json) && isRecord(json.data) ? json.data : {};
+    const daily = isRecord(data.free_model_daily_requests) ? data.free_model_daily_requests : {};
+    return response.ok && typeof daily.remaining === "number" ? daily.remaining : undefined;
+  } catch {
+    return undefined;
+  }
+}
