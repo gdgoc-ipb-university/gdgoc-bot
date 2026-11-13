@@ -8,12 +8,12 @@
 
 [ADR 0005](0005-chat-on-gemini-free-tier.md) kept every name out of what the chat sends Google, and the bot reads only messages that mention it, reply to it or are sent to it in a DM. In Web Tech's test on 13 November 2026 the chat followed conversations poorly (#52). With one shared history per channel, the model has to know who said what; labels such as `Orang 1` tell people apart but not whom a member means by name. And a member talking with Gogo in a channel has to mention it in every message, while the bot doesn't see what others said around the question.
 
-Aldio decided both on 13 November 2026, with Hackerika's chat (dimasma0305/ctf-assistant) as the model: Gogo should follow a channel's conversation like a member of it.
+Aldio decided both on 13 November 2026: Gogo should follow a channel's conversation like a member of it.
 
 ## Decision
 
 - **Display names.** A request names each person in the conversation by their Discord display name: the server nickname, else the global display name, else a label such as `Orang 1`. Never a username, user id, role or profile. Names are masked like messages (email addresses, phone numbers, long numbers, Tech League codes, flag-like strings), cut to 32 characters, and fenced as data that grants nothing. They're read from Discord for each request and not stored. Shipped in #54's pull request.
-- **Reading the chat channels.** With Discord's Message Content intent on in the Developer Portal, the bot reads every message in `CHAT_CHANNEL_IDS` and their threads, not only those addressed to it. It keeps the last 30 per channel or thread for at most 24 hours, in memory only, masked, with display names, times and reply targets; a deleted message leaves at once. They go to Google only inside a request, when the bot answers in that channel or decides whether to. Without a mention it may answer while it's part of the conversation, within 10 minutes after it spoke there or when someone says its name, or stay silent. `CHAT_FOLLOW=false` turns this off. Shipped in #55's pull requests.
+- **Reading the chat channels.** With Discord's Message Content intent on in the Developer Portal, the bot reads every message in `CHAT_CHANNEL_IDS` and their threads, not only those addressed to it. It keeps the last 30 per channel or thread for at most 24 hours, in memory only, masked, with display names, times and reply targets; a deleted message leaves at once. They go to Google only inside a request, when the bot answers in that channel or decides whether to. Without a mention it may answer while it's part of the conversation, within 10 minutes after it spoke there or when someone calls it by name, or stay silent. `CHAT_FOLLOW=false` turns this off. Shipped in #55's pull requests.
 - What the rest of ADR 0005 says stands: the provider, the model, the free tier, the budget, the masking, and DMs.
 
 ## Consequences

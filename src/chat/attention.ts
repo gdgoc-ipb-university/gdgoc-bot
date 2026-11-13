@@ -22,24 +22,40 @@ export const JOINING: readonly Window[] = [{ max: 1, windowMs: 30_000 }];
  */
 export const FOLLOW_ROOM = 6;
 
-/** Words that close a turn rather than open one. */
-const ACKNOWLEDGEMENT = /^(?:ok\w*|sip\w*|siap\w*|noted|y[ao]?|ya+h?|iy\w*|oh+|o+|hm+|nah|wk\w*|(?:ha)+\w*|(?:he)+\w*|mantap\w*|nice|gas+|makasih\w*|thanks?|thx|ty)$/i;
+/** Words that close a turn or greet the room rather than open a conversation. */
+const ACKNOWLEDGEMENT =
+  /^(?:ok\w*|sip\w*|siap\w*|noted|y[ao]?|ya+h?|iy\w*|oh+|o+|hm+|nah|wk\w*|(?:ha)+\w*|(?:he)+\w*|mantap\w*|nice|gas+|makasih\w*|thanks?|thx|ty|hi+|hai+|hal+o+|pagi|siang|sore|malam|semua|guys|gai?e?s|all|te?m[ae]n\w*|kawan\w*|everyone)$/i;
+/** Words before its name that still make a call: "eh gogo, …", "halo gogo". */
+const BEFORE_A_CALL = new Set(["eh", "hai", "halo", "hallo", "hi", "hey", "hei", "oi", "woi", "yo", "pagi", "siang", "sore", "malam", "permisi", "p"]);
+/** Words after its name that still end a call: "… kan, gogo ya?". */
+const AFTER_A_CALL = new Set(["ya", "yaa", "dong", "deh", "sih", "nih", "kan"]);
 
-export type Weighing = { ok: true; why: "window" | "name" } | { ok: false; why: "quiet" | "elsewhere" | "brief" };
+export type Weighing = { ok: true; why: "window" | "name" } | { ok: false; why: "quiet" | "about" | "elsewhere" | "brief" };
+
+/**
+ * Whether the message calls the bot by name: at its start, after a greeting, or at its end.
+ * In the middle ("tadi gogo bilang …") the name is talk about the bot, not a call.
+ */
+export function callsBy(words: readonly string[], name: string): boolean {
+  const first = words.find((word) => !BEFORE_A_CALL.has(word));
+  const last = words.length > 1 && AFTER_A_CALL.has(words.at(-1) ?? "") ? words.at(-2) : words.at(-1);
+  return first === name || last === name;
+}
 
 /**
  * Whether the chat weighs a message that doesn't mention it or reply to it, before any
- * request: only while the bot is part of the conversation, because it spoke there in the
- * last 10 minutes or is named, and never when the message is for someone else or only
- * closes a turn.
+ * request. Being weighed only makes a message worth a decision: when it calls the bot by
+ * name, or within 10 minutes after the bot spoke there. Never when it's for someone else,
+ * or only greets or closes; talk about the bot outside that window doesn't summon it.
  */
 export function weigh(input: { text: string; name: string; botSpokeAt: number | undefined; now: number; forOthers: boolean }): Weighing {
   if (input.forOthers) return { ok: false, why: "elsewhere" };
+  const name = input.name.toLowerCase();
   const words: string[] = input.text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   if (words.length === 0 || (words.length <= 3 && words.every((word) => ACKNOWLEDGEMENT.test(word)))) return { ok: false, why: "brief" };
-  if (words.includes(input.name.toLowerCase())) return { ok: true, why: "name" };
+  if (callsBy(words, name)) return { ok: true, why: "name" };
   if (input.botSpokeAt !== undefined && input.now - input.botSpokeAt <= FOLLOW_WINDOW_MS) return { ok: true, why: "window" };
-  return { ok: false, why: "quiet" };
+  return { ok: false, why: words.includes(name) ? "about" : "quiet" };
 }
 
 /**
