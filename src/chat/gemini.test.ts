@@ -75,6 +75,7 @@ describe("createGemini", () => {
       promptTokens: 2100,
       answerTokens: 40,
       thoughtTokens: 310,
+      model: "gemini-3.5-flash-lite",
     });
   });
 

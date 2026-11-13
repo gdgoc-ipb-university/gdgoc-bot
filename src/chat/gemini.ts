@@ -18,6 +18,8 @@ export interface ModelAnswer {
   answerTokens: number | undefined;
   /** Spent thinking, before the answer; they count against `MAX_OUTPUT_TOKENS` too. */
   thoughtTokens: number | undefined;
+  /** The model that answered, when the provider says: with fallbacks, not always the first. */
+  model?: string;
 }
 
 export const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
@@ -47,8 +49,12 @@ export class ModelError extends Error {
   readonly retryAfterMs: number | undefined;
   readonly daily: boolean;
 
-  constructor(kind: ModelErrorKind, detail: string, extra: { status?: number; retryAfterMs?: number; daily?: boolean; cause?: unknown } = {}) {
-    super(`gemini ${detail}`, { cause: extra.cause });
+  constructor(
+    kind: ModelErrorKind,
+    detail: string,
+    extra: { provider?: string; status?: number; retryAfterMs?: number; daily?: boolean; cause?: unknown } = {},
+  ) {
+    super(`${extra.provider ?? "gemini"} ${detail}`, { cause: extra.cause });
     this.name = "ModelError";
     this.kind = kind;
     this.status = extra.status;
@@ -171,6 +177,7 @@ function read(json: unknown, status: number): ModelAnswer {
     promptTokens: count(usage.promptTokenCount),
     answerTokens: count(usage.candidatesTokenCount),
     thoughtTokens: count(usage.thoughtsTokenCount),
+    model: typeof json.modelVersion === "string" ? json.modelVersion : undefined,
   };
 }
 

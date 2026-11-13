@@ -1,0 +1,150 @@
+import { describe, expect, it, vi } from "vitest";
+import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
+import { OPENROUTER_API, createOpenRouter, type OpenRouterOptions } from "./openrouter.ts";
+import type { ModelRequest } from "./prompt.ts";
+
+const KEY = "test-openrouter-key";
+const MODELS = ["google/gemma-4-31b-it:free", "openrouter/free"];
+const NOW = Date.parse("2026-11-13T05:00:00Z");
+const REQUEST: ModelRequest = {
+  system: "Kamu Gogo.",
+  turns: [
+    { role: "user", text: "<pesan>\nHalo\n</pesan>" },
+    { role: "model", text: "Hai!" },
+    { role: "user", text: "<pesan>\nKapan final Tech League?\n</pesan>" },
+  ],
+};
+
+function setup(status: number, body: unknown, options: Partial<OpenRouterOptions> & { headers?: Record<string, string> } = {}) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: options.headers });
+  });
+  return { model: createOpenRouter({ apiKey: KEY, models: MODELS, thinkingLevel: "low", fetch, now: () => NOW, ...options }), calls };
+}
+
+const answer = (content: unknown, extra: Record<string, unknown> = {}) => ({
+  id: "gen-1",
+  model: "google/gemma-4-31b-it:free",
+  choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop", ...extra }],
+  usage: { prompt_tokens: 2100, completion_tokens: 350, total_tokens: 2450, completion_tokens_details: { reasoning_tokens: 310 } },
+});
+
+async function failure(promise: Promise<unknown>): Promise<ModelError> {
+  const error = await promise.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  );
+  if (!(error instanceof ModelError)) throw new Error(`expected a ModelError, got ${String(error)}`);
+  expect(error.message).toMatch(/^openrouter /);
+  for (const secret of [KEY, "Tech League", "budi"]) expect(error.message).not.toContain(secret);
+  return error;
+}
+
+describe("createOpenRouter", () => {
+  it("posts the free models in order, the turns as chat messages and the reasoning effort", async () => {
+    const { model, calls } = setup(200, answer("Final daring 17 Januari 2027."));
+    await model.answer(REQUEST);
+    const [{ url, init }] = calls as [(typeof calls)[number]];
+    expect(url).toBe(`${OPENROUTER_API}/chat/completions`);
+    expect(init.method).toBe("POST");
+    expect(init.headers).toEqual({
+      Authorization: `Bearer ${KEY}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": "https://www.gdgocipb.com",
+      "X-Title": "Gogo · GDGoC IPB",
+    });
+    expect(JSON.parse(init.body as string)).toEqual({
+      models: MODELS,
+      messages: [
+        { role: "system", content: "Kamu Gogo." },
+        { role: "user", content: "<pesan>\nHalo\n</pesan>" },
+        { role: "assistant", content: "Hai!" },
+        { role: "user", content: "<pesan>\nKapan final Tech League?\n</pesan>" },
+      ],
+      max_tokens: MAX_OUTPUT_TOKENS,
+      reasoning: { effort: "low", exclude: true },
+    });
+    expect(url).not.toContain(KEY);
+  });
+
+  it("leaves the reasoning to each model when no level is set", async () => {
+    const { model, calls } = setup(200, answer("Hai!"), { thinkingLevel: undefined });
+    await model.answer(REQUEST);
+    expect(calls[0]?.init.body).not.toContain("reasoning");
+  });
+
+  it("returns the text, the model that answered and the tokens, reasoning apart", async () => {
+    const { model } = setup(200, answer("  Final daring 17 Januari 2027.  "));
+    expect(await model.answer(REQUEST)).toEqual({
+      text: "Final daring 17 Januari 2027.",
+      finishReason: "STOP",
+      promptTokens: 2100,
+      answerTokens: 40,
+      thoughtTokens: 310,
+      model: "google/gemma-4-31b-it:free",
+    });
+  });
+
+  it("reads a cut answer as Gemini's, so the chat marks it", async () => {
+    const { model } = setup(200, answer("Final daring", { finish_reason: "length" }));
+    expect(await model.answer(REQUEST)).toMatchObject({ text: "Final daring", finishReason: "MAX_TOKENS" });
+  });
+
+  describe("errors", () => {
+    const error = (code: number, message: string, metadata?: Record<string, unknown>) => ({ error: { code, message, metadata } });
+
+    it("rests until the next free day on the daily limit, and for the delay given on a minute's", async () => {
+      const reset = String(NOW + 40_000);
+      const limited = (limit: string, resetAt: string) => ({ headers: { "X-RateLimit-Limit": limit, "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": resetAt } });
+      const tomorrow = String(Date.parse("2026-11-14T00:00:00Z"));
+      // The same message for both limits: the day's is told by its limit and its reset.
+      const daily = await failure(setup(429, error(429, "Rate limit exceeded", { error_type: "rate_limit_exceeded" }), limited("50", tomorrow)).model.answer(REQUEST));
+      expect(daily).toMatchObject({ kind: "quota", status: 429, daily: true, retryAfterMs: 19 * 60 * 60_000 });
+      const minute = await failure(setup(429, error(429, "Rate limit exceeded", { error_type: "rate_limit_exceeded" }), limited("20", reset)).model.answer(REQUEST));
+      expect(minute).toMatchObject({ kind: "quota", daily: false, retryAfterMs: 40_000 });
+      const inSeconds = await failure(setup(429, error(429, "Rate limit exceeded"), limited("20", String((NOW + 30_000) / 1000))).model.answer(REQUEST));
+      expect(inSeconds).toMatchObject({ daily: false, retryAfterMs: 30_000 });
+      const said = await failure(setup(429, error(429, "Rate limit exceeded: free-models-per-day")).model.answer(REQUEST));
+      expect(said).toMatchObject({ daily: true });
+      const upstream = await failure(setup(429, error(429, "budi is temporarily rate-limited upstream"), { headers: { "Retry-After": "12" } }).model.answer(REQUEST));
+      expect(upstream).toMatchObject({ kind: "quota", daily: false, retryAfterMs: 12_000 });
+    });
+
+    it.each([
+      [401, "No auth credentials found", {}, "unauthorized"],
+      [403, "Your input was flagged", { reasons: ["harassment"], flagged_input: "budi …" }, "blocked"],
+      [403, "Key disabled", {}, "unauthorized"],
+      [402, "Insufficient credits", {}, "quota"],
+      [408, "Request timed out", {}, "timeout"],
+      [502, "Model is down", {}, "unavailable"],
+      [503, "No endpoints found matching your data policy", {}, "unavailable"],
+      [400, "Context length exceeded", {}, "request"],
+    ] as const)("maps %i (%s) to %s", async (status, message, metadata, kind) => {
+      expect(await failure(setup(status, error(status, message, metadata)).model.answer(REQUEST))).toMatchObject({ kind, status });
+    });
+
+    it("finds an error inside a 200, on the response or its choice", async () => {
+      expect(await failure(setup(200, error(502, "Provider returned error")).model.answer(REQUEST))).toMatchObject({ kind: "unavailable", status: 502 });
+      const choice = { ...answer(null), choices: [{ index: 0, message: { content: null }, finish_reason: "error", error: { code: 429, message: "rate limited" } }] };
+      expect(await failure(setup(200, choice).model.answer(REQUEST))).toMatchObject({ kind: "quota" });
+    });
+
+    it.each([
+      ["an answer filtered by the provider", answer(null, { finish_reason: "content_filter" }), "blocked"],
+      ["an answer whose reasoning used every token", answer("", { finish_reason: "length" }), "invalid"],
+      ["no choices", { model: "x", choices: [] }, "invalid"],
+      ["something else than JSON", "<html>bad gateway</html>", "invalid"],
+    ])("calls %s what it is", async (_, body, kind) => {
+      expect(await failure(setup(200, body).model.answer(REQUEST))).toMatchObject({ kind });
+    });
+
+    it("tells a timeout from a network failure", async () => {
+      const slow = createOpenRouter({ apiKey: KEY, models: MODELS, timeoutMs: 5, fetch: (_, init) => new Promise((_, reject) => init.signal?.addEventListener("abort", () => reject(new Error("aborted")))) });
+      expect(await failure(slow.answer(REQUEST))).toMatchObject({ kind: "timeout" });
+      const down = createOpenRouter({ apiKey: KEY, models: MODELS, fetch: () => Promise.reject(new Error("ECONNREFUSED")) });
+      expect(await failure(down.answer(REQUEST))).toMatchObject({ kind: "network" });
+    });
+  });
+});
