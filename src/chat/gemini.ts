@@ -1,3 +1,4 @@
+import type { ThinkingLevel } from "../config.ts";
 import type { ModelRequest } from "./prompt.ts";
 
 /**
@@ -15,16 +16,18 @@ export interface ModelAnswer {
   finishReason: string | undefined;
   promptTokens: number | undefined;
   answerTokens: number | undefined;
+  /** Spent thinking, before the answer; they count against `MAX_OUTPUT_TOKENS` too. */
+  thoughtTokens: number | undefined;
 }
 
 export const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
 /** A short answer takes a few seconds; past this, members are told to try again. */
 export const GEMINI_TIMEOUT_MS = 20_000;
 /**
- * Thinking counts against this too, so it leaves room for more thinking than Flash-Lite's
- * default minimal level; answers are asked to stay under 600 characters, and cut shorter anyway.
+ * Thoughts count against this as well as the answer, so it leaves room to think at the low
+ * level and above (ADR 0006); answers are asked to stay under 600 characters, and cut shorter anyway.
  */
-export const MAX_OUTPUT_TOKENS = 2_048;
+export const MAX_OUTPUT_TOKENS = 4_096;
 
 /**
  * - `quota`: 429, a rate limit or a quota of the free tier is spent. `retryAfterMs` is the
@@ -57,6 +60,11 @@ export class ModelError extends Error {
 export interface GeminiOptions {
   apiKey: string;
   model: string;
+  /**
+   * `generationConfig.thinkingConfig.thinkingLevel`, which Gemini 3 and later take and 2.5
+   * refuses. Unset, the model thinks at its own default level.
+   */
+  thinkingLevel?: ThinkingLevel;
   /** Replaced in tests. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   timeoutMs?: number;
@@ -64,7 +72,7 @@ export interface GeminiOptions {
 
 const BLOCKED = new Set(["SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY", "LANGUAGE"]);
 
-export function createGemini({ apiKey, model, fetch = globalThis.fetch, timeoutMs = GEMINI_TIMEOUT_MS }: GeminiOptions): ChatModel {
+export function createGemini({ apiKey, model, thinkingLevel, fetch = globalThis.fetch, timeoutMs = GEMINI_TIMEOUT_MS }: GeminiOptions): ChatModel {
   const url = `${GEMINI_API}/models/${encodeURIComponent(model)}:generateContent`;
 
   return {
@@ -77,7 +85,7 @@ export function createGemini({ apiKey, model, fetch = globalThis.fetch, timeoutM
       const body = {
         systemInstruction: { parts: [{ text: system }] },
         contents: turns.map((turn) => ({ role: turn.role, parts: [{ text: turn.text }] })),
-        generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS },
+        generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS, ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}) },
       };
 
       let response: Response;
@@ -157,7 +165,13 @@ function read(json: unknown, status: number): ModelAnswer {
 
   const usage = isRecord(json.usageMetadata) ? json.usageMetadata : {};
   const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
-  return { text, finishReason, promptTokens: count(usage.promptTokenCount), answerTokens: count(usage.candidatesTokenCount) };
+  return {
+    text,
+    finishReason,
+    promptTokens: count(usage.promptTokenCount),
+    answerTokens: count(usage.candidatesTokenCount),
+    thoughtTokens: count(usage.thoughtsTokenCount),
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

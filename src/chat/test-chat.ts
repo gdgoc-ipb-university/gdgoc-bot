@@ -14,9 +14,24 @@ export const IDS = {
   author: "555555555555555555",
   dm: "666666666666666666",
   thread: "777777777777777777",
+  other: "999999999999999993",
 };
 
-export const CHAT_CONFIG: ChatConfig = { apiKey: "test-gemini-key", model: "gemini-test", channelIds: [IDS.channel], dms: false, dailyLimit: 100 };
+/** Made-up members of the test server, as Discord would fetch them. */
+export const MEMBERS: Record<string, { nickname: string | null; globalName: string | null }> = {
+  [IDS.author]: { nickname: null, globalName: "Budi Santoso" },
+  [IDS.other]: { nickname: "Rina", globalName: "Rina Wulandari" },
+};
+
+export const CHAT_CONFIG: ChatConfig = {
+  apiKey: "test-gemini-key",
+  model: "gemini-test",
+  thinkingLevel: "low",
+  channelIds: [IDS.channel],
+  dms: false,
+  follow: true,
+  dailyLimit: 100,
+};
 
 export const KNOWLEDGE: Knowledge = {
   sections: [
@@ -37,10 +52,21 @@ export interface FakeMessageOptions {
   /** A reply to one of the bot's messages, which says this. */
   replyTo?: string;
   author?: { id?: string; bot?: boolean };
+  /** The author's server nickname and global display name; from `MEMBERS` by default. */
+  names?: { nickname: string | null; globalName: string | null };
   webhookId?: string;
+  /** Its id, and when it was sent; unique and 0 by default. */
+  id?: string;
+  at?: number;
+  /** A reply to someone else's message, by its id. */
+  replyToId?: string;
+  /** Users it mentions, when it doesn't mention the bot. */
+  mentions?: string[];
 }
 
-/** Just enough of discord.js's Message for the chat, from a made-up member called budi_test. */
+let lastId = 0;
+
+/** Just enough of discord.js's Message for the chat, from a made-up member with the username budi_test. */
 export function fakeMessage(options: FakeMessageOptions = {}) {
   const { content = `<@${IDS.bot}> kapan final Tech League?`, mention = true, replyTo } = options;
   const channelId = options.dm ? IDS.dm : options.thread ? IDS.thread : (options.channelId ?? IDS.channel);
@@ -51,21 +77,34 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     parentId: options.thread ? IDS.channel : null,
     sendTyping: vi.fn(async () => {}),
   };
+  const authorId = options.author?.id ?? IDS.author;
+  const names = options.names ?? MEMBERS[authorId] ?? { nickname: null, globalName: null };
+  const fetchMember = vi.fn(async (id: string) => {
+    const member = MEMBERS[id];
+    if (!member) throw new Error("Unknown Member");
+    return { nickname: member.nickname, user: { globalName: member.globalName } };
+  });
   const message = {
+    id: options.id ?? `10000000000000${String(++lastId).padStart(4, "0")}`,
+    createdTimestamp: options.at ?? 0,
     content,
     system: false,
     webhookId: options.webhookId ?? null,
-    author: { id: options.author?.id ?? IDS.author, bot: options.author?.bot ?? false, username: "budi_test", globalName: "Budi Santoso" },
+    author: { id: authorId, bot: options.author?.bot ?? false, username: "budi_test", globalName: names.globalName },
+    member: options.dm ? null : { nickname: names.nickname },
+    guild: options.dm ? null : { members: { cache: new Map(), fetch: fetchMember } },
     channelId,
     guildId: options.dm ? null : (options.guildId ?? IDS.guild),
     inGuild: () => !options.dm,
     channel,
     mentions: {
       // A reply that pings the bot also lists it here; one that doesn't only has it as the replied user.
-      users: new Map(mention ? [[IDS.bot, {}]] : []),
+      users: new Map(mention ? [[IDS.bot, {}]] : options.mentions?.map((id) => [id, {}])),
+      everyone: false,
+      roles: new Map(),
       repliedUser: replyTo === undefined ? null : { id: IDS.bot },
     },
-    reference: replyTo === undefined ? null : { messageId: "888888888888888888" },
+    reference: replyTo !== undefined ? { messageId: "888888888888888888" } : options.replyToId ? { messageId: options.replyToId } : null,
     fetchReference: vi.fn(async () => ({ content: replyTo ?? "" })),
     reply: vi.fn(async (reply: MessageReplyOptions) => {
       replies.push(reply);
@@ -86,7 +125,7 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     const next = answers[Math.min(requests.length, answers.length) - 1] ?? "";
     if (next instanceof Error) throw next;
     const { text, finishReason } = typeof next === "string" ? { text: next, finishReason: "STOP" } : next;
-    return { text, finishReason, promptTokens: 2000, answerTokens: 30 };
+    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300 };
   });
   return { model: { answer } satisfies ChatModel, answer, requests };
 }

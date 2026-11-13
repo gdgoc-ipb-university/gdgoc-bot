@@ -92,8 +92,10 @@ export interface Reminder {
 
 /** A question the chat answered, as it was sent to the model, and the answer it posted. */
 export interface ChatTurn {
-  /** The channel or DM channel it was asked in. */
+  /** The channel, thread or DM it was asked in: its exchanges are one history. */
   conversation: string;
+  /** Who asked: their Discord user id, to tell the speakers apart. Never sent to the model. */
+  speaker: string;
   askedAt: number;
   question: string;
   answer: string;
@@ -128,7 +130,7 @@ export interface Store {
   saveReminder(reminder: Reminder): void;
   /** The pending reminders, the soonest first. */
   pendingReminders(): Reminder[];
-  /** The conversation's last `count` turns asked at or after `since`, the oldest first. */
+  /** The conversation's last `count` turns asked at or after `since`, by anyone, the oldest first. */
   chatTurns(conversation: string, since: number, count: number): ChatTurn[];
   /** Adds a turn and drops the conversation's older ones beyond the last `keep`. */
   addChatTurn(turn: ChatTurn, keep: number): void;
@@ -189,16 +191,21 @@ function statements(db: DatabaseSync): Store {
        ping_role_id = excluded.ping_role_id, message_id = excluded.message_id, changed_at = excluded.changed_at`,
   );
 
+  // Migration 3's `conversation` column holds `<conversation>:<speaker>`, so telling the speakers
+  // apart needed no migration: a release that knows fewer refuses the store, which would take
+  // announcements and reminders down with the chat after a rollback. Rows from before it have
+  // no speaker, match no prefix, and are purged within a day.
+  const inConversation = "substr(conversation, 1, length($prefix)) = $prefix";
   const selectTurns = db.prepare(
-    `SELECT conversation, askedAt, question, answer FROM (
-       SELECT conversation, asked_at AS askedAt, question, answer, rowid FROM chat_turns
-        WHERE conversation = ? AND asked_at >= ? ORDER BY asked_at DESC, rowid DESC LIMIT ?
+    `SELECT key, askedAt, question, answer FROM (
+       SELECT conversation AS key, asked_at AS askedAt, question, answer, rowid FROM chat_turns
+        WHERE ${inConversation} AND asked_at >= $since ORDER BY asked_at DESC, rowid DESC LIMIT $count
      ) ORDER BY askedAt, rowid`,
   );
-  const insertTurn = db.prepare("INSERT INTO chat_turns (conversation, asked_at, question, answer) VALUES ($conversation, $askedAt, $question, $answer)");
+  const insertTurn = db.prepare("INSERT INTO chat_turns (conversation, asked_at, question, answer) VALUES ($key, $askedAt, $question, $answer)");
   const trimTurns = db.prepare(
-    `DELETE FROM chat_turns WHERE conversation = ? AND rowid NOT IN (
-       SELECT rowid FROM chat_turns WHERE conversation = ? ORDER BY asked_at DESC, rowid DESC LIMIT ?
+    `DELETE FROM chat_turns WHERE ${inConversation} AND rowid NOT IN (
+       SELECT rowid FROM chat_turns WHERE ${inConversation} ORDER BY asked_at DESC, rowid DESC LIMIT $keep
      )`,
   );
   const deleteTurns = db.prepare("DELETE FROM chat_turns WHERE asked_at < ?");
@@ -219,10 +226,14 @@ function statements(db: DatabaseSync): Store {
     reminder: (taskId, hoursBefore, dueAt) => selectReminder.get({ taskId, hoursBefore, dueAt }) as Reminder | undefined,
     saveReminder: (reminder) => void upsertReminder.run({ ...reminder }),
     pendingReminders: () => selectPending.all() as unknown as Reminder[],
-    chatTurns: (conversation, since, count) => selectTurns.all(conversation, since, count) as unknown as ChatTurn[],
-    addChatTurn: (turn, keep) => {
-      insertTurn.run({ ...turn });
-      trimTurns.run(turn.conversation, turn.conversation, keep);
+    chatTurns: (conversation, since, count) => {
+      const prefix = `${conversation}:`;
+      const rows = selectTurns.all({ prefix, since, count }) as unknown as (Omit<ChatTurn, "conversation" | "speaker"> & { key: string })[];
+      return rows.map(({ key, ...turn }) => ({ conversation, speaker: key.slice(prefix.length), ...turn }));
+    },
+    addChatTurn: ({ conversation, speaker, askedAt, question, answer }, keep) => {
+      insertTurn.run({ key: `${conversation}:${speaker}`, askedAt, question, answer });
+      trimTurns.run({ prefix: `${conversation}:`, keep });
     },
     purgeChatTurns: (before) => Number(deleteTurns.run(before).changes),
     chatUsage: (day) => (selectUsage.get(day) as ChatUsage | undefined) ?? { day, requests: 0, quotaErrors: 0 },

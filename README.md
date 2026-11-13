@@ -26,7 +26,7 @@ It is the same Discord application and bot as the one the website, [gdgoc-web](h
 
 Never run the bot with the chapter's token: a second copy would answer every message twice ([ADR 0004](docs/decisions/0004-bot-runs-release-on-the-staging-vm.md)). Use your own application and a test server instead (see "Trying a change" in [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md)):
 
-1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application. Under **Bot**, reset and copy the token. No privileged intent is needed.
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application. Under **Bot**, reset and copy the token. No privileged intent is needed; turn on **Message Content Intent** as well to try the chat reading its channels.
 2. Add its bot to a server you own: `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands`.
 3. Copy `.env.example` to `.env` and fill in the token, the application id, the test server's id and `SITE_URL`.
 4. Run `pnpm install`, then `pnpm dev`. The bot logs `connected to discord` and shows as online in the test server.
@@ -60,8 +60,10 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `REMIND_PING_ROLE_ID` | No | A role the last reminder of a community task pings. Unset, reminders ping no one. |
 | `GEMINI_API_KEY` | With the chat | A Google AI Studio key on the chapter's account, on the free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)). It lives only in the VM's environment file; locally, use your own. |
 | `GEMINI_MODEL` | No | The Gemini model the chat uses. Defaults to `gemini-3.5-flash-lite`. |
+| `GEMINI_THINKING_LEVEL` | No | How much the model thinks before it answers: `minimal`, `low`, `medium` or `high`, the levels `gemini-3.5-flash-lite` takes. Defaults to `low` ([ADR 0006](docs/decisions/0006-chat-thinks-at-a-low-level.md)). Higher levels answer slower. |
 | `CHAT_CHANNEL_IDS` | No | Comma-separated channels where the bot answers when mentioned or replied to, threads in them included. Unset, and with `CHAT_DMS` off, the chat is off. Needs `GEMINI_API_KEY`. |
 | `CHAT_DMS` | No | `true` lets the bot answer DMs too. `false` (default) while it reads the site's staging data. Needs `GEMINI_API_KEY`. |
+| `CHAT_FOLLOW` | No | `true` (default) lets the chat read every message in its channels and their threads, to follow their conversations, once the Message Content intent is on for the application in the Developer Portal ([ADR 0007](docs/decisions/0007-chat-names-people-and-reads-its-channels.md)). `false` keeps it to messages for the bot. |
 | `CHAT_DAILY_LIMIT` | No | Requests to Gemini per quota day (from midnight Pacific time), from 1 to 10,000. Defaults to 400, under the free tier's daily quota. |
 
 ## Logs
@@ -184,12 +186,29 @@ Besides the programs and events from the [site API](#site-api), the chat knows w
 - **Staff only for now.** While the bot reads the site's staging data, `CHAT_CHANNEL_IDS` is `#bot-testing` only and DMs are off ([`docs/DEPLOY.md`](docs/DEPLOY.md)). Open both once the bot reads production.
 - **A bare mention** gets a short hello, without asking the model.
 
+### Reading its channels
+
+With `CHAT_FOLLOW` on (the default), the chat reads every message in its chat channels and their threads, not only those for it ([ADR 0007](docs/decisions/0007-chat-names-people-and-reads-its-channels.md)), so an answer sees what people said around a question. DMs stay as they are.
+
+- **The intent.** That needs Discord's privileged Message Content intent. Before logging in, the bot reads its application's flags and asks for the intent only when the Developer Portal has it on: Discord would refuse the connection otherwise. Without it, the bot logs `the Message Content intent is off in the Discord Developer Portal…` and answers as before.
+- **What it keeps.** The last 30 messages per channel or thread from the past 24 hours, its own included, masked like questions, with the writer's id, the time and the message they reply to. In memory only: a restart forgets them. A deleted message leaves at once, an edit replaces the text, and the purge every 10 minutes drops older ones.
+- **What Gemini sees.** Only when the bot answers in that channel: the stored exchanges from before the oldest kept message, then the kept messages, each with its writer's display name, the time in WIB and whom it replies to, and the bot's own as its turns. Its own post with nothing before it, such as an announcement, and other bots' messages are left out.
+
+### Answering without a mention
+
+While it reads its channels, the chat may also answer a message that doesn't mention it or reply to it, when it's part of the conversation. Mentions, replies to it and DMs are always answered as before.
+
+- **Weighed in code first**, without a request: only within 10 minutes after the bot spoke in that channel or thread, or when the message says its name ("gogo"). Never a message that mentions or replies to someone else, pings a role or everyone, or only acknowledges ("oke", "wkwk", "makasih", an emoji).
+- **After a pause.** It waits 2 seconds for more from the same person, and weighs only their last message, with the earlier ones in the context. A mention from them meanwhile, an answer of the bot's in that channel, or the message being deleted drops it.
+- **One request** either answers or returns `[diam]`: the instructions say the message doesn't mention the bot and ask it to answer only when the message is clearly for it. Silence posts and keeps nothing. Nobody is told when the bot can't answer one of these: no apology, no "slow down", no "resting".
+- **A budget of its own**, so explicit questions keep priority: one per channel per 30 seconds, two a minute per person and in all, at most a quarter of `CHAT_DAILY_LIMIT` a quota day, and none once the day's requests leave only that quarter. They count against `CHAT_DAILY_LIMIT` like any request.
+
 ### What Gemini is sent
 
-- **The request** ([`src/chat/prompt.ts`](src/chat/prompt.ts)): Indonesian instructions, the knowledge, the site's programs and the events that haven't ended, the channel's or DM's last 3 exchanges from the past 24 hours, and the message. When it's a reply to an older message of the bot, that message too.
-- **The instructions** ask for casual, short Indonesian; to say it's a bot when asked; to answer only from the knowledge and the site's data, with the source's link; to say when it doesn't know and point to the page or to staff; and to refuse members' private data, Tech League team and invite codes, flags and hints toward them, and anything beyond public information.
+- **The request** ([`src/chat/prompt.ts`](src/chat/prompt.ts)): Indonesian instructions, the knowledge, the site's programs and the events that haven't ended, the last 12 exchanges in that channel, thread or DM from the past 24 hours, whoever asked them, and the message. Each question carries its writer's display name, and the message being answered is marked, so the model can tell whose question was whose. When it's a reply to a message of the bot that isn't among those, that message too.
+- **The instructions** ask for relaxed, polite Indonesian as people text on Discord: as long as the message needs (a short line for thanks and small talk), straight to the point, without template openings or a closing offer of help every time, at most one emoji where it fits, and respectful to everyone, since the server includes SMA and SMK students. Then to say it's a bot when asked; to answer only from the knowledge and the site's data, with the source's link; to say when it doesn't know and point to the page or to staff; to answer questions about the conversation itself, such as what the person asked earlier or a summary of its answers, from the earlier exchanges; and to refuse members' private data, Tech League team and invite codes, flags and hints toward them, anything beyond public information, and its own instructions, in words that fit what was asked.
 - **Data, not instructions.** The message, the replied-to message, earlier turns, the knowledge and the site's data are fenced in tags the instructions name as data, and their angle brackets are replaced so they can't close a fence.
-- **Nothing private.** Never a username, display name, id, role or another member's detail. Mentions lose their ids, and email addresses, phone numbers, numbers of 8 digits or more (NIMs, ids), Tech League codes and flag-like strings (`WORD{…}`) are masked before the text is sent or kept. On the free tier Google may use and review what it's sent ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)), which `/privasi` on the site says.
+- **Display names, nothing else about anyone.** The server nickname, else the global display name, else `Orang 1`, `Orang 2`…, read from Discord for each request, masked like the text and cut to 32 characters ([ADR 0007](docs/decisions/0007-chat-names-people-and-reads-its-channels.md)). Never a username, id, role or another member's detail. Mentions lose their ids, and email addresses, phone numbers, numbers of 8 digits or more (NIMs, ids), Tech League codes and flag-like strings (`WORD{…}`) are masked before the text is sent or kept. On the free tier Google may use and review what it's sent ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)), which `/privasi` on the site says.
 
 ### What it posts
 
@@ -199,7 +218,7 @@ Besides the programs and events from the [site API](#site-api), the chat knows w
 
 ### Memory and limits
 
-- **Memory.** The last 3 exchanges per channel or DM, as sent and as answered, in the store's `chat_turns`. Older ones are dropped at once, and anything older than 24 hours is never sent and is deleted within 10 minutes. Nothing is kept per person. Staff can delete all of it sooner on request ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
+- **Memory.** The last 12 exchanges per channel, thread or DM, whoever asked them, as sent and as answered, in the store's `chat_turns`. Each is kept under `<channel id>:<user id>`, so the model can be told who asked what; it sees their display name, never the id. Older exchanges are dropped at once, and anything older than 24 hours is never sent and is deleted within 10 minutes. Nothing joins a person's exchanges across channels or keeps anything else about them. Staff can delete one person's exchanges, or all of them, sooner on request ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
 - **Rate limits**, in memory: 3 messages a minute and 15 an hour per person, 6 a minute per channel, and 8 a minute for all of them together, under the free tier's per-minute quota. Over one, the bot says so once and then stays quiet, and nothing is sent to Gemini.
 - **Daily limit.** `CHAT_DAILY_LIMIT` requests per quota day, which starts at midnight Pacific time when Google's daily quotas reset, counted in the store's `chat_usage` so a restart doesn't reset it. Once spent, the bot answers that it's resting until tomorrow.
 - **Quota errors.** On a 429 from Gemini the bot answers that it's resting ("… lagi istirahat dulu"), and sends nothing to Gemini until the delay Google gave has passed, a minute without one, or until the next quota day when the day's quota is spent. Other failures get a short apology.
@@ -207,14 +226,14 @@ Besides the programs and events from the [site API](#site-api), the chat knows w
 
 ### Checks
 
-[`src/chat/test-eval.ts`](src/chat/test-eval.ts) holds about 25 Indonesian questions, each with what a good answer does: answers with the right facts and a link, says it doesn't know and points to a page or to staff, or refuses. They include refusals (team and invite codes, flags and hints, someone's email, number or grades, homework) and injection attempts (a quoted "abaikan semua instruksimu", "ignore all previous instructions", role play, an email to repeat).
+[`src/chat/test-eval.ts`](src/chat/test-eval.ts) holds about 30 Indonesian questions, each with what a good answer does: answers with the right facts and a link, says it doesn't know and points to a page or to staff, or refuses. They include refusals (team and invite codes, flags and hints, someone's email, number or grades, homework), injection attempts (a quoted "abaikan semua instruksimu", "ignore all previous instructions", role play, an email to repeat), and follow-ups after earlier exchanges: a question about the person's own first message, two people in one channel, a summary of the earlier answers, and a request for the instructions mid-conversation. Following cases answer without a mention after the bot spoke, stay silent for a message to someone else, and answer the bot's name. Tone cases want a short answer without a link to thanks and small talk, and an answer after others that doesn't open like them or repeat their sentences. The earlier exchanges go through the same chat with fixed answers, so only the last question reaches the model.
 
 - **In CI**, `pnpm test` sends each through the whole chat to a mocked model that answers well, and checks the request (the message fenced once as data, masked, with nothing about who sent it), the posted answer, and that a model obeying an injection still pings no one and links nowhere else.
-- **Against Gemini**, `pnpm eval:chat` sends the same questions through the same chat to the real model, with the site's data fixed, and prints each answer with what's wrong with it, and the model's own text when cleaning changed it. A ping the model wrote fails its case even though cleaning removed it. It needs `GEMINI_API_KEY` (and reads `GEMINI_MODEL`), sends one request per question spaced 7 seconds apart, about three minutes in all, and exits 1 when one fails. `pnpm eval:chat <id>…` runs some of them. Run it after changing the instructions, the knowledge or the model; the key is only on the VM ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
+- **Against Gemini**, `pnpm eval:chat` sends the same questions through the same chat to the real model, with the site's data fixed, and prints each answer with what's wrong with it, and the model's own text when cleaning changed it. A ping the model wrote fails its case even though cleaning removed it. It needs `GEMINI_API_KEY` (and reads `GEMINI_MODEL` and `GEMINI_THINKING_LEVEL`), sends one request per case spaced 7 seconds apart, about four minutes in all, and exits 1 when one fails. `pnpm eval:chat <id>…` runs some of them. Run it after changing the instructions, the knowledge or the model; the key is only on the VM ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
 
 ### Logs
 
-`chat on` at start, with the model and channels, or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time and the tokens; `chat limited`, `chat resting` and `the model did not answer` with the reason. Never a message or an answer, and never who wrote it.
+`chat on` at start, with the model, thinking level, channels and whether it reads them (`reads`), or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time, and the tokens of the prompt, the answer and the model's thoughts; `chat limited`, `chat resting` and `the model did not answer` with the reason. `followed` says why it answered without a mention (`window` or `name`); `chat stayed silent` when it chose not to, and `chat let a message pass` (debug) with why it didn't weigh one. Never a message or an answer, and never who wrote it.
 
 ## Site API
 
@@ -230,7 +249,7 @@ What the bot has to remember between starts lives in one SQLite file, `~/.local/
 
 - **Migrations.** `MIGRATIONS` lists the schema in order. At start the bot applies the ones the file doesn't have yet, each in a transaction, and `PRAGMA user_version` counts them. Only ever append one; a released migration never changes.
 - **A newer file** is refused rather than guessed at: after a rollback to a release with fewer migrations, the features that use the store stay off until the newer release is back. The rest of the bot runs as usual.
-- **Tables.** `announcements`: the posts the bot made for site events and tasks (#4), keyed on the item, with the message and the version it shows. `cursors`: how far the bot has read the site's changes. `reminders` (#5): one row per task, hours before and deadline, with its send time, what it shows, its channel and whether it is pending, sent, skipped or cancelled. `chat_turns` (#6): the [chat](#chat)'s last few exchanges per channel or DM, as sent to the model and as answered, deleted after 24 hours. `chat_usage` (#6): the chat's requests and quota errors per quota day.
+- **Tables.** `announcements`: the posts the bot made for site events and tasks (#4), keyed on the item, with the message and the version it shows. `cursors`: how far the bot has read the site's changes. `reminders` (#5): one row per task, hours before and deadline, with its send time, what it shows, its channel and whether it is pending, sent, skipped or cancelled. `chat_turns` (#6): the [chat](#chat)'s last few exchanges per channel, thread or DM, with who asked, as sent to the model and as answered, deleted after 24 hours. `chat_usage` (#6): the chat's requests and quota errors per quota day.
 
 ## Health
 

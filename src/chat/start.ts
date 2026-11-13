@@ -1,4 +1,4 @@
-import { Events, type Client, type Message } from "discord.js";
+import { Events, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
 import { createChat, type ChatOptions } from "./chat.ts";
 import { createGemini, type ChatModel } from "./gemini.ts";
@@ -42,20 +42,40 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     return undefined;
   }
 
-  const model = options.model ?? createGemini({ apiKey: config.apiKey, model: config.model });
+  const model = options.model ?? createGemini({ apiKey: config.apiKey, model: config.model, thinkingLevel: config.thinkingLevel });
   const chat = createChat({ ...options, store, model, knowledge });
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
+  // Reading its channels, the chat keeps edits and forgets what's deleted.
+  const edited = (...[, message]: ClientEvents[Events.MessageUpdate]) => chat.edit(message);
+  const deleted = (message: ClientEvents[Events.MessageDelete][0]) => chat.forget(message.channelId, [message.id]);
+  const purged = (...[messages, channel]: ClientEvents[Events.MessageBulkDelete]) => chat.forget(channel.id, [...messages.keys()]);
+  if (options.reads) {
+    client.on(Events.MessageUpdate, edited);
+    client.on(Events.MessageDelete, deleted);
+    client.on(Events.MessageBulkDelete, purged);
+  }
   chat.purge();
   const timer = setInterval(() => chat.purge(), PURGE_INTERVAL_MS);
   timer.unref();
-  log.info("chat on", { model: config.model, channelIds: config.channelIds, dms: config.dms, dailyLimit: config.dailyLimit });
+  log.info("chat on", {
+    model: config.model,
+    thinkingLevel: config.thinkingLevel,
+    channelIds: config.channelIds,
+    reads: options.reads ?? false,
+    dms: config.dms,
+    dailyLimit: config.dailyLimit,
+  });
 
   return {
     status: () => chat.status(),
     stop() {
       clearInterval(timer);
+      chat.stop();
       client.off(Events.MessageCreate, listener);
+      client.off(Events.MessageUpdate, edited);
+      client.off(Events.MessageDelete, deleted);
+      client.off(Events.MessageBulkDelete, purged);
       store.close();
     },
   };

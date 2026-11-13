@@ -3,15 +3,18 @@ import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi } from "../site/api.ts";
 import type { Store } from "../store/store.ts";
+import { FOLLOW_WINDOW_MS, SETTLE_MS, createFollowBudget, weigh } from "./attention.ts";
+import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { createBudget, createLimits, type ChatStatus } from "./limits.ts";
-import { buildRequest, cleanQuestion, type SiteData } from "./prompt.ts";
+import { nameSpeakers } from "./names.ts";
+import { SILENT, buildRequest, cleanQuestion, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
-/** How long, and how many exchanges, the chat remembers of a channel or DM. */
+/** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
-export const HISTORY_TURNS = 3;
+export const HISTORY_TURNS = 12;
 
 /** What the bot says without asking the model. `name` is the bot's name as Discord shows it. */
 export const CHAT_TEXT = {
@@ -35,21 +38,50 @@ export interface ChatOptions {
   store: Store;
   model: ChatModel;
   knowledge: Knowledge;
+  /** Reads every message in its channels, the Message Content intent being on (ADR 0007). */
+  reads?: boolean;
   log: Logger;
   now?: () => number;
+  /** How long a message without a mention waits for more from its writer; replaced in tests. */
+  settleMs?: number;
 }
 
 type Where = "channel" | "thread" | "dm";
+/** Why the chat answers a message without a mention: it spoke there lately, or it's named. */
+type Followed = "window" | "name";
 
 /**
  * Answers a message that mentions the bot or replies to it in an allowed channel, or a DM
  * when DMs are allowed. Never anything else: the bot doesn't join conversations. The model
- * sees the message's text and the channel's last exchanges, never who wrote them.
+ * sees the message's text and the conversation's last exchanges, each with the display name of
+ * who asked it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, log, now = Date.now } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, settleMs = SETTLE_MS } = options;
   const limits = createLimits();
   const budget = createBudget(store, config.dailyLimit);
+  const buffer = createBuffer();
+  const follows = createFollowBudget(config.dailyLimit);
+  /** Messages without a mention waiting for their writer to finish, by channel and writer. */
+  const waiting = new Map<string, NodeJS.Timeout>();
+  const running = new Set<Promise<void>>();
+
+  /** Keeps a message from a chat channel or thread, the bot's own included, to follow the conversation. */
+  function observe(message: Message, where: Where | undefined): void {
+    if (!reads || !where || where === "dm" || message.system || message.webhookId) return;
+    const self = message.author.id === message.client.user.id;
+    if (message.author.bot && !self) return;
+    const text = cleanQuestion(message.content, message.client.user.id);
+    if (!text) return;
+    buffer.add(message.channelId, {
+      id: message.id,
+      author: message.author.id,
+      self,
+      at: message.createdTimestamp,
+      replyTo: message.reference?.messageId ?? undefined,
+      text,
+    });
+  }
 
   /** Where the message is, when the chat may answer it there; undefined otherwise. */
   function placeOf(message: Message): Where | undefined {
@@ -98,10 +130,60 @@ export function createChat(options: ChatOptions) {
     }
   }
 
-  async function answer(message: Message, where: Where): Promise<void> {
+  /**
+   * A message in a chat channel that doesn't mention the bot or reply to it: weighed in code
+   * first (ADR 0007), and when it may be for the bot, answered or left once its writer has
+   * paused, unless the bot spoke meanwhile or the message is gone.
+   */
+  function weighFollow(message: Message, where: Where): void {
+    const at = now();
+    const botId = message.client.user.id;
+    const repliedTo = message.mentions.repliedUser?.id;
+    const weighing = weigh({
+      text: cleanQuestion(message.content, botId),
+      name: message.client.user.displayName.split(/\s+/)[0] ?? "",
+      botSpokeAt: buffer.recent(message.channelId, at - FOLLOW_WINDOW_MS).findLast((seen) => seen.self)?.at,
+      now: at,
+      forOthers: [...message.mentions.users.keys()].some((id) => id !== botId) || (repliedTo !== undefined && repliedTo !== botId) || message.mentions.everyone || message.mentions.roles.size > 0,
+    });
+    if (!weighing.ok) {
+      log.debug("chat let a message pass", { where, why: weighing.why });
+      return;
+    }
+    const key = `${message.channelId}:${message.author.id}`;
+    clearTimeout(waiting.get(key));
+    const timer = setTimeout(() => {
+      waiting.delete(key);
+      const seen = buffer.recent(message.channelId, message.createdTimestamp);
+      if (!seen.some((other) => other.id === message.id) || seen.some((other) => other.self)) return;
+      const run = answer(message, where, weighing.why)
+        .catch((error: unknown) => log.error("chat failed", { where, followed: weighing.why, error }))
+        .finally(() => running.delete(run));
+      running.add(run);
+    }, settleMs);
+    timer.unref();
+    waiting.set(key, timer);
+  }
+
+  async function answer(message: Message, where: Where, followed?: Followed): Promise<void> {
     const startedAt = now();
     const name = message.client.user.displayName;
     const question = cleanQuestion(message.content, message.client.user.id);
+
+    if (followed) {
+      // Quietly: nobody asked, so nobody is told to slow down or that the bot rests.
+      const requests = budget.status(startedAt).requests;
+      if (!question || !follows.take(message.author.id, message.channelId, startedAt, requests)) {
+        log.info("chat let a message pass", { where, why: "budget" });
+        return;
+      }
+      const spend = budget.spend(startedAt);
+      if (!spend.ok) {
+        log.info("chat let a message pass", { where, why: spend.reason });
+        return;
+      }
+      return ask(message, where, startedAt, question, followed);
+    }
 
     const allowance = limits.take(message.author.id, message.channelId, startedAt);
     if (!allowance.ok) {
@@ -121,24 +203,43 @@ export function createChat(options: ChatOptions) {
     }
 
     if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
+    return ask(message, where, startedAt, question);
+  }
+
+  async function ask(message: Message, where: Where, startedAt: number, question: string, followed?: Followed): Promise<void> {
+    const name = message.client.user.displayName;
     const conversation = message.channelId;
-    const history = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS);
-    const [site, repliedTo] = await Promise.all([readSite(), repliedText(message, history.map((turn) => turn.answer))]);
-    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, question, repliedTo });
+    // What the channel said lately, when the bot reads it; the stored exchanges from before that.
+    const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => other.id !== message.id);
+    const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
+    const said = [...turns.map((turn) => turn.answer), ...seen.filter((other) => other.self).map((other) => other.text)];
+    const [site, repliedTo, named] = await Promise.all([
+      readSite(),
+      repliedText(message, said),
+      nameSpeakers(message, [...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)]),
+    ]);
+    const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
+    const context = seen.map((other) => sayIt(other, seen, named));
+    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, context, reads, follow: followed !== undefined, asker: named(message.author.id), question, repliedTo });
 
     let result: ModelAnswer;
     try {
       result = await model.answer(request);
     } catch (error) {
       if (!(error instanceof ModelError)) throw error;
-      log.warn("the model did not answer", { where, kind: error.kind, status: error.status, error });
+      log.warn("the model did not answer", { where, followed, kind: error.kind, status: error.status, error });
       if (error.kind === "quota") {
         const until = budget.rest(error, now());
         log.warn("chat resting after a quota error", { until: new Date(until).toISOString(), daily: error.daily });
-        await reply(message, error.daily ? CHAT_TEXT.restingToday(name, siteUrl) : CHAT_TEXT.resting(name, siteUrl));
-      } else {
+        if (!followed) await reply(message, error.daily ? CHAT_TEXT.restingToday(name, siteUrl) : CHAT_TEXT.resting(name, siteUrl));
+      } else if (!followed) {
         await reply(message, error.kind === "blocked" ? CHAT_TEXT.blocked : CHAT_TEXT.failed);
       }
+      return;
+    }
+    // Silence is an answer too, when nobody asked; never posted, whatever else came with it.
+    if (result.text.includes(SILENT)) {
+      log.info("chat stayed silent", { where, followed, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens });
       return;
     }
 
@@ -147,28 +248,38 @@ export function createChat(options: ChatOptions) {
     const text = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site)) ?? CHAT_TEXT.blocked;
     await reply(message, text);
     try {
-      store.addChatTurn({ conversation, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
+      store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
     } catch (error) {
       // Answered all the same; the next question just won't see this one.
       log.error("could not keep the chat's exchange", { error });
     }
     log.info("chat answered", {
       where,
+      followed,
       channelId: where === "dm" ? undefined : message.channelId,
       ms: now() - startedAt,
       finishReason: result.finishReason,
       promptTokens: result.promptTokens,
       answerTokens: result.answerTokens,
+      thoughtTokens: result.thoughtTokens,
       changed: text !== result.text,
     });
   }
 
   return {
     async handle(message: Message): Promise<void> {
-      if (message.author.bot || message.system || message.webhookId) return;
       const where = placeOf(message);
+      observe(message, where);
+      if (message.author.bot || message.system || message.webhookId) return;
       // Without the message content intent, a message that isn't for the bot arrives without text.
-      if (!where || !message.content || !isForBot(message, where)) return;
+      if (!where || !message.content) return;
+      if (!isForBot(message, where)) {
+        if (reads && where !== "dm") weighFollow(message, where);
+        return;
+      }
+      // Asked outright: a message of theirs still waiting is part of this.
+      clearTimeout(waiting.get(`${message.channelId}:${message.author.id}`));
+      waiting.delete(`${message.channelId}:${message.author.id}`);
       try {
         await answer(message, where);
       } catch (error) {
@@ -177,10 +288,22 @@ export function createChat(options: ChatOptions) {
       }
     },
 
-    /** Deletes exchanges older than a day, and forgets old rate-limit entries. Never throws: it runs on a timer. */
+    /** An edited message in a chat channel, as Discord sends it. */
+    edit(message: Message): void {
+      if (reads) buffer.edit(message.channelId, message.id, cleanQuestion(message.content, message.client.user.id));
+    },
+
+    /** Messages deleted in a channel leave what the chat remembers of it at once. */
+    forget(channelId: string, ids: readonly string[]): void {
+      buffer.forget(channelId, ids);
+    },
+
+    /** Deletes exchanges and messages older than a day, and forgets old rate-limit entries. Never throws: it runs on a timer. */
     purge(): void {
       const at = now();
       limits.sweep(at);
+      follows.sweep(at);
+      buffer.purge(at - MEMORY_MS);
       try {
         const deleted = store.purgeChatTurns(at - MEMORY_MS);
         if (deleted > 0) log.debug("chat memory purged", { deleted });
@@ -191,7 +314,28 @@ export function createChat(options: ChatOptions) {
     },
 
     status: (): ChatStatus => budget.status(now()),
+
+    /** Waits for the messages without a mention that are waiting or being answered; for tests and the eval. */
+    async settled(): Promise<void> {
+      while (waiting.size > 0 || running.size > 0) {
+        await Promise.all(running);
+        if (waiting.size > 0) await new Promise((resolve) => setTimeout(resolve, settleMs + 1));
+      }
+    },
+
+    /** Drops the messages still waiting, when the chat stops. */
+    stop(): void {
+      for (const timer of waiting.values()) clearTimeout(timer);
+      waiting.clear();
+    },
   };
 }
 
 export type Chat = ReturnType<typeof createChat>;
+
+/** A seen message as the model may see it: by display name, with the time and whom it answers. */
+function sayIt(seen: Seen, all: readonly Seen[], named: (id: string) => string): Said {
+  const replied = seen.replyTo === undefined ? undefined : all.find((other) => other.id === seen.replyTo);
+  const to = replied && (replied.self ? "kamu" : named(replied.author));
+  return { speaker: seen.self ? undefined : named(seen.author), text: seen.text, at: seen.at, replyTo: to };
+}
