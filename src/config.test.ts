@@ -4,6 +4,7 @@ import {
   DEFAULT_ANNOUNCE_INTERVAL_MINUTES,
   DEFAULT_CHAT_DAILY_LIMIT,
   DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
   DEFAULT_HEALTH_PORT,
   loadConfig,
 } from "./config.ts";
@@ -73,6 +74,7 @@ describe("loadConfig", () => {
       REMIND_PING_ROLE_ID: "777777777777777775",
       GEMINI_API_KEY: "gemini-key",
       GEMINI_MODEL: "gemini-3.1-flash-lite",
+      GEMINI_THINKING_LEVEL: "Medium",
       CHAT_CHANNEL_IDS: "888888888888888881, 888888888888888882,",
       CHAT_DMS: "True",
       CHAT_DAILY_LIMIT: "250",
@@ -96,6 +98,7 @@ describe("loadConfig", () => {
       chat: {
         apiKey: "gemini-key",
         model: "gemini-3.1-flash-lite",
+        thinkingLevel: "medium",
         channelIds: ["888888888888888881", "888888888888888882"],
         dms: true,
         dailyLimit: 250,
@@ -155,6 +158,7 @@ describe("loadConfig", () => {
       REMIND_PING_ROLE_ID: "@cohort",
       GEMINI_API_KEY: "secret looking 5",
       GEMINI_MODEL: "models/secret-looking-6?",
+      GEMINI_THINKING_LEVEL: "secret-looking-7",
       CHAT_CHANNEL_IDS: "888888888888888881,#bot-testing",
       CHAT_DMS: "on",
       CHAT_DAILY_LIMIT: "0",
@@ -181,6 +185,7 @@ describe("loadConfig", () => {
       "SITE_API_KEY contains a space",
       "GEMINI_API_KEY contains a space",
       "GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite",
+      "GEMINI_THINKING_LEVEL is not one of minimal, low, medium, high",
       "CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids",
       "CHAT_DMS is not true or false",
       "CHAT_DAILY_LIMIT is not a whole number from 1 to 10000",
@@ -207,10 +212,17 @@ describe("loadConfig", () => {
       expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel }).chat).toEqual({
         apiKey: "gemini-key",
         model: DEFAULT_GEMINI_MODEL,
+        thinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
         channelIds: [channel],
         dms: false,
         dailyLimit: DEFAULT_CHAT_DAILY_LIMIT,
       });
+    });
+
+    it("thinks at the low level unless told otherwise", () => {
+      expect(DEFAULT_GEMINI_THINKING_LEVEL).toBe("low");
+      expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "" }).chat?.thinkingLevel).toBe("low");
+      expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "minimal" }).chat?.thinkingLevel).toBe("minimal");
     });
 
     it("can answer DMs only", () => {

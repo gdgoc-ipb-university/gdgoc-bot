@@ -42,14 +42,20 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     return undefined;
   }
 
-  const model = options.model ?? createGemini({ apiKey: config.apiKey, model: config.model });
+  const model = options.model ?? createGemini({ apiKey: config.apiKey, model: config.model, thinkingLevel: config.thinkingLevel });
   const chat = createChat({ ...options, store, model, knowledge });
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
   chat.purge();
   const timer = setInterval(() => chat.purge(), PURGE_INTERVAL_MS);
   timer.unref();
-  log.info("chat on", { model: config.model, channelIds: config.channelIds, dms: config.dms, dailyLimit: config.dailyLimit });
+  log.info("chat on", {
+    model: config.model,
+    thinkingLevel: config.thinkingLevel,
+    channelIds: config.channelIds,
+    dms: config.dms,
+    dailyLimit: config.dailyLimit,
+  });
 
   return {
     status: () => chat.status(),

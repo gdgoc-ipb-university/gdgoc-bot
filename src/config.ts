@@ -74,6 +74,8 @@ export interface ChatConfig {
   /** A Google AI Studio key, sent as `x-goog-api-key`. */
   apiKey: string;
   model: string;
+  /** How much the model thinks before it answers (docs/decisions/0006-chat-thinks-at-a-low-level.md). */
+  thinkingLevel: ThinkingLevel;
   /** Channels the chat answers in; threads in them count too. */
   channelIds: readonly string[];
   dms: boolean;
@@ -83,6 +85,15 @@ export interface ChatConfig {
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const DEFAULT_CHAT_DAILY_LIMIT = 400;
+
+/** The thinking levels Google documents for gemini-3.5-flash-lite, whose own default is minimal. */
+export const THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
+export const DEFAULT_GEMINI_THINKING_LEVEL: ThinkingLevel = "low";
+
+export function isThinkingLevel(value: string): value is ThinkingLevel {
+  return (THINKING_LEVELS as readonly string[]).includes(value);
+}
 
 export interface SiteApiConfig {
   /** The Convex deployment's `.convex.site` origin, without a trailing slash. */
@@ -189,6 +200,8 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const geminiModel = optional("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL;
   // It becomes part of the request's path.
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(geminiModel)) problems.push("GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite");
+  const thinkingLevel = optional("GEMINI_THINKING_LEVEL")?.toLowerCase() ?? DEFAULT_GEMINI_THINKING_LEVEL;
+  if (!isThinkingLevel(thinkingLevel)) problems.push(`GEMINI_THINKING_LEVEL is not one of ${THINKING_LEVELS.join(", ")}`);
   const chatChannelIds = (optional("CHAT_CHANNEL_IDS") ?? "").split(",").map((id) => id.trim()).filter(Boolean);
   if (chatChannelIds.some((id) => !SNOWFLAKE.test(id))) problems.push("CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids");
   const dmSwitch = optional("CHAT_DMS")?.toLowerCase() ?? "false";
@@ -219,7 +232,14 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     remind,
     chat:
       chatWanted && geminiApiKey
-        ? { apiKey: geminiApiKey, model: geminiModel, channelIds: chatChannelIds, dms: dmSwitch === "true", dailyLimit }
+        ? {
+            apiKey: geminiApiKey,
+            model: geminiModel,
+            thinkingLevel: thinkingLevel as ThinkingLevel,
+            channelIds: chatChannelIds,
+            dms: dmSwitch === "true",
+            dailyLimit,
+          }
         : undefined,
   };
 }

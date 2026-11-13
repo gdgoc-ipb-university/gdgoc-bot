@@ -18,12 +18,12 @@ function setup(status: number, body: unknown, options: Partial<GeminiOptions> = 
     calls.push({ url, init });
     return new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
   });
-  return { model: createGemini({ apiKey: KEY, model: "gemini-3.5-flash-lite", fetch, ...options }), calls };
+  return { model: createGemini({ apiKey: KEY, model: "gemini-3.5-flash-lite", thinkingLevel: "low", fetch, ...options }), calls };
 }
 
 const answer = (parts: unknown[], extra: Record<string, unknown> = {}) => ({
   candidates: [{ content: { role: "model", parts }, finishReason: "STOP", ...extra }],
-  usageMetadata: { promptTokenCount: 2100, candidatesTokenCount: 40, totalTokenCount: 2140 },
+  usageMetadata: { promptTokenCount: 2100, candidatesTokenCount: 40, thoughtsTokenCount: 310, totalTokenCount: 2450 },
   modelVersion: "gemini-3.5-flash-lite",
 });
 
@@ -55,9 +55,16 @@ describe("createGemini", () => {
         { role: "model", parts: [{ text: "Hai!" }] },
         { role: "user", parts: [{ text: "<pesan>\nKapan final Tech League?\n</pesan>" }] },
       ],
-      generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS },
+      generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS, thinkingConfig: { thinkingLevel: "low" } },
     });
     expect(url).not.toContain(KEY);
+  });
+
+  it("leaves the thinking level to the model when none is set", async () => {
+    const { model, calls } = setup(200, answer([{ text: "Hai!" }]), { thinkingLevel: undefined });
+    await model.answer(REQUEST);
+    expect(JSON.parse(calls[0]?.init.body as string)).toMatchObject({ generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS } });
+    expect(calls[0]?.init.body).not.toContain("thinkingConfig");
   });
 
   it("returns the answer's text without thoughts, and its usage", async () => {
@@ -67,6 +74,7 @@ describe("createGemini", () => {
       finishReason: "STOP",
       promptTokens: 2100,
       answerTokens: 40,
+      thoughtTokens: 310,
     });
   });
 
