@@ -86,6 +86,7 @@ Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`
 - `CHAT_CHANNEL_IDS=1570312647302320218`: `#bot-testing` only, while `SITE_API_URL` is the development deployment's, so the chat's answers from staging data stay with staff. Add channels once the bot reads production.
 - `CHAT_DMS`: leave it out, or `false`, for the same reason. Set `true` once the bot reads production.
 - `GEMINI_MODEL` and `CHAT_DAILY_LIMIT`: only to change the model, or to follow the daily quota AI Studio shows for the project (the default 400 sits under 500).
+- `CHAT_FOLLOW`: leave it out. The chat then reads every message in its channels once **Message Content Intent** is on under **Bot** for the application in the Developer Portal ([ADR 0007](decisions/0007-chat-names-people-and-reads-its-channels.md)); until then it logs `the Message Content intent is off…` at start and reads only messages for it. Turn the intent on before you restart, or restart after. `false` stops the reading without touching the portal.
 - `GEMINI_THINKING_LEVEL`: leave it out for `low` ([ADR 0006](decisions/0006-chat-thinks-at-a-low-level.md)). `minimal` answers fastest, `medium` and `high` think longer and answer slower. A model that doesn't take the level answers every message with an error, so run `pnpm eval:chat` after changing either.
 
 In each chat channel the bot needs View Channel, Send Messages and Read Message History, which a reply needs, and Send Messages in Threads to answer in its threads.

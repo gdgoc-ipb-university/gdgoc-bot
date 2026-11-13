@@ -58,6 +58,7 @@ class FakeClient extends EventEmitter {
 async function setup(
   options: {
     put?: () => Promise<unknown>;
+    get?: () => Promise<unknown>;
     login?: () => Promise<string>;
     config?: Config;
     siteApi?: SiteApi;
@@ -69,7 +70,7 @@ async function setup(
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
   const client = new FakeClient();
   if (options.login) client.login.mockImplementation(options.login);
-  const rest = { put: vi.fn(options.put ?? (async () => [])) };
+  const rest = { put: vi.fn(options.put ?? (async () => [])), get: vi.fn(options.get ?? (async () => ({ flags: 0 }))) };
   const command: Command = { data: { name: "ping", description: "test" }, execute: vi.fn(async () => {}) };
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   const postsStateFile = join(await mkdtemp(join(tmpdir(), "bot-")), "posts.json");
@@ -256,6 +257,22 @@ describe("startBot with the chat", () => {
     await bot.stop();
     client.emit(Events.MessageCreate, fakeMessage().message);
     expect(answer).toHaveBeenCalledOnce();
+  });
+
+  it("reads its channels when the Developer Portal allows it, and asks Discord only when it may", async () => {
+    const allowed = await setup({ config: chatting, chatModel: fakeModel().model, get: async () => ({ flags: 1 << 18 }) });
+    await (await allowed.start()).stop();
+    expect(allowed.entries().find((entry) => entry.msg === "chat on")).toMatchObject({ reads: true });
+
+    const refused = await setup({ config: chatting, chatModel: fakeModel().model });
+    await (await refused.start()).stop();
+    expect(refused.entries().find((entry) => entry.msg === "chat on")).toMatchObject({ reads: false });
+    expect(refused.entries().find((entry) => entry.level === "warn")?.msg).toMatch(/^the Message Content intent is off/);
+
+    const off = await setup({ config: { ...chatting, chat: { ...CHAT_CONFIG, follow: false } }, chatModel: fakeModel().model });
+    await (await off.start()).stop();
+    expect(off.rest.get).not.toHaveBeenCalled();
+    expect(off.entries().find((entry) => entry.msg === "chat on")).toMatchObject({ reads: false });
   });
 
   it("runs without it when the store can't be opened", async () => {

@@ -3,11 +3,12 @@ import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi } from "../site/api.ts";
 import type { Store } from "../store/store.ts";
+import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { createBudget, createLimits, type ChatStatus } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
-import { buildRequest, cleanQuestion, type SiteData } from "./prompt.ts";
+import { buildRequest, cleanQuestion, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -36,6 +37,8 @@ export interface ChatOptions {
   store: Store;
   model: ChatModel;
   knowledge: Knowledge;
+  /** Reads every message in its channels, the Message Content intent being on (ADR 0007). */
+  reads?: boolean;
   log: Logger;
   now?: () => number;
 }
@@ -49,9 +52,27 @@ type Where = "channel" | "thread" | "dm";
  * who asked it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, log, now = Date.now } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now } = options;
   const limits = createLimits();
   const budget = createBudget(store, config.dailyLimit);
+  const buffer = createBuffer();
+
+  /** Keeps a message from a chat channel or thread, the bot's own included, to follow the conversation. */
+  function observe(message: Message, where: Where | undefined): void {
+    if (!reads || !where || where === "dm" || message.system || message.webhookId) return;
+    const self = message.author.id === message.client.user.id;
+    if (message.author.bot && !self) return;
+    const text = cleanQuestion(message.content, message.client.user.id);
+    if (!text) return;
+    buffer.add(message.channelId, {
+      id: message.id,
+      author: message.author.id,
+      self,
+      at: message.createdTimestamp,
+      replyTo: message.reference?.messageId ?? undefined,
+      text,
+    });
+  }
 
   /** Where the message is, when the chat may answer it there; undefined otherwise. */
   function placeOf(message: Message): Where | undefined {
@@ -124,14 +145,18 @@ export function createChat(options: ChatOptions) {
 
     if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
     const conversation = message.channelId;
-    const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS);
+    // What the channel said lately, when the bot reads it; the stored exchanges from before that.
+    const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => other.id !== message.id);
+    const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
+    const said = [...turns.map((turn) => turn.answer), ...seen.filter((other) => other.self).map((other) => other.text)];
     const [site, repliedTo, named] = await Promise.all([
       readSite(),
-      repliedText(message, turns.map((turn) => turn.answer)),
-      nameSpeakers(message, turns.map((turn) => turn.speaker)),
+      repliedText(message, said),
+      nameSpeakers(message, [...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)]),
     ]);
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
-    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, asker: named(message.author.id), question, repliedTo });
+    const context = seen.map((other) => sayIt(other, seen, named));
+    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, context, reads, asker: named(message.author.id), question, repliedTo });
 
     let result: ModelAnswer;
     try {
@@ -173,8 +198,9 @@ export function createChat(options: ChatOptions) {
 
   return {
     async handle(message: Message): Promise<void> {
-      if (message.author.bot || message.system || message.webhookId) return;
       const where = placeOf(message);
+      observe(message, where);
+      if (message.author.bot || message.system || message.webhookId) return;
       // Without the message content intent, a message that isn't for the bot arrives without text.
       if (!where || !message.content || !isForBot(message, where)) return;
       try {
@@ -185,10 +211,21 @@ export function createChat(options: ChatOptions) {
       }
     },
 
-    /** Deletes exchanges older than a day, and forgets old rate-limit entries. Never throws: it runs on a timer. */
+    /** An edited message in a chat channel, as Discord sends it. */
+    edit(message: Message): void {
+      if (reads) buffer.edit(message.channelId, message.id, cleanQuestion(message.content, message.client.user.id));
+    },
+
+    /** Messages deleted in a channel leave what the chat remembers of it at once. */
+    forget(channelId: string, ids: readonly string[]): void {
+      buffer.forget(channelId, ids);
+    },
+
+    /** Deletes exchanges and messages older than a day, and forgets old rate-limit entries. Never throws: it runs on a timer. */
     purge(): void {
       const at = now();
       limits.sweep(at);
+      buffer.purge(at - MEMORY_MS);
       try {
         const deleted = store.purgeChatTurns(at - MEMORY_MS);
         if (deleted > 0) log.debug("chat memory purged", { deleted });
@@ -203,3 +240,10 @@ export function createChat(options: ChatOptions) {
 }
 
 export type Chat = ReturnType<typeof createChat>;
+
+/** A seen message as the model may see it: by display name, with the time and whom it answers. */
+function sayIt(seen: Seen, all: readonly Seen[], named: (id: string) => string): Said {
+  const replied = seen.replyTo === undefined ? undefined : all.find((other) => other.id === seen.replyTo);
+  const to = replied && (replied.self ? "kamu" : named(replied.author));
+  return { speaker: seen.self ? undefined : named(seen.author), text: seen.text, at: seen.at, replyTo: to };
+}
