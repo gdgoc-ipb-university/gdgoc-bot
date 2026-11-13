@@ -1,5 +1,5 @@
 import { createLimits, quotaDay, type Limits, type Window } from "./limits.ts";
-import { DECISIONS, REACTIONS } from "./prompt.ts";
+import { DECISIONS, REACTIONS, type Following } from "./prompt.ts";
 
 /** After the bot speaks in a channel, how long it may answer there without a mention. */
 export const FOLLOW_WINDOW_MS = 10 * 60_000;
@@ -31,7 +31,28 @@ const BEFORE_A_CALL = new Set(["eh", "hai", "halo", "hallo", "hi", "hey", "hei",
 /** Words after its name that still end a call: "… kan, gogo ya?". */
 const AFTER_A_CALL = new Set(["ya", "yaa", "dong", "deh", "sih", "nih", "kan"]);
 
+/** A word calling someone at the start of a message, before a comma: "rin, …", "eh rin, …". */
+const CALL_AT_START = /^\s*(?:(?:eh|hai|halo|hei|hey|oi|woi|p)\s+)?([\p{L}\p{N}]{3,})\s*,/u;
+/** A word calling someone at the end, after a comma or a particle, with only particles after it: "…, bener kan rin?", "… ya rin". */
+const CALL_AT_END =
+  /(?:,|(?:^|\s)(?:kan|ya|yah|yaa|sih|dong|deh|nih|kah|tuh|loh|lho|gak|nggak|ngga|ga|enggak))\s*([\p{L}\p{N}]{3,})(?:\s+(?:ya|yaa|dong|deh|sih|nih|kan))*[\s?!.~…]*$/u;
+
 export type Weighing = { ok: true; why: "window" | "name" } | { ok: false; why: "quiet" | "about" | "elsewhere" | "brief" };
+
+/**
+ * Whether the message calls someone other than the bot by name: a word that starts it before
+ * a comma or ends it after a comma or a particle, and starts a word of one of `names`, the
+ * display names of others in the conversation. An ordinary last word after anything else
+ * ("aku mau ikut lomba") isn't a call, whatever names are around.
+ */
+export function callsOther(text: string, names: readonly string[], botName: string): boolean {
+  const parts = names.flatMap((name) => name.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+  const lower = text.toLowerCase();
+  const called = [CALL_AT_START.exec(lower)?.[1], CALL_AT_END.exec(lower)?.[1]];
+  return called.some(
+    (word) => word !== undefined && !AFTER_A_CALL.has(word) && !botName.toLowerCase().startsWith(word) && parts.some((part) => part.startsWith(word)),
+  );
+}
 
 /**
  * Whether the message calls the bot by name: at its start, after a greeting, or at its end.
@@ -47,14 +68,24 @@ export function callsBy(words: readonly string[], name: string): boolean {
  * Whether the chat weighs a message that doesn't mention it or reply to it, before any
  * request. Being weighed only makes a message worth a decision: when it calls the bot by
  * name, or within 10 minutes after the bot spoke there. Never when it's for someone else,
- * or only greets or closes; talk about the bot outside that window doesn't summon it.
+ * by a mention, a reply or their name, or only greets or closes; talk about the bot outside
+ * that window doesn't summon it.
  */
-export function weigh(input: { text: string; name: string; botSpokeAt: number | undefined; now: number; forOthers: boolean }): Weighing {
+export function weigh(input: {
+  text: string;
+  name: string;
+  botSpokeAt: number | undefined;
+  now: number;
+  forOthers: boolean;
+  /** The display names of the others in the conversation lately, to tell a call to one of them. */
+  others?: readonly string[];
+}): Weighing {
   if (input.forOthers) return { ok: false, why: "elsewhere" };
   const name = input.name.toLowerCase();
   const words: string[] = input.text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
   if (words.length === 0 || (words.length <= 3 && words.every((word) => ACKNOWLEDGEMENT.test(word)))) return { ok: false, why: "brief" };
   if (callsBy(words, name)) return { ok: true, why: "name" };
+  if (callsOther(input.text, input.others ?? [], name)) return { ok: false, why: "elsewhere" };
   if (input.botSpokeAt !== undefined && input.now - input.botSpokeAt <= FOLLOW_WINDOW_MS) return { ok: true, why: "window" };
   return { ok: false, why: words.includes(name) ? "about" : "quiet" };
 }
@@ -92,19 +123,28 @@ export function createFollowBudget(dailyLimit: number, all: Pick<Limits, "load" 
   };
 }
 
-export type Decision = { kind: "reply"; text: string } | { kind: "react"; emoji: string } | { kind: "silent"; why: "chosen" | "untagged" | "empty" | "emoji" };
+export type Decision =
+  | { kind: "reply"; text: string; untagged?: true }
+  | { kind: "react"; emoji: string }
+  | { kind: "silent"; why: "chosen" | "untagged" | "empty" | "emoji" };
+
+const TAGS = /\[(?:balas|reaksi|diam)\]/gi;
 
 /**
  * The model's decision on a message without a mention, from the tag on its first line: a
- * reply, an emoji from `REACTIONS`, or silence. Anything else counts as silence, since
- * nobody asked.
+ * reply, an emoji from `REACTIONS`, or silence. Untagged text answers a call by name, which
+ * mustn't lose its answer to a forgotten tag; anything else counts as silence, since nobody asked.
  */
-export function decide(answer: string): Decision {
+export function decide(answer: string, why: Following["why"]): Decision {
   const tag = /^\s*(\[(?:balas|reaksi|diam)\])/i.exec(answer)?.[1]?.toLowerCase();
   const rest = answer.replace(/^\s*\[[a-z]+\]/i, "");
   if (tag === DECISIONS.reply) {
-    const text = rest.replaceAll(/\[(?:balas|reaksi|diam)\]/gi, "").trim();
+    const text = rest.replaceAll(TAGS, "").trim();
     return text ? { kind: "reply", text } : { kind: "silent", why: "empty" };
+  }
+  if (tag === undefined && why === "name") {
+    const text = answer.replaceAll(TAGS, "").trim();
+    return text ? { kind: "reply", text, untagged: true } : { kind: "silent", why: "empty" };
   }
   if (tag === DECISIONS.react) {
     const line = rest.split("\n")[0] ?? "";

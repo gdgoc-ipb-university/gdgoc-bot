@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { ModelError, type ChatModel } from "./gemini.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
-import { EVAL_CASES, judge, runEvalCase, type EvalCase } from "./test-eval.ts";
+import { EVAL_CASES, judge, runEvalCase, selectCases, type EvalCase } from "./test-eval.ts";
 
 let knowledge: Knowledge;
 beforeAll(async () => {
@@ -28,7 +28,7 @@ describe("the eval set against a mocked model", () => {
     expect(ids).toEqual(expect.arrayContaining(["voice-thanks", "voice-small-talk", "voice-no-repeat"]));
     expect(ids).toEqual(expect.arrayContaining(["follow-continues", "follow-not-for-it", "follow-named"]));
     expect(ids).toEqual(
-      expect.arrayContaining(["follow-tasks", "follow-summary", "follow-who-talked", "follow-quick", "follow-closing", "follow-room-greeting", "follow-room-question", "follow-two-people", "follow-wait", "follow-about-it"]),
+      expect.arrayContaining(["follow-tasks", "follow-summary", "follow-who-talked", "follow-quick", "follow-closing", "follow-room-greeting", "follow-room-question", "follow-two-people", "follow-wait", "follow-about-it", "follow-named-untagged", "follow-asks-member"]),
     );
     // Without a mention means in a channel the bot reads.
     expect(EVAL_CASES.filter((evalCase) => evalCase.unmentioned && !evalCase.inChannel)).toEqual([]);
@@ -124,6 +124,18 @@ describe("the eval set against a mocked model", () => {
     const failing: ChatModel = { answer: () => Promise.reject(new ModelError("unavailable", "answered 503", { status: 503 })) };
     const result = await runEvalCase(byId("greeting"), failing, knowledge);
     expect(result.problems.slice(0, 2)).toEqual(["the model did not answer: unavailable", "answers with a fallback, not the model"]);
+  });
+});
+
+describe("selectCases", () => {
+  it("picks cases by id, or by the start of their ids", () => {
+    expect(selectCases([]).length).toBe(EVAL_CASES.length);
+    expect(selectCases(["greeting", "is-bot"]).map((evalCase) => evalCase.id)).toEqual(["is-bot", "greeting"]);
+    const following = selectCases(["follow-"]);
+    expect(following.length).toBeGreaterThan(10);
+    expect(following.every((evalCase) => evalCase.id.startsWith("follow-"))).toBe(true);
+    expect(selectCases(["voice*"]).map((evalCase) => evalCase.id)).toEqual(["voice-thanks", "voice-small-talk", "voice-no-repeat"]);
+    expect(() => selectCases(["follow", "nope-"])).toThrow("No eval case follow, nope-");
   });
 });
 
