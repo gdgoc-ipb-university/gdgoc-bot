@@ -79,6 +79,11 @@ export interface ChatConfig {
   /** Channels the chat answers in; threads in them count too. */
   channelIds: readonly string[];
   dms: boolean;
+  /**
+   * Reads every message in the chat channels, when Discord allows it (ADR 0007), to follow
+   * their conversations. Off, it reads only messages for the bot.
+   */
+  follow: boolean;
   /** Requests to the model per quota day, kept under the free tier's daily quota. */
   dailyLimit: number;
 }
@@ -206,6 +211,8 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (chatChannelIds.some((id) => !SNOWFLAKE.test(id))) problems.push("CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids");
   const dmSwitch = optional("CHAT_DMS")?.toLowerCase() ?? "false";
   if (dmSwitch !== "true" && dmSwitch !== "false") problems.push("CHAT_DMS is not true or false");
+  const followSwitch = optional("CHAT_FOLLOW")?.toLowerCase() ?? "true";
+  if (followSwitch !== "true" && followSwitch !== "false") problems.push("CHAT_FOLLOW is not true or false");
   const limit = optional("CHAT_DAILY_LIMIT");
   const dailyLimit = limit === undefined ? DEFAULT_CHAT_DAILY_LIMIT : Number(limit);
   if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 10_000) {
@@ -238,6 +245,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             thinkingLevel: thinkingLevel as ThinkingLevel,
             channelIds: chatChannelIds,
             dms: dmSwitch === "true",
+            follow: followSwitch === "true",
             dailyLimit,
           }
         : undefined,

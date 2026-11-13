@@ -77,6 +77,7 @@ describe("loadConfig", () => {
       GEMINI_THINKING_LEVEL: "Medium",
       CHAT_CHANNEL_IDS: "888888888888888881, 888888888888888882,",
       CHAT_DMS: "True",
+      CHAT_FOLLOW: "FALSE",
       CHAT_DAILY_LIMIT: "250",
     });
     expect(config).toMatchObject({
@@ -101,6 +102,7 @@ describe("loadConfig", () => {
         thinkingLevel: "medium",
         channelIds: ["888888888888888881", "888888888888888882"],
         dms: true,
+        follow: false,
         dailyLimit: 250,
       },
     });
@@ -161,6 +163,7 @@ describe("loadConfig", () => {
       GEMINI_THINKING_LEVEL: "secret-looking-7",
       CHAT_CHANNEL_IDS: "888888888888888881,#bot-testing",
       CHAT_DMS: "on",
+      CHAT_FOLLOW: "maybe",
       CHAT_DAILY_LIMIT: "0",
     };
     const problems = problemsOf(env);
@@ -188,6 +191,7 @@ describe("loadConfig", () => {
       "GEMINI_THINKING_LEVEL is not one of minimal, low, medium, high",
       "CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids",
       "CHAT_DMS is not true or false",
+      "CHAT_FOLLOW is not true or false",
       "CHAT_DAILY_LIMIT is not a whole number from 1 to 10000",
     ]);
     expect(problems.join(" ")).not.toMatch(/secret.looking|test-token-value/);
@@ -215,6 +219,7 @@ describe("loadConfig", () => {
         thinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
         channelIds: [channel],
         dms: false,
+        follow: true,
         dailyLimit: DEFAULT_CHAT_DAILY_LIMIT,
       });
     });

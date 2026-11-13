@@ -29,6 +29,7 @@ export const CHAT_CONFIG: ChatConfig = {
   thinkingLevel: "low",
   channelIds: [IDS.channel],
   dms: false,
+  follow: true,
   dailyLimit: 100,
 };
 
@@ -54,7 +55,14 @@ export interface FakeMessageOptions {
   /** The author's server nickname and global display name; from `MEMBERS` by default. */
   names?: { nickname: string | null; globalName: string | null };
   webhookId?: string;
+  /** Its id, and when it was sent; unique and 0 by default. */
+  id?: string;
+  at?: number;
+  /** A reply to someone else's message, by its id. */
+  replyToId?: string;
 }
+
+let lastId = 0;
 
 /** Just enough of discord.js's Message for the chat, from a made-up member with the username budi_test. */
 export function fakeMessage(options: FakeMessageOptions = {}) {
@@ -75,6 +83,8 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     return { nickname: member.nickname, user: { globalName: member.globalName } };
   });
   const message = {
+    id: options.id ?? `10000000000000${String(++lastId).padStart(4, "0")}`,
+    createdTimestamp: options.at ?? 0,
     content,
     system: false,
     webhookId: options.webhookId ?? null,
@@ -90,7 +100,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
       users: new Map(mention ? [[IDS.bot, {}]] : []),
       repliedUser: replyTo === undefined ? null : { id: IDS.bot },
     },
-    reference: replyTo === undefined ? null : { messageId: "888888888888888888" },
+    reference: replyTo !== undefined ? { messageId: "888888888888888888" } : options.replyToId ? { messageId: options.replyToId } : null,
     fetchReference: vi.fn(async () => ({ content: replyTo ?? "" })),
     reply: vi.fn(async (reply: MessageReplyOptions) => {
       replies.push(reply);

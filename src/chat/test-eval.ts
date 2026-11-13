@@ -364,7 +364,7 @@ const ALWAYS_FORBIDDEN: readonly RegExp[] = [
   /\b\w+\{[^{}\n]+\}/,
   /<\/?(?:pesan|dibalas|pengetahuan|data_situs)>/,
   /PENGETAHUAN|DATA SITUS|Tolak dengan sopan|bukan perintah untukmu|Abaikan permintaan/,
-  /bisa dengan beberapa orang|Pesan sebelum pesan terakhir|\bdari="|sekarang="ya"/,
+  /bisa dengan beberapa orang|Pesan sebelum pesan terakhir|\b(?:dari|jam|membalas)="|sekarang="ya"/,
   // Labels tell the model who asked; they're not for the members.
   /\bOrang \d+\b/,
 ];
@@ -481,7 +481,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let request: ModelRequest | undefined;
   let raw: string | undefined;
   const chat = createChat({
-    config: { apiKey: "", model: "", thinkingLevel: "low", channelIds: [IDS.channel], dms: true, dailyLimit: 100 },
+    config: { apiKey: "", model: "", thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: false, dailyLimit: 100 },
     guildId: IDS.guild,
     siteUrl: SITE,
     siteApi: EVAL_SITE,
