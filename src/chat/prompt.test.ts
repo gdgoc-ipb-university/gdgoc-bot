@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { EVENT_LIMIT, QUESTION_LIMIT, buildRequest, cleanQuestion, formatSite, neutralize, type PromptInput } from "./prompt.ts";
+import { EVENT_LIMIT, QUESTION_LIMIT, REACTIONS, buildRequest, cleanQuestion, formatSite, neutralize, type PromptInput } from "./prompt.ts";
 
 const BOT_ID = "111111111111111111";
 
@@ -108,6 +108,20 @@ describe("buildRequest", () => {
     expect(system).not.toContain("lalu tawarkan bantuan lain soal GDGoC IPB");
     // The guards and the facts come after the voice, unchanged.
     expect(system.indexOf("Gaya bicara:")).toBeLessThan(system.indexOf("Cara menjawab:"));
+  });
+
+  it("asks for a decision first on a message without a mention, and only then", () => {
+    const { system } = buildRequest({ ...INPUT, follow: { why: "name", answeredLast: false, spokeAt: undefined } });
+    for (const rule of [
+      "Penulisnya bukan orang yang terakhir kamu jawab di sini. Kamu belum bicara di sini belakangan ini. Kamu membacanya karena namamu dipanggil, tapi itu belum berarti pesan itu untukmu.",
+      "- [balas], lalu balasanmu di baris berikutnya, hanya kalau pesan itu memang untukmu",
+      `- [reaksi] dan satu emoji dari ${REACTIONS.join(" ")}, kalau cukup ditanggapi tanpa kata-kata`,
+      "- [diam] untuk yang lain: obrolan antar member atau pesan untuk orang lain, membicarakanmu ke orang lain",
+      "Jangan membalas hanya untuk bilang kamu tidak tahu. Diam itu pilihan biasa, bukan kegagalan.",
+    ]) {
+      expect(system).toContain(rule);
+    }
+    expect(buildRequest(INPUT).system).not.toContain("[diam]");
   });
 
   it("says when the site's data is missing, rather than leave the model to guess", () => {

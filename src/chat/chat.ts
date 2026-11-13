@@ -3,13 +3,13 @@ import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi } from "../site/api.ts";
 import type { Store } from "../store/store.ts";
-import { FOLLOW_WINDOW_MS, SETTLE_MS, createFollowBudget, weigh } from "./attention.ts";
+import { FOLLOW_WINDOW_MS, SETTLE_MS, createFollowBudget, decide, weigh } from "./attention.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { createBudget, createLimits, type ChatStatus } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
-import { SILENT, buildRequest, cleanQuestion, type Said, type SiteData } from "./prompt.ts";
+import { buildRequest, cleanQuestion, type Following, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -175,6 +175,7 @@ export function createChat(options: ChatOptions) {
       const requests = budget.status(startedAt).requests;
       // Talking on with the bot, rather than joining in: the bot's last answer there was theirs.
       const answeredLast = store.chatTurns(message.channelId, startedAt - FOLLOW_WINDOW_MS, 1)[0]?.speaker === message.author.id;
+      const spokeAt = buffer.recent(message.channelId, startedAt - FOLLOW_WINDOW_MS).findLast((seen) => seen.self)?.at;
       if (!question || !follows.take(message.author.id, message.channelId, startedAt, requests, answeredLast)) {
         log.info("chat let a message pass", { where, why: "budget" });
         return;
@@ -184,7 +185,7 @@ export function createChat(options: ChatOptions) {
         log.info("chat let a message pass", { where, why: spend.reason });
         return;
       }
-      return ask(message, where, startedAt, question, followed);
+      return ask(message, where, startedAt, question, { why: followed, answeredLast, spokeAt });
     }
 
     const allowance = limits.take(message.author.id, message.channelId, startedAt);
@@ -208,7 +209,8 @@ export function createChat(options: ChatOptions) {
     return ask(message, where, startedAt, question);
   }
 
-  async function ask(message: Message, where: Where, startedAt: number, question: string, followed?: Followed): Promise<void> {
+  async function ask(message: Message, where: Where, startedAt: number, question: string, following?: Following): Promise<void> {
+    const followed = following?.why;
     const name = message.client.user.displayName;
     const conversation = message.channelId;
     // What the channel said lately, when the bot reads it; the stored exchanges from before that.
@@ -222,7 +224,7 @@ export function createChat(options: ChatOptions) {
     ]);
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
     const context = seen.map((other) => sayIt(other, seen, named));
-    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, context, reads, follow: followed !== undefined, asker: named(message.author.id), question, repliedTo });
+    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, context, reads, follow: following, asker: named(message.author.id), question, repliedTo });
 
     let result: ModelAnswer;
     try {
@@ -239,15 +241,27 @@ export function createChat(options: ChatOptions) {
       }
       return;
     }
-    // Silence is an answer too, when nobody asked; never posted, whatever else came with it.
-    if (result.text.includes(SILENT)) {
-      log.info("chat stayed silent", { where, followed, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens });
+    // Nobody asked, so the model decided first: a reply, an emoji, or silence, which is never posted.
+    const usage = { ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
+    const decision = following ? decide(result.text) : { kind: "reply" as const, text: result.text };
+    if (decision.kind === "silent") {
+      log.info("chat stayed silent", { where, followed, why: decision.why, ...usage });
+      return;
+    }
+    if (decision.kind === "react") {
+      await message.react(decision.emoji).catch((error: unknown) => log.warn("could not react", { where, error }));
+      log.info("chat reacted", { where, followed, emoji: decision.emoji, ...usage });
       return;
     }
 
     // An answer cut by the token limit says so, rather than stop mid-sentence without a sign.
-    const raw = result.finishReason === "MAX_TOKENS" ? `${result.text}…` : result.text;
-    const text = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site)) ?? CHAT_TEXT.blocked;
+    const raw = result.finishReason === "MAX_TOKENS" ? `${decision.text}…` : decision.text;
+    const cleaned = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site));
+    if (!cleaned && following) {
+      log.info("chat stayed silent", { where, followed, why: "empty", ...usage });
+      return;
+    }
+    const text = cleaned ?? CHAT_TEXT.blocked;
     await reply(message, text);
     try {
       store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
@@ -264,7 +278,7 @@ export function createChat(options: ChatOptions) {
       promptTokens: result.promptTokens,
       answerTokens: result.answerTokens,
       thoughtTokens: result.thoughtTokens,
-      changed: text !== result.text,
+      changed: text !== decision.text,
     });
   }
 

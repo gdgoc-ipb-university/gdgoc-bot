@@ -275,9 +275,10 @@ describe("answering without a mention", () => {
   const gogo = (content: string, at: number) => ({ content, mention: false, author: { id: IDS.bot, bot: true }, at });
   const said = (fake: { replies: { content?: string }[] }) => fake.replies.map((reply) => reply.content);
 
-  /** A chat that answered a mention and saw its own answer, a minute ago. */
+  /** A chat that answered a mention and saw its own answer, a minute ago; later answers are replies unless tagged. */
   async function talking(answers: FakeAnswer[], settleMs = 0, config: Partial<typeof CHAT_CONFIG> = {}) {
-    const chat = setup({ reads: true, settleMs, answers: ["Finalnya 17 Januari.", ...answers], config });
+    const decided = answers.map((answer) => (typeof answer === "string" && !answer.startsWith("[") ? `[balas]\n${answer}` : answer));
+    const chat = setup({ reads: true, settleMs, answers: ["Finalnya 17 Januari.", ...decided], config });
     await chat.send({ content: `<@${IDS.bot}> kapan final?` });
     await chat.send(gogo("Finalnya 17 Januari.", chat.now()));
     chat.advance(60_000);
@@ -319,6 +320,42 @@ describe("answering without a mention", () => {
     expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["budget"]);
   });
 
+  it("tells the model who wrote it to the bot, and asks it to decide first", async () => {
+    const { send, chat, requests, advance } = await talking(["[diam]", "[diam]"]);
+    await send({ content: "online kan?", mention: false });
+    await chat.settled();
+    advance(40_000);
+    await send({ content: "rin, nanti jadi?", mention: false, author: { id: IDS.other } });
+    await chat.settled();
+    expect(requests[1]?.system).toContain("Penulisnya orang yang terakhir kamu jawab di sini. Kamu terakhir bicara di sini sekitar 1 menit lalu. Kamu membacanya karena kamu baru bicara di sini");
+    expect(requests[2]?.system).toContain("Penulisnya bukan orang yang terakhir kamu jawab di sini.");
+    expect(requests[0]?.system).not.toContain("Putuskan dulu");
+  });
+
+  it("reacts with the emoji the model chose, posting and keeping nothing else", async () => {
+    const { send, chat, entries, store } = await talking(["[reaksi] 👍"]);
+    const fake = await send({ content: "wkwk oke, aku makan siang dulu", mention: false });
+    await chat.settled();
+    expect(fake.reactions).toEqual(["👍"]);
+    expect(fake.replies).toEqual([]);
+    expect(entries().find((entry) => entry.msg === "chat reacted")).toMatchObject({ followed: "window", emoji: "👍" });
+    expect(store.chatTurns(IDS.channel, 0, 10)).toHaveLength(1);
+  });
+
+  it.each<[string, FakeAnswer, string]>([
+    // As the model gives it, untouched by the helper's tagging.
+    ["an answer without a decision", { text: "Silakan makan siang ya!", finishReason: "STOP" }, "untagged"],
+    ["an emoji off the list", "[reaksi] 🖕", "emoji"],
+    ["a reply that cleaning empties", "[balas]\nhttps://evil.example", "empty"],
+  ])("stays silent on %s, rather than post something nobody asked for", async (_, answer, why) => {
+    const { send, chat, entries } = await talking([answer]);
+    const fake = await send({ content: "oke deh, aku makan siang dulu ya", mention: false });
+    await chat.settled();
+    expect(fake.replies).toEqual([]);
+    expect(fake.reactions).toEqual([]);
+    expect(entries().find((entry) => entry.msg === "chat stayed silent")).toMatchObject({ why });
+  });
+
   it("stays silent when the model says so, posting and keeping nothing", async () => {
     const { send, chat, entries, store } = await talking(["[diam]"]);
     const fake = await send({ content: "rin nanti malam jadi nugas?", mention: false, author: { id: IDS.other } });
@@ -329,7 +366,7 @@ describe("answering without a mention", () => {
   });
 
   it("answers its name without having spoken", async () => {
-    const { send, chat, entries } = setup({ reads: true, settleMs: 0 });
+    const { send, chat, entries } = setup({ reads: true, settleMs: 0, answers: ["[balas]\nFinal daring 17 Januari 2027."] });
     expect(said(await send({ content: "gogo, final Tech League kapan?", mention: false }))).toEqual([]);
     await chat.settled();
     expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ followed: "name" });

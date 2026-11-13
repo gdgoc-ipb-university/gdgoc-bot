@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FOLLOW_ROOM, FOLLOW_WINDOW_MS, createFollowBudget, weigh, type Weighing } from "./attention.ts";
+import { FOLLOW_ROOM, FOLLOW_WINDOW_MS, createFollowBudget, decide, weigh, type Decision, type Weighing } from "./attention.ts";
 import { createLimits, nextQuotaDay } from "./limits.ts";
 
 describe("weigh", () => {
@@ -75,5 +75,22 @@ describe("createFollowBudget", () => {
     expect(follows.take("a", "c1", at + 14_000, 5, true)).toBe(true);
     expect(follows.take("a", "c1", at + 120_000, 0, true)).toBe(false);
     expect(follows.take("a", "c1", nextQuotaDay(at), 0, true)).toBe(true);
+  });
+});
+
+describe("decide", () => {
+  it.each<[string, Decision]>([
+    ["[balas]\nIya, daring kok.", { kind: "reply", text: "Iya, daring kok." }],
+    ["  [BALAS] Iya, daring.", { kind: "reply", text: "Iya, daring." }],
+    ["[balas]\nOke, nanti aku bantu. [diam]", { kind: "reply", text: "Oke, nanti aku bantu." }],
+    ["[reaksi] 🙏", { kind: "react", emoji: "🙏" }],
+    ["[reaksi] ❤", { kind: "react", emoji: "❤️" }],
+    ["[reaksi]", { kind: "silent", why: "emoji" }],
+    ["[reaksi] 🖕", { kind: "silent", why: "emoji" }],
+    ["[diam]", { kind: "silent", why: "chosen" }],
+    ["[balas]\n", { kind: "silent", why: "empty" }],
+    ["Halo! Ada yang bisa aku bantu?", { kind: "silent", why: "untagged" }],
+  ])("reads %j", (answer, decision) => {
+    expect(decide(answer)).toEqual(decision);
   });
 });

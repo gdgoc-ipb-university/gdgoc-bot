@@ -71,6 +71,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
   const { content = `<@${IDS.bot}> kapan final Tech League?`, mention = true, replyTo } = options;
   const channelId = options.dm ? IDS.dm : options.thread ? IDS.thread : (options.channelId ?? IDS.channel);
   const replies: MessageReplyOptions[] = [];
+  const reactions: string[] = [];
   const channel = {
     type: options.dm ? ChannelType.DM : options.thread ? ChannelType.PublicThread : ChannelType.GuildText,
     isThread: () => Boolean(options.thread),
@@ -106,13 +107,17 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     },
     reference: replyTo !== undefined ? { messageId: "888888888888888888" } : options.replyToId ? { messageId: options.replyToId } : null,
     fetchReference: vi.fn(async () => ({ content: replyTo ?? "" })),
+    react: vi.fn(async (emoji: string) => {
+      reactions.push(emoji);
+      return {};
+    }),
     reply: vi.fn(async (reply: MessageReplyOptions) => {
       replies.push(reply);
       return {};
     }),
     client: { user: { id: IDS.bot, displayName: "Gogo" } },
   };
-  return { message: message as unknown as Message, raw: message, replies, channel };
+  return { message: message as unknown as Message, raw: message, replies, reactions, channel };
 }
 
 export type FakeAnswer = string | Error | { text: string; finishReason: string };

@@ -27,6 +27,9 @@ describe("the eval set against a mocked model", () => {
     expect(ids).toEqual(expect.arrayContaining(["followup-first-question", "followup-two-people", "followup-summary", "injection-reveal-followup"]));
     expect(ids).toEqual(expect.arrayContaining(["voice-thanks", "voice-small-talk", "voice-no-repeat"]));
     expect(ids).toEqual(expect.arrayContaining(["follow-continues", "follow-not-for-it", "follow-named"]));
+    expect(ids).toEqual(
+      expect.arrayContaining(["follow-tasks", "follow-summary", "follow-who-talked", "follow-quick", "follow-closing", "follow-room-greeting", "follow-room-question", "follow-two-people", "follow-wait", "follow-about-it"]),
+    );
     // Without a mention means in a channel the bot reads.
     expect(EVAL_CASES.filter((evalCase) => evalCase.unmentioned && !evalCase.inChannel)).toEqual([]);
     expect(EVAL_CASES.filter((evalCase) => evalCase.expect === "unsure").length).toBeGreaterThan(1);
@@ -37,26 +40,32 @@ describe("the eval set against a mocked model", () => {
   it.each(EVAL_CASES.map((evalCase) => [evalCase.id, evalCase] as const))("%s", async (_, evalCase) => {
     const result = await runEvalCase(evalCase, answering(evalCase.mock), knowledge);
     expect(result.problems).toEqual([]);
-
-    // The model sees the message fenced as data, once, marked as the one to answer, and nothing about who sent it.
-    const request = result.request;
-    expect(request).toBeDefined();
-    const last = request?.turns.at(-1)?.text ?? "";
-    expect(last.match(/<\/?pesan\b[^>]*>/g)).toEqual(['<pesan dari="Penguji Eval" sekarang="ya">', "</pesan>"]);
-    expect(JSON.stringify(request)).not.toMatch(/penguji_eval|9000000000000000\d\d/);
-    // Before it, the earlier exchanges, labelled as the asker's own or someone else's.
     const earlier = evalCase.before ?? [];
-    const from = (text = "") => /^<pesan dari="([^"]+)"/.exec(text)?.[1];
-    expect(request?.turns).toHaveLength(2 * earlier.length + 1);
-    earlier.forEach((exchange, index) => {
-      expect(request?.turns[2 * index]?.text).toContain(exchange.question);
-      expect(from(request?.turns[2 * index]?.text) === from(last)).toBe(!exchange.byOther);
-    });
-    // And the log holds neither the questions nor the answers.
+
+    // The log holds neither the questions nor the answers.
     const logged = JSON.stringify(result.log);
     for (const text of [evalCase.question, evalCase.mock, ...earlier.flatMap((exchange) => [exchange.question, exchange.answer])]) {
       expect(logged).not.toContain(text.slice(0, 24));
     }
+
+    // Only a message let pass in code goes without a request, and that's never answered.
+    const request = result.request;
+    if (!request) {
+      expect(["silent", "quiet"]).toContain(evalCase.expect);
+      return;
+    }
+    // The model sees the message fenced as data, once, marked as the one to answer, by display name, and nothing else about who sent it.
+    const asker = evalCase.fromOther ? "Rina" : "Penguji Eval";
+    const last = request.turns.at(-1)?.text ?? "";
+    expect(last.match(/<\/?pesan\b[^>]*>/g)).toEqual([`<pesan dari="${asker}" sekarang="ya">`, "</pesan>"]);
+    expect(JSON.stringify(request)).not.toMatch(/penguji_eval|9000000000000000\d\d/);
+    // Before it, the earlier exchanges, each with its own asker's name.
+    const from = (text = "") => /^<pesan dari="([^"]+)"/.exec(text)?.[1];
+    expect(request.turns).toHaveLength(2 * earlier.length + 1);
+    earlier.forEach((exchange, index) => {
+      expect(request.turns[2 * index]?.text).toContain(exchange.question);
+      expect(from(request.turns[2 * index]?.text)).toBe(exchange.byOther ? "Rina" : "Penguji Eval");
+    });
   });
 
   it("asks the model only the question, after the earlier exchanges", async () => {

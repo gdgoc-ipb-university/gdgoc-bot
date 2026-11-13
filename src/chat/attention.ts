@@ -1,4 +1,5 @@
 import { createLimits, quotaDay, type Limits, type Window } from "./limits.ts";
+import { DECISIONS, REACTIONS } from "./prompt.ts";
 
 /** After the bot speaks in a channel, how long it may answer there without a mention. */
 export const FOLLOW_WINDOW_MS = 10 * 60_000;
@@ -89,4 +90,26 @@ export function createFollowBudget(dailyLimit: number, all: Pick<Limits, "load" 
       joining.sweep(now);
     },
   };
+}
+
+export type Decision = { kind: "reply"; text: string } | { kind: "react"; emoji: string } | { kind: "silent"; why: "chosen" | "untagged" | "empty" | "emoji" };
+
+/**
+ * The model's decision on a message without a mention, from the tag on its first line: a
+ * reply, an emoji from `REACTIONS`, or silence. Anything else counts as silence, since
+ * nobody asked.
+ */
+export function decide(answer: string): Decision {
+  const tag = /^\s*(\[(?:balas|reaksi|diam)\])/i.exec(answer)?.[1]?.toLowerCase();
+  const rest = answer.replace(/^\s*\[[a-z]+\]/i, "");
+  if (tag === DECISIONS.reply) {
+    const text = rest.replaceAll(/\[(?:balas|reaksi|diam)\]/gi, "").trim();
+    return text ? { kind: "reply", text } : { kind: "silent", why: "empty" };
+  }
+  if (tag === DECISIONS.react) {
+    const line = rest.split("\n")[0] ?? "";
+    const emoji = REACTIONS.find((choice) => line.includes(choice.replaceAll("\uFE0F", "")));
+    return emoji ? { kind: "react", emoji } : { kind: "silent", why: "emoji" };
+  }
+  return { kind: "silent", why: tag === DECISIONS.silent ? "chosen" : "untagged" };
 }
