@@ -198,10 +198,10 @@ With `CHAT_FOLLOW` on (the default), the chat reads every message in its chat ch
 
 While it reads its channels, the chat may also answer a message that doesn't mention it or reply to it, when it's part of the conversation. Mentions, replies to it and DMs are always answered as before.
 
-- **Weighed in code first**, without a request: only within 10 minutes after the bot spoke in that channel or thread, or when the message says its name ("gogo"). Never a message that mentions or replies to someone else, pings a role or everyone, or only acknowledges ("oke", "wkwk", "makasih", an emoji).
+- **Weighed in code first**, without a request: only within 10 minutes after the bot spoke in that channel or thread, or when the message calls it by name, at the start ("gogo, …", "eh gogo …") or the end ("…, gogo?"). Its name in the middle ("tadi gogo bilang …") is talk about it, and doesn't summon it outside that window. Never a message that mentions or replies to someone else, pings a role or everyone, or is only a greeting or acknowledgement of up to three words ("Hi!", "halo semua", "oke makasih", "wkwk", an emoji). Being weighed makes a message worth a decision, not an answer.
 - **After a pause.** It waits 2 seconds for more from the same person, and weighs only their last message, with the earlier ones in the context. A mention from them meanwhile, an answer of the bot's in that channel, or the message being deleted drops it.
 - **One request** either answers or returns `[diam]`: the instructions say the message doesn't mention the bot and ask it to answer only when the message is clearly for it. Silence posts and keeps nothing. Nobody is told when the bot can't answer one of these: no apology, no "slow down", no "resting".
-- **A budget of its own**, so explicit questions keep priority: one per channel per 30 seconds, two a minute per person and in all, at most a quarter of `CHAT_DAILY_LIMIT` a quota day, and none once the day's requests leave only that quarter. They count against `CHAT_DAILY_LIMIT` like any request.
+- **A budget of its own**, so explicit questions keep priority. The person the bot answered last in that channel or thread, talking on, gets 5 a minute and 15 an hour: a back-and-forth at typing speed. Anyone else joining in gets one per channel per 30 seconds, so a busy channel can't make the bot chatty. None while the last minute already holds 6 requests, explicit ones included; at most a quarter of `CHAT_DAILY_LIMIT` a quota day; and none once the day's requests leave only that quarter. They count against `CHAT_DAILY_LIMIT`, and against the 8 a minute for all requests below, like any request.
 
 ### What Gemini is sent
 
@@ -219,7 +219,7 @@ While it reads its channels, the chat may also answer a message that doesn't men
 ### Memory and limits
 
 - **Memory.** The last 12 exchanges per channel, thread or DM, whoever asked them, as sent and as answered, in the store's `chat_turns`. Each is kept under `<channel id>:<user id>`, so the model can be told who asked what; it sees their display name, never the id. Older exchanges are dropped at once, and anything older than 24 hours is never sent and is deleted within 10 minutes. Nothing joins a person's exchanges across channels or keeps anything else about them. Staff can delete one person's exchanges, or all of them, sooner on request ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
-- **Rate limits**, in memory: 3 messages a minute and 15 an hour per person, 6 a minute per channel, and 8 a minute for all of them together, under the free tier's per-minute quota. Over one, the bot says so once and then stays quiet, and nothing is sent to Gemini.
+- **Rate limits**, in memory: 3 messages a minute and 15 an hour per person, 6 a minute per channel, and 8 a minute for all of them together, answers without a mention included, under the free tier's per-minute quota. Over one, the bot says so once and then stays quiet, and nothing is sent to Gemini.
 - **Daily limit.** `CHAT_DAILY_LIMIT` requests per quota day, which starts at midnight Pacific time when Google's daily quotas reset, counted in the store's `chat_usage` so a restart doesn't reset it. Once spent, the bot answers that it's resting until tomorrow.
 - **Quota errors.** On a 429 from Gemini the bot answers that it's resting ("… lagi istirahat dulu"), and sends nothing to Gemini until the delay Google gave has passed, a minute without one, or until the next quota day when the day's quota is spent. Other failures get a short apology.
 - **For `/status`.** `chat_usage` holds the day's requests and quota errors, and `startChat` ([`src/chat/start.ts`](src/chat/start.ts)) returns `status()` with the limit and the rest, for staff's `/status` (#7).
@@ -233,7 +233,7 @@ While it reads its channels, the chat may also answer a message that doesn't men
 
 ### Logs
 
-`chat on` at start, with the model, thinking level, channels and whether it reads them (`reads`), or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time, and the tokens of the prompt, the answer and the model's thoughts; `chat limited`, `chat resting` and `the model did not answer` with the reason. `followed` says why it answered without a mention (`window` or `name`); `chat stayed silent` when it chose not to, and `chat let a message pass` (debug) with why it didn't weigh one. Never a message or an answer, and never who wrote it.
+`chat on` at start, with the model, thinking level, channels and whether it reads them (`reads`), or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time, and the tokens of the prompt, the answer and the model's thoughts; `chat limited`, `chat resting` and `the model did not answer` with the reason. `followed` says why it answered without a mention (`window` or `name`); `chat stayed silent` when it chose not to, and `chat let a message pass` (debug) with why it didn't weigh one: `elsewhere`, `brief`, `about` (talk about it) or `quiet` (outside the window). Never a message or an answer, and never who wrote it.
 
 ## Site API
 
