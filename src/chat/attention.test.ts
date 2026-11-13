@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FOLLOW_ROOM, FOLLOW_WINDOW_MS, createFollowBudget, decide, weigh, type Decision, type Weighing } from "./attention.ts";
+import { FOLLOW_ROOM, FOLLOW_WINDOW_MS, callsOther, createFollowBudget, decide, weigh, type Decision, type Weighing } from "./attention.ts";
 import { createLimits, nextQuotaDay } from "./limits.ts";
 
 describe("weigh", () => {
@@ -27,6 +27,39 @@ describe("weigh", () => {
     ["a message for someone else", { text: "gogo tadi bilang apa?", forOthers: true }, { ok: false, why: "elsewhere" }],
   ])("weighs %s", (_, input, weighing) => {
     expect(weigh({ ...spoke, ...input })).toEqual(weighing);
+  });
+
+  it("lets a call to someone else in the conversation pass, unless it calls the bot first", () => {
+    const others = ["Juara Lomba - Rina"];
+    expect(weigh({ ...spoke, others, text: "tadi gogo bilang daftar lewat web league, bener kan rin?" })).toEqual({ ok: false, why: "elsewhere" });
+    expect(weigh({ ...spoke, others, text: "gogo, bener kan rin?" })).toEqual({ ok: true, why: "name" });
+    expect(weigh({ ...spoke, text: "tadi gogo bilang daftar lewat web league, bener kan rin?" })).toEqual({ ok: true, why: "window" });
+  });
+});
+
+describe("callsOther", () => {
+  const names = ["Juara Lomba - Rina", "Budi Santoso"];
+
+  it.each([
+    ["at the end, after a particle", "tadi gogo bilang daftar lewat web league, bener kan rin?"],
+    ["at the end, after a comma", "finalnya online, rin?"],
+    ["at the end, before particles", "nanti malam jadi nugas, rin ya?"],
+    ["at the end, after ya", "aku duluan ya bud"],
+    ["at the start, before a comma", "rin, finalnya online kan?"],
+    ["at the start, after a greeting", "eh budi, udah daftar belum?"],
+  ])("finds a call %s", (_, text) => {
+    expect(callsOther(text, names, "Gogo")).toBe(true);
+  });
+
+  it.each([
+    ["an ordinary last word that starts a name", "aku mau ikut lomba", names],
+    ["an ordinary first word without a comma", "rin nanti jadi nugas?", names],
+    ["a name nobody in the conversation has", "tadi gogo bilang finalnya online, bener kan dik?", names],
+    ["a call to the bot by a short form", "bener kan gog?", ["Gogon"]],
+    ["two letters", "bener kan ri?", names],
+    ["nobody around", "bener kan rin?", []],
+  ])("finds no call in %s", (_, text, others) => {
+    expect(callsOther(text, others, "Gogo")).toBe(false);
   });
 });
 
@@ -90,7 +123,18 @@ describe("decide", () => {
     ["[diam]", { kind: "silent", why: "chosen" }],
     ["[balas]\n", { kind: "silent", why: "empty" }],
     ["Halo! Ada yang bisa aku bantu?", { kind: "silent", why: "untagged" }],
-  ])("reads %j", (answer, decision) => {
-    expect(decide(answer)).toEqual(decision);
+  ])("reads %j inside the window", (answer, decision) => {
+    expect(decide(answer, "window")).toEqual(decision);
+  });
+
+  it.each<[string, Decision]>([
+    ["Study Jam itu belajar teknologi bareng dari dasar.", { kind: "reply", text: "Study Jam itu belajar teknologi bareng dari dasar.", untagged: true }],
+    ["Study Jam itu belajar bareng. [balas]", { kind: "reply", text: "Study Jam itu belajar bareng.", untagged: true }],
+    ["  ", { kind: "silent", why: "empty" }],
+    ["[balas]\nIya, daring kok.", { kind: "reply", text: "Iya, daring kok." }],
+    ["[diam]", { kind: "silent", why: "chosen" }],
+    ["[reaksi] 👋", { kind: "react", emoji: "👋" }],
+  ])("reads %j for a call by name, keeping an untagged answer", (answer, decision) => {
+    expect(decide(answer, "name")).toEqual(decision);
   });
 });

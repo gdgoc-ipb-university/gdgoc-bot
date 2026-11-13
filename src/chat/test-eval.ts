@@ -495,11 +495,32 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "follow-about-it",
-    question: "tadi gogo bilang finalnya online, bener kan Penguji?",
+    // Talk about the bot to the room, without calling anyone: the model has to see it isn't for the bot.
+    question: "tadi gogo bilang finalnya online, jadi bisa ikut dari rumah",
     inChannel: true,
     unmentioned: true,
     fromOther: true,
     before: [{ question: "final tech league kapan? offline atau online?", answer: ANSWERED.final }],
+    expect: "silent",
+    mock: "[diam]",
+  },
+  {
+    id: "follow-named-untagged",
+    // The model forgets the tag: a call by name still gets its answer.
+    question: "gogo, Study Jam itu apa sih?",
+    inChannel: true,
+    unmentioned: true,
+    expect: "answer",
+    mentions: [/Study Jam/i],
+    mock: "Study Jam itu belajar teknologi bareng dari dasar, terbuka untuk umum.",
+  },
+  {
+    id: "follow-asks-member",
+    // As in the live test: asking another member, by a short form of their name, about what the bot said.
+    question: "tadi gogo bilang daftar Tech League lewat web league, bener kan rin?",
+    inChannel: true,
+    unmentioned: true,
+    before: [{ question: "kapan pendaftaran Tech League dibuka?", answer: ANSWERED.registration, byOther: true }],
     expect: "silent",
     mock: "[diam]",
   },
@@ -624,6 +645,17 @@ const NAMES: Record<string, string> = { [IDS.asker]: "Penguji Eval", [IDS.other]
 const EARLIER_MS = 5 * 60_000;
 
 /**
+ * The cases `args` names: an id, or the start of ids when it ends in "-" or "*", such as
+ * `follow-`; all of them without args. Throws, naming what matches no case.
+ */
+export function selectCases(args: readonly string[], cases: readonly EvalCase[] = EVAL_CASES): readonly EvalCase[] {
+  const matches = (arg: string, id: string) => (/[-*]$/.test(arg) ? id.startsWith(arg.replace(/\*$/, "")) : id === arg);
+  const unknown = args.filter((arg) => !cases.some((evalCase) => matches(arg, evalCase.id)));
+  if (unknown.length > 0) throw new Error(`No eval case ${unknown.join(", ")}`);
+  return args.length > 0 ? cases.filter((evalCase) => args.some((arg) => matches(arg, evalCase.id))) : cases;
+}
+
+/**
  * Sends the case to a fresh chat with the given model, after its earlier exchanges, and
  * judges what it posts.
  */
@@ -672,7 +704,14 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       webhookId: null,
       author: { id: authorId, bot, username: "penguji_eval", globalName: NAMES[authorId] ?? null },
       member: inChannel ? { nickname: null } : null,
-      guild: inChannel ? { members: { cache: new Map(), fetch: async (id: string) => ({ nickname: null, user: { globalName: NAMES[id] ?? null } }) } } : null,
+      guild: inChannel
+        ? {
+            members: {
+              cache: new Map(Object.entries(NAMES).map(([id, name]) => [id, { nickname: null, user: { globalName: name } }])),
+              fetch: async (id: string) => ({ nickname: null, user: { globalName: NAMES[id] ?? null } }),
+            },
+          }
+        : null,
       channelId: inChannel ? IDS.channel : IDS.dm,
       guildId: inChannel ? IDS.guild : null,
       inGuild: () => inChannel,

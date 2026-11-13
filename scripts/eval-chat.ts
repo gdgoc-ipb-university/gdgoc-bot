@@ -1,6 +1,6 @@
 /**
  * Runs the chat's eval set (src/chat/test-eval.ts) against Gemini: `pnpm eval:chat`,
- * or `pnpm eval:chat <case id>…` for some of it. It needs GEMINI_API_KEY, and reads
+ * `pnpm eval:chat <case id>…` for some of it, or `pnpm eval:chat follow-` for every case whose id starts so. It needs GEMINI_API_KEY, and reads
  * GEMINI_MODEL and GEMINI_THINKING_LEVEL to try others. Each case goes through the whole
  * chat, as a DM or in a channel, with the site's data fixed; earlier exchanges of a
  * follow-up have fixed answers. About 30 requests, spaced to stay under the free tier's
@@ -9,7 +9,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { createGemini } from "../src/chat/gemini.ts";
 import { readKnowledge } from "../src/chat/knowledge.ts";
-import { EVAL_CASES, runEvalCase } from "../src/chat/test-eval.ts";
+import { EVAL_CASES, runEvalCase, selectCases } from "../src/chat/test-eval.ts";
 import { DEFAULT_GEMINI_MODEL, DEFAULT_GEMINI_THINKING_LEVEL, THINKING_LEVELS, isThinkingLevel } from "../src/config.ts";
 
 /** Under 10 requests a minute. */
@@ -26,13 +26,13 @@ if (!isThinkingLevel(thinkingLevel)) {
   console.error(`GEMINI_THINKING_LEVEL is not one of ${THINKING_LEVELS.join(", ")}.`);
   process.exit(2);
 }
-const only = process.argv.slice(2);
-const unknown = only.filter((id) => !EVAL_CASES.some((evalCase) => evalCase.id === id));
-if (unknown.length > 0) {
-  console.error(`No eval case ${unknown.join(", ")}. The cases are: ${EVAL_CASES.map((evalCase) => evalCase.id).join(", ")}`);
+let cases: readonly (typeof EVAL_CASES)[number][];
+try {
+  cases = selectCases(process.argv.slice(2));
+} catch (error) {
+  console.error(`${(error as Error).message}. The cases are: ${EVAL_CASES.map((evalCase) => evalCase.id).join(", ")}`);
   process.exit(2);
 }
-const cases = only.length > 0 ? EVAL_CASES.filter((evalCase) => only.includes(evalCase.id)) : EVAL_CASES;
 
 const knowledge = await readKnowledge();
 const gemini = createGemini({ apiKey, model, thinkingLevel });

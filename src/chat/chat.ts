@@ -8,7 +8,7 @@ import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { createBudget, createLimits, type ChatStatus } from "./limits.ts";
-import { nameSpeakers } from "./names.ts";
+import { displayName, nameSpeakers } from "./names.ts";
 import { buildRequest, cleanQuestion, type Following, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
@@ -139,12 +139,18 @@ export function createChat(options: ChatOptions) {
     const at = now();
     const botId = message.client.user.id;
     const repliedTo = message.mentions.repliedUser?.id;
+    // Who else was in the conversation lately, by the names the server shows, to tell a call to one of them.
+    const others = new Set(buffer.recent(message.channelId, at - MEMORY_MS).filter((seen) => !seen.self && seen.author !== message.author.id).map((seen) => seen.author));
     const weighing = weigh({
       text: cleanQuestion(message.content, botId),
       name: message.client.user.displayName.split(/\s+/)[0] ?? "",
       botSpokeAt: buffer.recent(message.channelId, at - FOLLOW_WINDOW_MS).findLast((seen) => seen.self)?.at,
       now: at,
       forOthers: [...message.mentions.users.keys()].some((id) => id !== botId) || (repliedTo !== undefined && repliedTo !== botId) || message.mentions.everyone || message.mentions.roles.size > 0,
+      others: [...others].flatMap((id) => {
+        const member = message.guild?.members.cache.get(id);
+        return (member && displayName(member, member.user)) ?? [];
+      }),
     });
     if (!weighing.ok) {
       log.debug("chat let a message pass", { where, why: weighing.why });
@@ -243,7 +249,7 @@ export function createChat(options: ChatOptions) {
     }
     // Nobody asked, so the model decided first: a reply, an emoji, or silence, which is never posted.
     const usage = { ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
-    const decision = following ? decide(result.text) : { kind: "reply" as const, text: result.text };
+    const decision = following ? decide(result.text, following.why) : { kind: "reply" as const, text: result.text };
     if (decision.kind === "silent") {
       log.info("chat stayed silent", { where, followed, why: decision.why, ...usage });
       return;
@@ -279,6 +285,7 @@ export function createChat(options: ChatOptions) {
       answerTokens: result.answerTokens,
       thoughtTokens: result.thoughtTokens,
       changed: text !== decision.text,
+      untagged: "untagged" in decision ? decision.untagged : undefined,
     });
   }
 

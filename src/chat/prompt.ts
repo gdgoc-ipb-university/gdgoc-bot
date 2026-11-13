@@ -108,6 +108,8 @@ export function buildRequest(input: PromptInput): ModelRequest {
   }
   const replied = input.repliedTo ? `${fence("dibalas", input.repliedTo)}\n` : "";
   waiting.push(replied + fence("pesan", input.question, { dari: input.asker, sekarang: "ya" }));
+  // The last thing the model reads before it decides, so the tag isn't forgotten.
+  if (input.follow) waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply}, ${DECISIONS.react}, atau ${DECISIONS.silent}.)`);
   turns.push({ role: "user", text: waiting.join("\n") });
   return { system: systemInstructions(input), turns };
 }
@@ -197,7 +199,7 @@ function decisionRules({ why, answeredLast, spokeAt }: Following, now: number): 
   return `Pesan sekarang="ya" tidak menyebut atau membalas kamu. ${writer} ${spoke} Kamu membacanya karena ${because}, tapi itu belum berarti pesan itu untukmu. Putuskan dulu, lalu tulis baris pertama persis salah satu dari ini:
 - ${DECISIONS.reply}, lalu balasanmu di baris berikutnya, hanya kalau pesan itu memang untukmu: lanjutan obrolan dari orang yang baru kamu jawab (pertanyaan lanjutan, koreksi atas jawabanmu, atau minta rangkuman), atau orang itu memanggilmu, misalnya "gogo, …".
 - ${DECISIONS.react} dan satu emoji dari ${REACTIONS.join(" ")}, kalau cukup ditanggapi tanpa kata-kata: terima kasih, pamit, penutup seperti "oke, aku makan dulu", atau sapaan ke semua orang.
-- ${DECISIONS.silent} untuk yang lain: obrolan antar member atau pesan untuk orang lain, membicarakanmu ke orang lain (misalnya "tadi gogo bilang …"), pertanyaan yang dilempar ke semua orang, dukungan untuk orang lain, permintaan agar manusia atau pengurus yang menjawab, permintaan agar kamu menunggu, atau hal yang sudah kamu tolak. Jangan membalas hanya untuk bilang kamu tidak tahu. Diam itu pilihan biasa, bukan kegagalan.`;
+- ${DECISIONS.silent} untuk yang lain. Pesan yang memanggil orang lain dengan namanya, misalnya "rin, …" atau "…, bener kan rin?", selalu ${DECISIONS.silent}, walau isinya soal kamu atau soal jawabanmu. Juga obrolan antar member atau pesan untuk orang lain, membicarakanmu ke orang lain (misalnya "tadi gogo bilang …"), pertanyaan yang dilempar ke semua orang, dukungan untuk orang lain, permintaan agar manusia atau pengurus yang menjawab, permintaan agar kamu menunggu, atau hal yang sudah kamu tolak. Jangan membalas hanya untuk bilang kamu tidak tahu. Diam itu pilihan biasa, bukan kegagalan.`;
 }
 
 /** The programs, then the events that haven't ended, the earliest first. */
