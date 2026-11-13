@@ -105,8 +105,11 @@ export const DEFAULT_CHAT_PROVIDER: ChatProvider = "gemini";
  * picks among models that may, so neither is a default.
  */
 export const DEFAULT_OPENROUTER_MODELS: readonly string[] = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free", "baidu/ernie-5.5-flash-preview:free"];
-/** Under OpenRouter's 50 free requests a day while the account has bought fewer than 10 credits; raise it to about 950 after. */
-export const DEFAULT_OPENROUTER_DAILY_LIMIT = 45;
+/**
+ * Under OpenRouter's 50 free requests a day while the account has bought fewer than 10
+ * credits, leaving 10 for the live eval and retries; about 950 after, under the 1,000.
+ */
+export const DEFAULT_OPENROUTER_DAILY_LIMIT = 40;
 
 /**
  * Whether OpenRouter answers it free of charge: a `:free` model, or the router to them. A

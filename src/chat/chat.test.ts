@@ -476,6 +476,18 @@ describe("limits", () => {
     expect(answer).toHaveBeenCalledTimes(2);
   });
 
+  it("stops at OpenRouter's daily cap and rests until midnight UTC, without asking again meanwhile", async () => {
+    const capped = new ModelError("quota", "answered 429", { provider: "openrouter", status: 429, daily: true });
+    const { send, answer, chat, now, advance } = setup({ config: { provider: "openrouter" }, answers: [capped, "Sudah bisa lagi."] });
+    expect(said(await send())).toEqual([CHAT_TEXT.restingToday("Gogo", "https://www.example.com")]);
+    expect(chat.status().restingUntil).toBe(nextQuotaDay(now(), "UTC"));
+    advance(60 * 60_000);
+    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo", "https://www.example.com")]);
+    expect(answer).toHaveBeenCalledOnce();
+    advance(nextQuotaDay(now(), "UTC") - now());
+    expect(said(await send({ author: { id: "999999999999999992" } }))).toEqual(["Sudah bisa lagi."]);
+  });
+
   it("rests as long as Google asks after a 429, without asking again meanwhile", async () => {
     const quota = new ModelError("quota", "answered 429 RESOURCE_EXHAUSTED", { status: 429, retryAfterMs: 30_000 });
     const { send, answer, chat, advance, now } = setup({ answers: [quota, "Sudah bisa lagi."] });

@@ -9,6 +9,7 @@
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { readKnowledge } from "../src/chat/knowledge.ts";
+import { freeRequestsLeft } from "../src/chat/openrouter.ts";
 import { createChatModel } from "../src/chat/start.ts";
 import { EVAL_CASES, decisionTag, evalArgs, runEvalCase, selectCases, summarize, type EvalResult } from "../src/chat/test-eval.ts";
 import {
@@ -57,7 +58,12 @@ const results: EvalResult[] = [];
 const named = `${provider} ${models.join(" → ")}`;
 
 console.log(`Running ${cases.length} cases against ${named}, thinking at ${thinkingLevel}.`);
-if (provider === "openrouter") console.log("OpenRouter's free models allow 50 requests a day until the account has bought 10 credits; this run counts against them.");
+if (provider === "openrouter") {
+  // The bot and the eval share the account's free requests for the UTC day.
+  const left = await freeRequestsLeft(apiKey);
+  console.log(`OpenRouter's free requests left today (UTC): ${left ?? "unknown"}. This run sends at most ${cases.length}.`);
+  if (left !== undefined && left < cases.length) console.log("Fewer than the cases: the run stops at the first 429. Pick fewer cases, such as core or follow-.");
+}
 console.log("");
 for (const [index, evalCase] of cases.entries()) {
   if (index > 0) await sleep(SPACING_MS);

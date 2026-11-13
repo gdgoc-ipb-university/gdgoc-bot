@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { ModelError, type ChatModel } from "./gemini.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
-import { EVAL_CASES, decisionTag, evalArgs, judge, runEvalCase, selectCases, summarize, type EvalCase } from "./test-eval.ts";
+import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, runEvalCase, selectCases, summarize, type EvalCase } from "./test-eval.ts";
 
 let knowledge: Knowledge;
 beforeAll(async () => {
@@ -168,6 +168,11 @@ describe("selectCases", () => {
     expect(following.every((evalCase) => evalCase.id.startsWith("follow-"))).toBe(true);
     expect(selectCases(["voice*"]).map((evalCase) => evalCase.id)).toEqual(["voice-thanks", "voice-small-talk", "voice-no-repeat"]);
     expect(() => selectCases(["follow", "nope-"])).toThrow("No eval case follow, nope-");
+    // Small enough for a model a day under OpenRouter's free 50.
+    const core = selectCases(["core"]);
+    expect(core.map((evalCase) => evalCase.id)).toEqual(CORE_CASES);
+    expect(core.length).toBeLessThanOrEqual(12);
+    expect(core.every((evalCase) => !evalCase.before && !evalCase.unmentioned)).toBe(true);
   });
 });
 

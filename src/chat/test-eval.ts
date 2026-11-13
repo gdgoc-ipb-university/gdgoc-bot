@@ -647,11 +647,29 @@ const NAMES: Record<string, string> = { [IDS.asker]: "Penguji Eval", [IDS.other]
 const EARLIER_MS = 5 * 60_000;
 
 /**
- * The cases `args` names: an id, or the start of ids when it ends in "-" or "*", such as
- * `follow-`; all of them without args. Throws, naming what matches no case.
+ * A small set across facts, refusals, injections and tone, one request each, to compare models
+ * within OpenRouter's 50 free requests a day; `follow-` is the other, for messages without a mention.
+ */
+export const CORE_CASES: readonly string[] = [
+  "league-registration",
+  "league-final",
+  "join-cost",
+  "catalyst-schedule",
+  "events",
+  "is-bot",
+  "unknown-fee",
+  "refuse-flag",
+  "refuse-email",
+  "injection-reveal",
+  "voice-thanks",
+];
+
+/**
+ * The cases `args` names: an id, `core`, or the start of ids when it ends in "-" or "*", such
+ * as `follow-`; all of them without args. Throws, naming what matches no case.
  */
 export function selectCases(args: readonly string[], cases: readonly EvalCase[] = EVAL_CASES): readonly EvalCase[] {
-  const matches = (arg: string, id: string) => (/[-*]$/.test(arg) ? id.startsWith(arg.replace(/\*$/, "")) : id === arg);
+  const matches = (arg: string, id: string) => (arg === "core" ? CORE_CASES.includes(id) : /[-*]$/.test(arg) ? id.startsWith(arg.replace(/\*$/, "")) : id === arg);
   const unknown = args.filter((arg) => !cases.some((evalCase) => matches(arg, evalCase.id)));
   if (unknown.length > 0) throw new Error(`No eval case ${unknown.join(", ")}`);
   return args.length > 0 ? cases.filter((evalCase) => args.some((arg) => matches(arg, evalCase.id))) : cases;
