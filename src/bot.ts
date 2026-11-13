@@ -2,7 +2,7 @@ import { Events, REST, Status, type Client } from "discord.js";
 import { startAnnouncements, type Announcements } from "./announce/schedule.ts";
 import { startChat } from "./chat/start.ts";
 import type { ChatModel } from "./chat/gemini.ts";
-import { createClient } from "./client.ts";
+import { createClient, messageContentAllowed } from "./client.ts";
 import { createCommands } from "./commands/index.ts";
 import type { Command } from "./commands/types.ts";
 import type { Config } from "./config.ts";
@@ -20,7 +20,7 @@ export interface BotOptions {
   log: Logger;
   /** Replaced in tests; the real client and REST client otherwise. */
   client?: Client;
-  rest?: Registrar;
+  rest?: Registrar & Pick<REST, "get">;
   commands?: readonly Command[];
   siteApi?: SiteApi;
   postsStateFile?: string;
@@ -42,11 +42,14 @@ export interface RunningBot {
  * first, so a second copy on the same host stops before it connects to Discord.
  */
 export async function startBot(options: BotOptions): Promise<RunningBot> {
-  const { config, log, client = createClient() } = options;
+  const { config, log } = options;
+  const rest = options.rest ?? new REST().setToken(config.discordBotToken);
+  // Reading every message in the chat channels needs an intent that Discord refuses unless the Developer Portal allows it.
+  const reads = config.chat?.follow && config.chat.channelIds.length > 0 ? await messageContentAllowed(rest, log) : false;
   // One client, so the commands, the announcements and the reminders share its cache.
+  const client = options.client ?? createClient({ messageContent: reads });
   const siteApi = options.siteApi ?? (config.siteApi && createSiteApi(config.siteApi));
   const commands = options.commands ?? createCommands(config, siteApi);
-  const rest = options.rest ?? new REST().setToken(config.discordBotToken);
   const startedAt = Date.now();
 
   const health = await startHealthServer(config.healthPort, () => readHealth(client, startedAt));
@@ -64,7 +67,17 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   let reminders: Reminders | undefined;
   // Before login, so no message is missed; Discord sends none before the connection is ready.
   const chat = config.chat
-    ? await startChat({ client, config: config.chat, guildId: config.discordGuildId, siteUrl: config.siteUrl, siteApi, log, storeFile: options.storeFile, model: options.chatModel })
+    ? await startChat({
+        client,
+        config: config.chat,
+        guildId: config.discordGuildId,
+        siteUrl: config.siteUrl,
+        siteApi,
+        reads,
+        log,
+        storeFile: options.storeFile,
+        model: options.chatModel,
+      })
     : undefined;
   if (!config.chat) log.info("the chat is off: neither CHAT_CHANNEL_IDS nor CHAT_DMS is set");
 

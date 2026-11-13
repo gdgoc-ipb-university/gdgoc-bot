@@ -26,7 +26,7 @@ It is the same Discord application and bot as the one the website, [gdgoc-web](h
 
 Never run the bot with the chapter's token: a second copy would answer every message twice ([ADR 0004](docs/decisions/0004-bot-runs-release-on-the-staging-vm.md)). Use your own application and a test server instead (see "Trying a change" in [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md)):
 
-1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application. Under **Bot**, reset and copy the token. No privileged intent is needed.
+1. In the [Discord Developer Portal](https://discord.com/developers/applications), create an application. Under **Bot**, reset and copy the token. No privileged intent is needed; turn on **Message Content Intent** as well to try the chat reading its channels.
 2. Add its bot to a server you own: `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands`.
 3. Copy `.env.example` to `.env` and fill in the token, the application id, the test server's id and `SITE_URL`.
 4. Run `pnpm install`, then `pnpm dev`. The bot logs `connected to discord` and shows as online in the test server.
@@ -63,6 +63,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `GEMINI_THINKING_LEVEL` | No | How much the model thinks before it answers: `minimal`, `low`, `medium` or `high`, the levels `gemini-3.5-flash-lite` takes. Defaults to `low` ([ADR 0006](docs/decisions/0006-chat-thinks-at-a-low-level.md)). Higher levels answer slower. |
 | `CHAT_CHANNEL_IDS` | No | Comma-separated channels where the bot answers when mentioned or replied to, threads in them included. Unset, and with `CHAT_DMS` off, the chat is off. Needs `GEMINI_API_KEY`. |
 | `CHAT_DMS` | No | `true` lets the bot answer DMs too. `false` (default) while it reads the site's staging data. Needs `GEMINI_API_KEY`. |
+| `CHAT_FOLLOW` | No | `true` (default) lets the chat read every message in its channels and their threads, to follow their conversations, once the Message Content intent is on for the application in the Developer Portal ([ADR 0007](docs/decisions/0007-chat-names-people-and-reads-its-channels.md)). `false` keeps it to messages for the bot. |
 | `CHAT_DAILY_LIMIT` | No | Requests to Gemini per quota day (from midnight Pacific time), from 1 to 10,000. Defaults to 400, under the free tier's daily quota. |
 
 ## Logs
@@ -185,6 +186,14 @@ Besides the programs and events from the [site API](#site-api), the chat knows w
 - **Staff only for now.** While the bot reads the site's staging data, `CHAT_CHANNEL_IDS` is `#bot-testing` only and DMs are off ([`docs/DEPLOY.md`](docs/DEPLOY.md)). Open both once the bot reads production.
 - **A bare mention** gets a short hello, without asking the model.
 
+### Reading its channels
+
+With `CHAT_FOLLOW` on (the default), the chat reads every message in its chat channels and their threads, not only those for it ([ADR 0007](docs/decisions/0007-chat-names-people-and-reads-its-channels.md)), so an answer sees what people said around a question. DMs stay as they are.
+
+- **The intent.** That needs Discord's privileged Message Content intent. Before logging in, the bot reads its application's flags and asks for the intent only when the Developer Portal has it on: Discord would refuse the connection otherwise. Without it, the bot logs `the Message Content intent is off in the Discord Developer Portal…` and answers as before.
+- **What it keeps.** The last 30 messages per channel or thread from the past 24 hours, its own included, masked like questions, with the writer's id, the time and the message they reply to. In memory only: a restart forgets them. A deleted message leaves at once, an edit replaces the text, and the purge every 10 minutes drops older ones.
+- **What Gemini sees.** Only when the bot answers in that channel: the stored exchanges from before the oldest kept message, then the kept messages, each with its writer's display name, the time in WIB and whom it replies to, and the bot's own as its turns. Its own post with nothing before it, such as an announcement, and other bots' messages are left out.
+
 ### What Gemini is sent
 
 - **The request** ([`src/chat/prompt.ts`](src/chat/prompt.ts)): Indonesian instructions, the knowledge, the site's programs and the events that haven't ended, the last 12 exchanges in that channel, thread or DM from the past 24 hours, whoever asked them, and the message. Each question carries its writer's display name, and the message being answered is marked, so the model can tell whose question was whose. When it's a reply to a message of the bot that isn't among those, that message too.
@@ -215,7 +224,7 @@ Besides the programs and events from the [site API](#site-api), the chat knows w
 
 ### Logs
 
-`chat on` at start, with the model, thinking level and channels, or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time, and the tokens of the prompt, the answer and the model's thoughts; `chat limited`, `chat resting` and `the model did not answer` with the reason. Never a message or an answer, and never who wrote it.
+`chat on` at start, with the model, thinking level, channels and whether it reads them (`reads`), or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time, and the tokens of the prompt, the answer and the model's thoughts; `chat limited`, `chat resting` and `the model did not answer` with the reason. Never a message or an answer, and never who wrote it.
 
 ## Site API
 

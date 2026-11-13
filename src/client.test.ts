@@ -1,6 +1,7 @@
-import { IntentsBitField } from "discord.js";
-import { describe, expect, it } from "vitest";
-import { INTENTS, createClient } from "./client.ts";
+import { ApplicationFlags, IntentsBitField } from "discord.js";
+import { describe, expect, it, vi } from "vitest";
+import { INTENTS, createClient, messageContentAllowed } from "./client.ts";
+import { createLogger } from "./log.ts";
 
 describe("createClient", () => {
   it("asks for the three intents and no privileged one", async () => {
@@ -12,5 +13,36 @@ describe("createClient", () => {
     } finally {
       await client.destroy();
     }
+  });
+});
+
+describe("the Message Content intent", () => {
+  it("is asked for only when told", async () => {
+    const client = createClient({ messageContent: true });
+    try {
+      expect(client.options.intents.toArray()).toEqual(["Guilds", "GuildMessages", "DirectMessages", "MessageContent"]);
+    } finally {
+      await client.destroy();
+    }
+  });
+
+  it.each([
+    [ApplicationFlags.GatewayMessageContent, true, undefined],
+    [ApplicationFlags.GatewayMessageContentLimited | ApplicationFlags.ApplicationCommandBadge, true, undefined],
+    [ApplicationFlags.ApplicationCommandBadge, false, "the Message Content intent is off in the Discord Developer Portal, so the chat reads only messages for it"],
+  ])("is allowed by the application's flags %i: %s", async (flags, allowed, warning) => {
+    const lines: string[] = [];
+    const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
+    const get = vi.fn(async () => ({ id: "1", flags }));
+    expect(await messageContentAllowed({ get }, log)).toBe(allowed);
+    expect(get).toHaveBeenCalledWith("/applications/@me");
+    expect(lines.map((line) => (JSON.parse(line) as { msg: string }).msg)).toEqual(warning ? [warning] : []);
+  });
+
+  it("isn't asked for when the flags can't be read", async () => {
+    const lines: string[] = [];
+    const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
+    expect(await messageContentAllowed({ get: async () => Promise.reject(new Error("503")) }, log)).toBe(false);
+    expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ level: "warn", msg: "could not read the application's intents, so the chat reads only messages for it" });
   });
 });
