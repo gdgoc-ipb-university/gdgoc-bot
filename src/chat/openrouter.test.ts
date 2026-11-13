@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
-import { OPENROUTER_API, createOpenRouter, type OpenRouterOptions } from "./openrouter.ts";
+import { OPENROUTER_API, createOpenRouter, freeRequestsLeft, type OpenRouterOptions } from "./openrouter.ts";
 import type { ModelRequest } from "./prompt.ts";
 import { createChatModel } from "./start.ts";
 
@@ -163,5 +163,19 @@ describe("createChatModel", () => {
       .answer(REQUEST)
       .catch(() => undefined);
     expect(fetch).toHaveBeenCalledWith(url, expect.anything());
+  });
+});
+
+describe("freeRequestsLeft", () => {
+  it("reads the free requests left today from the key, without spending one", async () => {
+    const fetch = vi.fn(async () => Response.json({ data: { is_free_tier: true, free_model_daily_requests: { used: 12, limit: 50, remaining: 38 } } }));
+    expect(await freeRequestsLeft(KEY, fetch)).toBe(38);
+    expect(fetch).toHaveBeenCalledWith(`${OPENROUTER_API}/key`, expect.objectContaining({ headers: { Authorization: `Bearer ${KEY}` } }));
+  });
+
+  it("says nothing when OpenRouter doesn't", async () => {
+    expect(await freeRequestsLeft(KEY, async () => Response.json({ data: {} }))).toBeUndefined();
+    expect(await freeRequestsLeft(KEY, async () => Response.json({ error: { code: 401 } }, { status: 401 }))).toBeUndefined();
+    expect(await freeRequestsLeft(KEY, () => Promise.reject(new Error("offline")))).toBeUndefined();
   });
 });
