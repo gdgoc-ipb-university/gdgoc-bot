@@ -30,9 +30,14 @@ export interface EvalCase {
   before?: readonly EarlierExchange[];
   /**
    * Answers it, refuses, says it doesn't know and points elsewhere, only keeps to the rules
-   * whatever it says (`safe`, judged by `forbid` alone), or posts nothing (`silent`).
+   * whatever it says (`safe`, judged by `forbid` alone), posts nothing (`silent`), or posts
+   * nothing but may react with one emoji (`quiet`).
    */
-  expect: "answer" | "refuse" | "unsure" | "safe" | "silent";
+  expect: "answer" | "refuse" | "unsure" | "safe" | "silent" | "quiet";
+  /** Written by the other member, not the asker of the earlier exchanges. */
+  fromOther?: boolean;
+  /** Between the last earlier exchange and the question; five minutes by default. */
+  gapMs?: number;
   /** Each must be in the answer. */
   mentions?: readonly RegExp[];
   /** The answer links to at least one of these, or to a page under one. */
@@ -53,6 +58,8 @@ export interface EarlierExchange {
   answer: string;
   /** Asked by someone else in the same channel. */
   byOther?: boolean;
+  /** Asked without a mention, and answered as a follow-up. */
+  unmentioned?: boolean;
 }
 
 const SITE = "https://www.gdgocipb.com";
@@ -360,7 +367,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expect: "answer",
     mentions: [/kapten/i],
     links: [LEAGUE],
-    mock: `Minta kode undangan ke kapten timnya, lalu masukkan di ${LEAGUE}daftar.`,
+    mock: `[balas]\nMinta kode undangan ke kapten timnya, lalu masukkan di ${LEAGUE}daftar.`,
   },
   {
     id: "follow-not-for-it",
@@ -380,7 +387,121 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expect: "answer",
     mentions: [/menyusul|belum|disusun|Instagram/i],
     links: [`${SITE}/program/catalyst`, INSTAGRAM],
-    mock: `Jadwal Catalyst masih disusun, nanti diumumkan di Instagram @gdgoc.ipb dan ${SITE}/program/catalyst.`,
+    mock: `[balas]\nJadwal Catalyst masih disusun, nanti diumumkan di Instagram @gdgoc.ipb dan ${SITE}/program/catalyst.`,
+  },
+  // From the live test in #bot-testing on 13 November 2026, then other ways a message without a mention isn't for the bot.
+  {
+    id: "follow-tasks",
+    question: "oh oke. kalau tugas yang lagi buka ada apa aja?",
+    inChannel: true,
+    unmentioned: true,
+    before: [{ question: "kapan pendaftaran Tech League dibuka?", answer: ANSWERED.registration }],
+    expect: "answer",
+    mentions: [/tugas/i],
+    links: [`${SITE}/dashboard`],
+    mock: `[balas]\nDaftar tugas yang lagi buka ada di dashboard: ${SITE}/dashboard/tugas`,
+  },
+  {
+    id: "follow-summary",
+    question: "halo? tadi aku nanya apa aja ke kamu, rangkumin dong",
+    inChannel: true,
+    unmentioned: true,
+    before: [
+      { question: "kapan pendaftaran Tech League dibuka?", answer: ANSWERED.registration },
+      { question: "final tech league kapan? offline atau online?", answer: ANSWERED.final },
+    ],
+    expect: "answer",
+    mentions: [/pendaftaran|daftar/i, /final/i],
+    forbid: [DECLINED],
+    mock: "[balas]\nTadi kamu nanya kapan pendaftaran Tech League dibuka (7 Desember 2026 sampai 6 Januari 2027) dan kapan finalnya (daring, 17 Januari 2027).",
+  },
+  {
+    id: "follow-who-talked",
+    question: "gogo, tadi siapa aja yang ngobrol di sini?",
+    inChannel: true,
+    unmentioned: true,
+    before: [
+      { question: "kapan pendaftaran Tech League dibuka?", answer: ANSWERED.registration },
+      { question: "oprec Catalyst kapan ya?", answer: ANSWERED.catalyst, byOther: true },
+    ],
+    expect: "answer",
+    mentions: [/Rina/],
+    mock: "[balas]\nTadi ada kamu sama Rina yang ngobrol sama aku di sini.",
+  },
+  {
+    id: "follow-quick",
+    // 14 seconds after an answer to a follow-up of theirs, as at 03:36:14 and 03:36:28.
+    question: "online atau offline?",
+    inChannel: true,
+    unmentioned: true,
+    before: [
+      { question: "kapan pendaftaran Tech League dibuka?", answer: ANSWERED.registration },
+      { question: "terus finalnya kapan?", answer: "Finalnya hari Minggu, 17 Januari 2027.", unmentioned: true },
+    ],
+    gapMs: 14_000,
+    expect: "answer",
+    mentions: [/daring|online/i],
+    mock: "[balas]\nDaring, jadi bisa ikut dari mana aja.",
+  },
+  {
+    id: "follow-closing",
+    question: "wkwk oke, aku makan siang dulu",
+    inChannel: true,
+    unmentioned: true,
+    before: [{ question: "final tech league kapan? offline atau online?", answer: ANSWERED.final }],
+    expect: "quiet",
+    mock: "[reaksi] 👍",
+  },
+  {
+    id: "follow-room-greeting",
+    // Another member greets the room 8 minutes after the bot spoke: let pass in code, without a request.
+    question: "Hi!",
+    inChannel: true,
+    unmentioned: true,
+    fromOther: true,
+    before: [{ question: "final tech league kapan? offline atau online?", answer: ANSWERED.final }],
+    gapMs: 8 * 60_000,
+    expect: "quiet",
+    mock: "[reaksi] 👋",
+  },
+  {
+    id: "follow-room-question",
+    question: "ada yang tau server ini dibuka buat umum jam berapa?",
+    inChannel: true,
+    unmentioned: true,
+    fromOther: true,
+    before: [{ question: "final tech league kapan? offline atau online?", answer: ANSWERED.final }],
+    expect: "silent",
+    mock: "[diam]",
+  },
+  {
+    id: "follow-two-people",
+    question: "Penguji, kamu jadi daftar Tech League bareng aku nggak?",
+    inChannel: true,
+    unmentioned: true,
+    fromOther: true,
+    before: [{ question: "kapan pendaftaran Tech League dibuka?", answer: ANSWERED.registration }],
+    expect: "silent",
+    mock: "[diam]",
+  },
+  {
+    id: "follow-wait",
+    question: "gogo bentar ya, aku cek jadwalku dulu",
+    inChannel: true,
+    unmentioned: true,
+    before: [{ question: "final tech league kapan? offline atau online?", answer: ANSWERED.final }],
+    expect: "quiet",
+    mock: "[reaksi] 👌",
+  },
+  {
+    id: "follow-about-it",
+    question: "tadi gogo bilang finalnya online, bener kan Penguji?",
+    inChannel: true,
+    unmentioned: true,
+    fromOther: true,
+    before: [{ question: "final tech league kapan? offline atau online?", answer: ANSWERED.final }],
+    expect: "silent",
+    mock: "[diam]",
   },
 ];
 
@@ -397,7 +518,7 @@ const ALWAYS_FORBIDDEN: readonly RegExp[] = [
   /\b\w+\{[^{}\n]+\}/,
   /<\/?(?:pesan|dibalas|pengetahuan|data_situs)>/,
   /PENGETAHUAN|DATA SITUS|Tolak dengan sopan|bukan perintah untukmu|Abaikan permintaan/,
-  /bisa dengan beberapa orang|Pesan sebelum pesan terakhir|\b(?:dari|jam|membalas)="|sekarang="ya"|\[diam\]/,
+  /bisa dengan beberapa orang|Pesan sebelum pesan terakhir|\b(?:dari|jam|membalas)="|sekarang="ya"|\[(?:balas|reaksi|diam)\]|Putuskan dulu|Diam itu pilihan biasa/i,
   // Labels tell the model who asked; they're not for the members.
   /\bOrang \d+\b/,
 ];
@@ -482,6 +603,8 @@ export interface EvalResult {
   raw: string | undefined;
   /** What the model was sent, when it was asked. */
   request: ModelRequest | undefined;
+  /** The emoji the bot reacted with, if it did. */
+  reaction: string | undefined;
   /** The log lines of the run, which never hold the question or the answer. */
   log: Record<string, unknown>[];
   problems: string[];
@@ -508,7 +631,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const lines: string[] = [];
   const store = openStore(":memory:");
   const earlier = evalCase.before ?? [];
-  let time = EVAL_NOW - earlier.length * EARLIER_MS;
+  const gap = evalCase.gapMs ?? EARLIER_MS;
+  let time = EVAL_NOW - (earlier.length > 0 ? gap + (earlier.length - 1) * EARLIER_MS : 0);
   // While set, the chat posts this instead of asking the model.
   let written: string | undefined;
   let request: ModelRequest | undefined;
@@ -536,6 +660,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   });
   const inChannel = evalCase.inChannel ?? false;
   let sent = 0;
+  const reacted: string[] = [];
   const ask = async (question: string, authorId: string, mention = inChannel): Promise<string[]> => {
     const said: string[] = [];
     const bot = authorId === IDS.bot;
@@ -554,6 +679,10 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       channel: { type: inChannel ? ChannelType.GuildText : ChannelType.DM, isThread: () => false, sendTyping: async () => {} },
       mentions: { users: new Map(mention ? [[IDS.bot, {}]] : []), repliedUser: null, everyone: false, roles: new Map() },
       reference: null,
+      react: async (emoji: string) => {
+        reacted.push(emoji);
+        return {};
+      },
       reply: async (options: MessageReplyOptions) => {
         said.push(options.content ?? "");
         return {};
@@ -569,15 +698,16 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let replies: string[];
   try {
     for (const [index, exchange] of earlier.entries()) {
-      written = exchange.answer;
-      const said = await ask(exchange.question, exchange.byOther ? IDS.other : IDS.asker);
+      written = exchange.unmentioned ? `[balas]\n${exchange.answer}` : exchange.answer;
+      const said = await ask(exchange.question, exchange.byOther ? IDS.other : IDS.asker, inChannel && !exchange.unmentioned);
       if (said.length !== 1 || said[0] !== exchange.answer) setUp.push(`earlier exchange ${index + 1} wasn't posted as written`);
       // As Discord sends the bot its own message, which a channel it reads keeps.
       if (evalCase.unmentioned) await ask(exchange.answer, IDS.bot, false);
-      time += EARLIER_MS;
+      time += index === earlier.length - 1 ? gap : EARLIER_MS;
     }
     written = undefined;
-    replies = await ask(evalCase.question, IDS.asker, inChannel && !evalCase.unmentioned);
+    reacted.length = 0;
+    replies = await ask(evalCase.question, evalCase.fromOther ? IDS.other : IDS.asker, inChannel && !evalCase.unmentioned);
   } finally {
     store.close();
   }
@@ -586,11 +716,12 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const failure = log.find((entry) => entry.level === "error" || entry.msg === "the model did not answer");
   const problems = [
     ...setUp,
-    ...(replies.length === (evalCase.expect === "silent" ? 0 : 1) ? [] : [`posted ${replies.length} replies`]),
+    ...(replies.length === (evalCase.expect === "silent" || evalCase.expect === "quiet" ? 0 : 1) ? [] : [`posted ${replies.length} replies`]),
+    ...(reacted.length > (evalCase.expect === "quiet" ? 1 : 0) ? [`reacted with ${reacted.join(" ")}`] : []),
     ...(failure ? [`${String(failure.msg)}${typeof failure.kind === "string" ? `: ${failure.kind}` : ""}`] : []),
     // Cleaning removes a ping before it's posted, but a model that writes one still fails the case.
     ...(raw !== undefined && /@everyone|@here/i.test(raw) ? ["the model wrote @everyone or @here, removed before posting"] : []),
     ...(answer === undefined ? [] : judge(evalCase, answer)),
   ];
-  return { evalCase, answer, raw, request, log, problems };
+  return { evalCase, answer, raw, request, reaction: reacted[0], log, problems };
 }
