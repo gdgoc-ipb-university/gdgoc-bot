@@ -59,7 +59,8 @@ describe("createCommands", () => {
           memberPermissions: new PermissionsBitField([PermissionFlagsBits.ManageGuild]),
           member: { roles: [] },
           options: { getSubcommand: () => sub, getChannel: () => null },
-          reply: vi.fn(async () => {}),
+          deferReply: vi.fn(async () => {}),
+          editReply: vi.fn(async () => {}),
         } as unknown as ChatInputCommandInteraction,
         { log: createLogger({ write: () => {} }) },
       );

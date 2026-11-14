@@ -21,9 +21,19 @@ export function fakeInteraction(overrides: Record<string, unknown> = {}) {
       fake.deferred = true;
       fake.ephemeral = ((options.flags ?? 0) & MessageFlags.Ephemeral) !== 0;
     }),
-    editReply: vi.fn<(options: unknown) => Promise<undefined>>(async () => undefined),
+    // As discord.js: an update leaves `ephemeral` unset, and an edit or a follow-up counts as replied.
+    deferUpdate: vi.fn(async () => {
+      fake.deferred = true;
+    }),
+    editReply: vi.fn<(options: unknown) => Promise<undefined>>(async () => {
+      fake.replied = true;
+      return undefined;
+    }),
     deleteReply: vi.fn(async () => undefined),
-    followUp: vi.fn(async () => undefined),
+    followUp: vi.fn(async () => {
+      fake.replied = true;
+      return undefined;
+    }),
     ...overrides,
   };
   return fake as typeof fake & ChatInputCommandInteraction;
