@@ -3,6 +3,7 @@ import { createSiteApi, type SiteApi } from "../site/api.ts";
 import { createEvent } from "./event.ts";
 import { ping } from "./ping.ts";
 import { createProfil } from "./profil.ts";
+import { createStaffLog } from "./staff.ts";
 import { createTugas } from "./tugas.ts";
 import type { Command } from "./types.ts";
 import { createUmumkan } from "./umumkan.ts";
@@ -18,9 +19,10 @@ export function createCommands(
   siteApi: SiteApi | undefined = config.siteApi && createSiteApi(config.siteApi),
 ): readonly Command[] {
   const member = { siteUrl: config.siteUrl, isPublic: config.memberCommandsPublic };
+  const staff = { staffLog: createStaffLog(config.staffLogChannelId), staffRoleIds: config.staffRoleIds };
   return [
     ping,
-    createUmumkan({ staffLogChannelId: config.staffLogChannelId, staffRoleIds: config.staffRoleIds }),
+    createUmumkan(staff),
     createProfil({ ...member, memberRoleId: config.memberRoleId }),
     ...(siteApi ? [createEvent({ ...member, siteApi }), createTugas({ ...member, siteApi })] : []),
   ];

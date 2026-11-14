@@ -48,7 +48,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
 | `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
 | `PERKENALAN_CHANNEL_ID` | No | The channel the bot keeps the introduction template in. Unset, it isn't posted. |
-| `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs each [`/umumkan`](#umumkan) send. Unset, sends are only in the bot's log. |
+| `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs every [staff action](#staff-commands), such as each `/umumkan` send: who did what, and where. Unset, they're only in the bot's log. |
 | `STAFF_ROLE_IDS` | No | Comma-separated roles whose members are staff for the [staff commands](#staff-commands), besides anyone with Manage Server: the Core Team role in the chapter server. Unset, only Manage Server is staff. |
 | `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
 | `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. |
@@ -105,6 +105,8 @@ If registration fails, the bot logs it and keeps running with the commands Disco
 
 The staff commands are for staff: anyone with Manage Server (Administrator includes it), or with a role in `STAFF_ROLE_IDS`, the Core Team role in the chapter server ([`src/commands/staff.ts`](src/commands/staff.ts)). They're registered for everyone, since Discord's default permissions can't follow a setting, and the bot checks at each use; anyone else reads a refusal only they see.
 
+Every staff action is logged: who did what, and where. The bot's log has it as its own event, with ids and links but never what anyone wrote. With `STAFF_LOG_CHANNEL_ID` set, the same goes to that channel as a line whose mentions ping no one; if posting there fails, that's logged and the action stands.
+
 ### `/umumkan`
 
 `/umumkan channel:<text or announcement channel> [gambar:<image>] [ping:<role or @everyone>]` opens a form for the message: up to 2,000 characters, a little less with a ping, with line breaks and Discord Markdown. A preview only the sender sees shows the message as it will be posted, with **Kirim ke #channel** and **Batal**.
@@ -114,7 +116,7 @@ The staff commands are for staff: anyone with Manage Server (Administrator inclu
 - **Permissions.** Before the form and again before sending, the bot checks its permissions in the channel and names any that are missing: View Channel, Send Messages and Embed Links; Attach Files with an image; and Mention @everyone, @here, and All Roles to ping `@everyone` or a role that isn't mentionable.
 - **Image.** Only an image is accepted. It's uploaded again with the message, because attachment links from a command expire.
 - **Drafts** live in the bot's memory: an hour to fill in the form, then 15 minutes for the preview. A restart, such as a release, drops them, and the sender is asked to run the command again.
-- **Log.** Each send logs `announcement sent` with the sender's id, the channel id and the message link, never the text. With `STAFF_LOG_CHANNEL_ID` set, the same line goes to that channel without pings; if that fails, it's logged and the message stays posted.
+- **Log.** Each send goes to the [staff log](#staff-commands): `announcement sent` with the sender's id, the channel id and the message link, never the text, and in the channel "@sender mengirim /umumkan di #channel", with the ping and the link.
 
 ## Posts
 
