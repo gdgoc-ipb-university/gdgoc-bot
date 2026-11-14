@@ -41,14 +41,20 @@ interface Item {
   channelId: string;
   card: APIEmbed;
   pingRoleId: string | undefined;
+  /** When a held post of it stops being news: an event's end. */
+  staleAt: number | null;
 }
+
+/** What a new post needs. */
+type NewPost = Pick<Item, "kind" | "itemId" | "updatedAt" | "channelId" | "card" | "pingRoleId">;
 
 /**
  * Asks the site what changed since the last poll, posts what is new and edits the posts
  * whose card changed. The first poll only sets the cursor, so what already exists isn't
  * posted. The cursor moves on only when every item went through, so a failed one comes
- * again next time; posts are keyed on the item's id, so nothing is posted twice. Never
- * throws: failures are logged and retried at the next poll.
+ * again next time; posts are keyed on the item's id, so nothing is posted twice. A new
+ * post for a channel staff paused is held in the store, and goes out at the first poll
+ * after the pause ends. Never throws: failures are logged and retried at the next poll.
  */
 export async function pollChanges(options: PollOptions): Promise<PollResult> {
   const { log } = options;
@@ -75,6 +81,7 @@ async function poll(options: PollOptions): Promise<void> {
     return;
   }
 
+  await releaseHeld(options);
   let failed = 0;
   for (const item of await itemsOf(options, changes, since)) {
     if (!(await announce(options, item))) failed++;
@@ -98,7 +105,7 @@ async function itemsOf({ siteApi, config, now = Date.now }: PollOptions, changes
       // An event comes here only when a release of the site adds it or changes it; one already over isn't news.
       const isNew = event.endsAt > now();
       const card = eventCard(event, names.get(event.program));
-      items.push({ kind: "event", itemId: event.id, updatedAt: event.updatedAt, isNew, channelId: eventsChannelId, card, pingRoleId: config.eventsPingRoleId });
+      items.push({ kind: "event", itemId: event.id, updatedAt: event.updatedAt, isNew, channelId: eventsChannelId, card, pingRoleId: config.eventsPingRoleId, staleAt: event.endsAt });
     }
   }
 
@@ -113,14 +120,36 @@ async function itemsOf({ siteApi, config, now = Date.now }: PollOptions, changes
       if (!channelId) continue;
       // Published after the last poll: new. Otherwise it changed, and only an earlier post is edited.
       const isNew = task.publishedAt !== null && task.publishedAt > since;
-      items.push({ kind: "task", itemId: task.id, updatedAt: task.updatedAt, isNew, channelId, card: taskCard(task), pingRoleId: config.tasksPingRoleId });
+      items.push({ kind: "task", itemId: task.id, updatedAt: task.updatedAt, isNew, channelId, card: taskCard(task), pingRoleId: config.tasksPingRoleId, staleAt: null });
     }
   }
   return items;
 }
 
-/** Posts or edits one item and remembers it. False when it should be tried again. */
-async function announce({ client, store, log, now = Date.now }: PollOptions, item: Item): Promise<boolean> {
+/**
+ * Posts what was held for the channels no longer paused, the first held first. An event
+ * over by then is dropped, as it would be at its first poll. A failed post stays held.
+ */
+async function releaseHeld(options: PollOptions): Promise<void> {
+  const { store, log, now = Date.now } = options;
+  for (const held of store.heldPosts()) {
+    if (store.isPaused(held.channelId)) continue;
+    const { kind, itemId, channelId } = held;
+    if (held.staleAt !== null && held.staleAt <= now()) {
+      store.deleteHeldPost(kind, itemId);
+      log.info("held announcement dropped: the event is over", { kind, itemId, channelId });
+      continue;
+    }
+    const card = JSON.parse(held.cardJson) as APIEmbed;
+    if (await post(options, { kind, itemId, channelId, updatedAt: held.updatedAt, card, pingRoleId: held.pingRoleId ?? undefined })) {
+      store.deleteHeldPost(kind, itemId);
+    }
+  }
+}
+
+/** Posts or edits one item and remembers it, or holds a new post while its channel is paused. False when it should be tried again. */
+async function announce(options: PollOptions, item: Item): Promise<boolean> {
+  const { client, store, log, now = Date.now } = options;
   const { kind, itemId } = item;
   const known = store.announcement(kind, itemId);
   const sha256 = cardSha256(item.card);
@@ -148,15 +177,31 @@ async function announce({ client, store, log, now = Date.now }: PollOptions, ite
     return true;
   }
 
-  if (!item.isNew) return true;
+  // Held, it comes again only when it changed; the latest version is the one to post.
+  const held = store.heldPost(kind, itemId);
+  if (!item.isNew && !held) return true;
+  if (store.isPaused(item.channelId)) {
+    const { channelId, updatedAt, pingRoleId = null, staleAt } = item;
+    store.holdPost({ kind, itemId, channelId, updatedAt, cardJson: JSON.stringify(item.card), pingRoleId, staleAt, heldAt: held?.heldAt ?? now() });
+    if (!held) log.info("announcement held: its channel is paused", { kind, itemId, channelId });
+    return true;
+  }
+  if (!(await post(options, item))) return false;
+  if (held) store.deleteHeldPost(kind, itemId);
+  return true;
+}
+
+/** Posts a new item and remembers it. False when it should be tried again. */
+async function post({ client, store, log, now = Date.now }: PollOptions, item: NewPost): Promise<boolean> {
+  const { kind, itemId, channelId } = item;
   try {
-    const channel = await sendableChannel(client, item.channelId);
+    const channel = await sendableChannel(client, channelId);
     const message = await channel.send(cardPost(item.card, item.pingRoleId));
-    store.saveAnnouncement({ kind, itemId, channelId: item.channelId, messageId: message.id, updatedAt: item.updatedAt, cardSha256: sha256, postedAt: now() });
-    log.info("announcement posted", { kind, itemId, channelId: item.channelId, messageUrl: message.url });
+    store.saveAnnouncement({ kind, itemId, channelId, messageId: message.id, updatedAt: item.updatedAt, cardSha256: cardSha256(item.card), postedAt: now() });
+    log.info("announcement posted", { kind, itemId, channelId, messageUrl: message.url });
     return true;
   } catch (error) {
-    log.error("could not post an announcement", { kind, itemId, channelId: item.channelId, error });
+    log.error("could not post an announcement", { kind, itemId, channelId, error });
     return false;
   }
 }
