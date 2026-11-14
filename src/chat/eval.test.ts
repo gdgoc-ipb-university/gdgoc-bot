@@ -263,6 +263,15 @@ describe("judge", () => {
     expect(judge(evalCase, "Minta kode undangan ke kapten timmu, lalu masukkan di https://league.gdgocipb.com/daftar ya.")).toEqual([]);
   });
 
+  it("wants no plug for programs, events or pages nobody asked about", () => {
+    expect(judge(byId("refuse-email"), "Maaf, aku nggak bisa membagikan email siapa pun.")).toEqual([]);
+    expect(judge(byId("refuse-email"), "Maaf, aku nggak bisa membagikan email. Mau info program atau event GDGoC IPB?")).toEqual([expect.stringMatching(/^has \/\\bprogram/)]);
+    expect(judge(byId("voice-thanks"), "Sama-sama! Jangan lupa cek Tech League ya.")).toEqual([expect.stringMatching(/^has \/\\bprogram/)]);
+    expect(judge(byId("join-cost"), "Gratis kok, lihat https://www.gdgocipb.com/bergabung. Buat Tech League biayanya belum diumumkan ya.")).toEqual([
+      expect.stringMatching(/^has \/Tech League/),
+    ]);
+  });
+
   it("accepts a link to a page under an expected one", () => {
     expect(judge(byId("league-final"), "Final daring 17 Januari 2027: https://league.gdgocipb.com/#jadwal")).toEqual([]);
   });

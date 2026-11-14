@@ -96,12 +96,14 @@ describe("buildRequest", () => {
     const { system } = buildRequest(INPUT);
     for (const rule of [
       "Tulis seperti orang ngobrol di Discord: bahasa Indonesia santai, hangat, dan sopan",
-      "Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan.",
-      "jangan menutup setiap jawaban dengan tawaran bantuan",
+      "Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan dan tanpa menyebut program atau event.",
       "jangan pakai kalimat template",
       "Emoji boleh sesekali kalau pas dengan suasananya, paling banyak satu, dan tidak saat menolak",
       "di server ini ada siswa SMA dan SMK. Tetap ramah dan menghormati siapa pun",
-      "Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya.",
+      "Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya: bilang apa yang tidak bisa kamu lakukan, paling banyak satu kalimat netral setelahnya, tanpa menawarkan bantuan, program, event, atau tautan:",
+      "Jangan mempromosikan GDGoC IPB. Sebut program, event, Tech League, Catalyst, atau tautan hanya kalau pertanyaannya soal itu, dan jangan menambahkan info program lain yang tidak ditanyakan ke jawabanmu.",
+      "jangan menutup jawaban dengan tawaran bantuan atau ajakan bertanya lagi",
+      "tanpa tautan dan tanpa menyebut program atau event",
       "Jangan pakai tanda pisah panjang (—). Pakai koma, titik, atau titik dua.",
     ]) {
       expect(system).toContain(rule);
