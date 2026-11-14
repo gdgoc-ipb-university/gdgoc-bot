@@ -56,10 +56,16 @@ export function createJeda({ store, wake = () => {}, staffLog = createStaffLog(u
       .toJSON(),
 
     async execute(interaction, { log }) {
+      if (!isStaff(interaction, staffRoleIds)) {
+        await interaction.reply({ content: JEDA_TEXT.notStaff, flags: MessageFlags.Ephemeral });
+        return;
+      }
+      // The staff log is posted before the answer, which can take longer than the 3 seconds
+      // Discord waits for one. Deferred first, so a deferral that comes too late changes nothing.
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       const answer = async (content: string) => {
-        await interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+        await interaction.editReply({ content, allowedMentions: { parse: [] } });
       };
-      if (!isStaff(interaction, staffRoleIds)) return answer(JEDA_TEXT.notStaff);
       if (!store) return answer(JEDA_TEXT.off);
 
       const userId = interaction.user.id;
