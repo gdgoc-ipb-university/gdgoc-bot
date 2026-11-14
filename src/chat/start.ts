@@ -1,11 +1,10 @@
 import { Events, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
-import { createChat, type ChatOptions } from "./chat.ts";
+import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
 import { DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
 import { createGemini, type ChatModel } from "./gemini.ts";
 import { createOpenRouter } from "./openrouter.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
-import type { ChatStatus } from "./limits.ts";
 
 /** How often exchanges older than a day are deleted from the store. */
 export const PURGE_INTERVAL_MS = 10 * 60_000;
@@ -18,8 +17,8 @@ export interface StartChatOptions extends Omit<ChatOptions, "store" | "model" | 
 }
 
 export interface RunningChat {
-  /** The day's requests, quota errors, limit and rest, for staff's /status (#7). */
-  status(): ChatStatus;
+  /** The day's requests, quota errors, limit and rest, and the last model, for staff's /status (#7). */
+  status(): ChatReport;
   stop(): void;
 }
 
