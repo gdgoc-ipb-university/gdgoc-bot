@@ -19,6 +19,7 @@ const MEMBER = "200000000000000002";
 const CHANNEL = "300000000000000001";
 const STAFF_LOG = "300000000000000002";
 const ROLE = "400000000000000001";
+const CORE_TEAM = "400000000000000002";
 const URL = `https://discord.com/channels/${GUILD}/${CHANNEL}/500000000000000001`;
 const EVERYTHING = [P.ViewChannel, P.SendMessages, P.EmbedLinks, P.AttachFiles, P.MentionEveryone];
 const IMAGE = { url: "https://cdn.example.com/poster.png?ex=1", name: "poster.png", contentType: "image/png" };
@@ -48,20 +49,21 @@ function setup(options: { allow?: bigint[]; staffLog?: boolean } = {}) {
     user: { id: "600000000000000001" },
     channels: { fetch: vi.fn(async (id: string) => channels.get(id) ?? null) },
   };
-  const command = createUmumkan({ staffLogChannelId: options.staffLog ? STAFF_LOG : undefined, now: () => time });
+  const command = createUmumkan({ staffLogChannelId: options.staffLog ? STAFF_LOG : undefined, staffRoleIds: [CORE_TEAM], now: () => time });
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  const base = (user: string, permissions: bigint[]) => ({
+  const base = (user: string, permissions: bigint[], roles: string[] = []) => ({
     user: { id: user },
     guildId: GUILD,
     client,
     memberPermissions: new PermissionsBitField(permissions),
+    member: { roles },
     reply: vi.fn(async () => {}),
   });
 
   /** Runs the slash command, returning the interaction and the form it opened, if any. */
-  async function open(opts: { user?: string; permissions?: bigint[]; image?: object; role?: object } = {}) {
+  async function open(opts: { user?: string; permissions?: bigint[]; roles?: string[]; image?: object; role?: object } = {}) {
     const interaction = {
-      ...base(opts.user ?? STAFF, opts.permissions ?? [P.ManageGuild]),
+      ...base(opts.user ?? STAFF, opts.permissions ?? [P.ManageGuild], opts.roles),
       id: "700000000000000001",
       options: {
         getChannel: () => ({ id: CHANNEL }),
@@ -75,9 +77,9 @@ function setup(options: { allow?: bigint[]; staffLog?: boolean } = {}) {
     return { interaction, form };
   }
 
-  async function component(customId: string, opts: { text?: string; user?: string; editFails?: Error } = {}) {
+  async function component(customId: string, opts: { text?: string; user?: string; permissions?: bigint[]; roles?: string[]; editFails?: Error } = {}) {
     const interaction = {
-      ...base(opts.user ?? STAFF, [P.ManageGuild]),
+      ...base(opts.user ?? STAFF, opts.permissions ?? [P.ManageGuild], opts.roles),
       customId,
       isButton: () => opts.text === undefined,
       isModalSubmit: () => opts.text !== undefined,
@@ -110,10 +112,11 @@ function setup(options: { allow?: bigint[]; staffLog?: boolean } = {}) {
 const ephemeral = (content: string) => ({ content, flags: MessageFlags.Ephemeral });
 
 describe("/umumkan", () => {
-  it("is a server command for Manage Server, with a text or announcement channel, an image and a ping", () => {
-    expect(createUmumkan().data).toMatchObject({
+  it("is a server command for everyone, with a text or announcement channel, an image and a ping", () => {
+    const { data } = createUmumkan();
+    expect(data.default_member_permissions ?? null).toBeNull();
+    expect(data).toMatchObject({
       name: "umumkan",
-      default_member_permissions: String(P.ManageGuild),
       contexts: [0],
       options: [
         { name: "channel", required: true, channel_types: [ChannelType.GuildText, ChannelType.GuildAnnouncement] },
@@ -123,12 +126,23 @@ describe("/umumkan", () => {
     });
   });
 
-  it("refuses anyone without Manage Server, and lets Administrator in", async () => {
+  it("refuses anyone who isn't staff, and lets in Manage Server, Administrator and the staff roles", async () => {
     const { open } = setup();
-    const refused = await open({ user: MEMBER, permissions: [P.SendMessages] });
+    const refused = await open({ user: MEMBER, permissions: [P.SendMessages], roles: [ROLE] });
     expect(refused.interaction.reply).toHaveBeenCalledWith(ephemeral(TEXT.notStaff));
+    expect(TEXT.notStaff).toBe("Maaf, /umumkan khusus pengurus, ya.");
     expect(refused.form).toBeUndefined();
     expect((await open({ permissions: [P.Administrator] })).form).toBeDefined();
+    expect((await open({ permissions: [], roles: [CORE_TEAM] })).form).toBeDefined();
+  });
+
+  it("checks again before sending, in case the staff role was taken away", async () => {
+    const { target, component, preview } = setup();
+    const { send } = await preview("Halo", { permissions: [], roles: [CORE_TEAM] });
+    expect((await component(send, { permissions: [], roles: [] })).reply).toHaveBeenCalledWith(ephemeral(TEXT.notStaff));
+    expect(target.send).not.toHaveBeenCalled();
+    await component(send, { permissions: [], roles: [CORE_TEAM] });
+    expect(target.send).toHaveBeenCalledOnce();
   });
 
   it("opens a form, previews the exact message, then posts it and links it", async () => {

@@ -4,6 +4,7 @@ import { registerCommands } from "./register.ts";
 
 const commands = createCommands({
   staffLogChannelId: undefined,
+  staffRoleIds: [],
   siteUrl: "https://www.example.com",
   siteApi: undefined,
   memberCommandsPublic: false,

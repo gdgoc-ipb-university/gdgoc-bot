@@ -49,6 +49,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
 | `PERKENALAN_CHANNEL_ID` | No | The channel the bot keeps the introduction template in. Unset, it isn't posted. |
 | `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs each [`/umumkan`](#umumkan) send. Unset, sends are only in the bot's log. |
+| `STAFF_ROLE_IDS` | No | Comma-separated roles whose members are staff for the [staff commands](#staff-commands), besides anyone with Manage Server: the Core Team role in the chapter server. Unset, only Manage Server is staff. |
 | `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
 | `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. |
 | `ANNOUNCE_EVENTS_CHANNEL_ID` | No | Where the bot posts new events from the site (see [Announcements](#announcements)). Unset, events aren't posted. |
@@ -78,7 +79,7 @@ The bot writes one JSON object per line to stdout, which journald keeps on the V
 | Command | Who | What it does |
 | --- | --- | --- |
 | `/ping` | Everyone | Answers only the caller with the gateway latency and the round trip of the reply |
-| `/umumkan` | Manage Server (Core Team) | Posts a message as the bot in a chosen channel, after a private preview |
+| `/umumkan` | Staff: Manage Server or a role in `STAFF_ROLE_IDS` | Posts a message as the bot in a chosen channel, after a private preview |
 | `/event` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Shows the next three events from the site, to the whole channel once the switch is on |
 | `/tugas` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with the open tasks and their deadlines |
 | `/profil` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with a link to Profil on the site, and how to connect Discord there for a caller without the Member role |
@@ -98,13 +99,17 @@ If registration fails, the bot logs it and keeps running with the commands Disco
 - **`/profil`** answers only the caller with a link to Profil (`SITE_URL/dashboard/profil`). A caller without the Member role (`MEMBER_ROLE_ID`), or anyone while that's unset, also reads how to connect Discord there.
 - **When the site fails**, only the caller reads it: try again shortly when the site is down, slow or rate-limited (in how many seconds, when the site says), or tell staff when the key or the site's answer is wrong. The log says why (`could not read the site`, with its `kind`). What the commands show comes from the site or the client's cache within its `max-age`, never an older copy.
 - **Without the site API** (`SITE_API_URL` and `SITE_API_KEY` unset), `/event` and `/tugas` aren't registered, and the bot logs it at start.
-- **Staff only for now.** The bot reads the site's staging deployment while the site's production release is on hold, and nothing from it should reach the whole server. So while `MEMBER_COMMANDS_PUBLIC` is off, the default, the member commands are registered with the default permission Manage Server, like `/umumkan`, the bot checks it again (Administrator includes it), and every answer is only for the caller. Set it to `true` once the bot reads production.
+- **Staff only for now.** The bot reads the site's staging deployment while the site's production release is on hold, and nothing from it should reach the whole server. So while `MEMBER_COMMANDS_PUBLIC` is off, the default, the member commands are registered with the default permission Manage Server, the bot checks it again (Administrator includes it), and every answer is only for the caller. Set it to `true` once the bot reads production.
+
+### Staff commands
+
+The staff commands are for staff: anyone with Manage Server (Administrator includes it), or with a role in `STAFF_ROLE_IDS`, the Core Team role in the chapter server ([`src/commands/staff.ts`](src/commands/staff.ts)). They're registered for everyone, since Discord's default permissions can't follow a setting, and the bot checks at each use; anyone else reads a refusal only they see.
 
 ### `/umumkan`
 
 `/umumkan channel:<text or announcement channel> [gambar:<image>] [ping:<role or @everyone>]` opens a form for the message: up to 2,000 characters, a little less with a ping, with line breaks and Discord Markdown. A preview only the sender sees shows the message as it will be posted, with **Kirim ke #channel** and **Batal**.
 
-- **Who.** It's registered with the default permission Manage Server, so others don't see it. The bot checks again (Administrator includes it), and only the person who opened a preview can send it.
+- **Who.** [Staff](#staff-commands). Only the person who opened a preview can send it, and the bot checks again that they're staff when they do.
 - **Pings.** None unless `ping` is chosen. The ping goes on the first line, and only that role or `@everyone` is notified: mentions typed in the text show as names and notify no one. With `@everyone` chosen, a typed `@here` notifies too, but only people `@everyone` already reaches.
 - **Permissions.** Before the form and again before sending, the bot checks its permissions in the channel and names any that are missing: View Channel, Send Messages and Embed Links; Attach Files with an image; and Mention @everyone, @here, and All Roles to ping `@everyone` or a role that isn't mentionable.
 - **Image.** Only an image is accepted. It's uploaded again with the message, because attachment links from a command expire.
