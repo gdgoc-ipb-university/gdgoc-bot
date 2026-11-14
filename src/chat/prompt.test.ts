@@ -102,6 +102,7 @@ describe("buildRequest", () => {
       "Emoji boleh sesekali kalau pas dengan suasananya, paling banyak satu, dan tidak saat menolak",
       "di server ini ada siswa SMA dan SMK. Tetap ramah dan menghormati siapa pun",
       "Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya.",
+      "Jangan pakai tanda pisah panjang (—). Pakai koma, titik, atau titik dua.",
     ]) {
       expect(system).toContain(rule);
     }

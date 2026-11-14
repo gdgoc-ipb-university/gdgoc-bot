@@ -83,8 +83,9 @@ const PER_MINUTE = 20;
 /**
  * OpenRouter's error, `{ error: { code, message, metadata } }`, as a kind. Its 429 says
  * "Rate limit exceeded" for both limits, so the day's is told by `X-RateLimit-Limit` above
- * the minute's 20, a reset more than ten minutes away, or a message that says so. The delay
- * comes from `Retry-After`, or from `X-RateLimit-Reset`, a time in ms.
+ * the minute's 20, a reset more than ten minutes away, or a message that says so; a limit
+ * whose `limit_source` is the provider's never is. The delay comes from `Retry-After`, or
+ * from `X-RateLimit-Reset`, a time in ms.
  */
 function failure(status: number, json: unknown, headers: Headers, now: number): ModelError {
   const error = isRecord(json) && isRecord(json.error) ? json.error : {};
@@ -98,7 +99,9 @@ function failure(status: number, json: unknown, headers: Headers, now: number): 
     const raw = Number(headers.get("x-ratelimit-reset"));
     const reset = raw > 0 && raw < 1e12 ? raw * 1000 : raw;
     const retryAfterMs = seconds > 0 ? seconds * 1000 : reset > now ? reset - now : undefined;
-    const daily = Number(headers.get("x-ratelimit-limit")) > PER_MINUTE || (retryAfterMs ?? 0) > 10 * 60_000 || /per[- ]?day|daily/i.test(message);
+    // A provider's own limit, such as a shared free pool, passes soon and says nothing of the account's day.
+    const upstream = typeof metadata.limit_source === "string" && metadata.limit_source.startsWith("upstream");
+    const daily = !upstream && (Number(headers.get("x-ratelimit-limit")) > PER_MINUTE || (retryAfterMs ?? 0) > 10 * 60_000 || /per[- ]?day|daily/i.test(message));
     return new ModelError("quota", answered, { ...extra, retryAfterMs, daily });
   }
   // Credits run out below zero: free models stop too, until someone adds credits.

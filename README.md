@@ -60,7 +60,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `REMIND_PING_ROLE_ID` | No | A role the last reminder of a community task pings. Unset, reminders ping no one. |
 | `CHAT_PROVIDER` | No | Who answers: `gemini` (default), Gemini on AI Studio's free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)), or `openrouter`, OpenRouter's free models ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)). |
 | `OPENROUTER_API_KEY` | With `openrouter` | A key on the chapter's OpenRouter account. It lives only in the VM's environment file; locally, use your own. |
-| `OPENROUTER_MODELS` | No | Comma-separated OpenRouter models, in the order to try them: each request falls back to the next. Free models only, ending in `:free`, or `openrouter/free`; anything else stops the bot at start, since a fallback to a paid model is billed. Defaults to `google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free,baidu/ernie-5.5-flash-preview:free`, free endpoints that don't train on prompts ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)). |
+| `OPENROUTER_MODELS` | No | Comma-separated OpenRouter models, in the order to try them: each request falls back to the next. Free models only, ending in `:free`, or `openrouter/free`; anything else stops the bot at start, since a fallback to a paid model is billed. Defaults to `baidu/ernie-5.5-flash-preview:free,google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free`, free endpoints that don't train on prompts, ERNIE first since Google's free pool often turns Gemma away ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)). |
 | `GEMINI_API_KEY` | With `gemini` | A Google AI Studio key on the chapter's account, on the free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)). It lives only in the VM's environment file; locally, use your own. |
 | `GEMINI_MODEL` | No | The Gemini model the chat uses. Defaults to `gemini-3.5-flash-lite`. |
 | `GEMINI_THINKING_LEVEL` | No | How much the model thinks before it answers: `minimal`, `low`, `medium` or `high`, the levels `gemini-3.5-flash-lite` takes. Defaults to `low` ([ADR 0006](docs/decisions/0006-chat-thinks-at-a-low-level.md)). Higher levels answer slower. With OpenRouter it's the reasoning effort, for the models that take one. |
@@ -218,6 +218,7 @@ While it reads its channels, the chat may also answer a message that doesn't men
 - **A reply** to the message that notifies no one (`allowedMentions` empty, and `@everyone` and `@here` written without the `@`), without link previews, of at most 1,500 characters.
 - **Links** only to pages on the site's hosts (`SITE_URL`'s and the knowledge's sources'), and exactly the other links in the knowledge and the site's data. Others are removed.
 - **Flags and codes.** An answer that looks like a flag or a Tech League code is replaced by a refusal as a whole.
+- **No em dashes**, as in the chapter's writing: the instructions ask for commas, and any left becomes a comma, or a list mark at a line's start. En dashes in ranges stay.
 
 ### Memory and limits
 

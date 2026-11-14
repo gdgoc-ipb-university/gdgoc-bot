@@ -109,6 +109,15 @@ describe("createOpenRouter", () => {
       expect(inSeconds).toMatchObject({ daily: false, retryAfterMs: 30_000 });
       const said = await failure(setup(429, error(429, "Rate limit exceeded: free-models-per-day")).model.answer(REQUEST));
       expect(said).toMatchObject({ daily: true });
+    });
+
+    it("rests briefly, not for the day, when the provider's shared free pool is full", async () => {
+      // As the live eval met it on Gemma: no rate-limit headers, the provider named as the source.
+      const pool = error(429, "Provider returned error", { limit_source: "upstream_provider_shared_pool", provider_name: "Google AI Studio", raw: "budi temporarily rate-limited upstream" });
+      expect(await failure(setup(429, pool).model.answer(REQUEST))).toMatchObject({ kind: "quota", daily: false, retryAfterMs: undefined });
+      // Even with a far reset, the provider's limit says nothing of the account's day.
+      const far = { headers: { "X-RateLimit-Reset": String(NOW + 60 * 60_000) } };
+      expect(await failure(setup(429, pool, far).model.answer(REQUEST))).toMatchObject({ daily: false });
       const upstream = await failure(setup(429, error(429, "budi is temporarily rate-limited upstream"), { headers: { "Retry-After": "12" } }).model.answer(REQUEST));
       expect(upstream).toMatchObject({ kind: "quota", daily: false, retryAfterMs: 12_000 });
     });

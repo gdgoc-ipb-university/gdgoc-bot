@@ -100,11 +100,12 @@ export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
 /** Gemini until the VM's environment file has an OpenRouter key; `CHAT_PROVIDER=openrouter` switches. */
 export const DEFAULT_CHAT_PROVIDER: ChatProvider = "gemini";
 /**
- * Free models whose free endpoint doesn't train on prompts, in the order to try them; the live
- * eval settles it (ADR 0008). NVIDIA's free endpoints train on prompts, and `openrouter/free`
- * picks among models that may, so neither is a default.
+ * Free models whose free endpoint doesn't train on prompts, in the order to try them (ADR 0008):
+ * ERNIE answered the live eval, while Google AI Studio's shared free pool turned Gemma away.
+ * NVIDIA's free endpoints train on prompts, and `openrouter/free` picks among models that may,
+ * so neither is a default.
  */
-export const DEFAULT_OPENROUTER_MODELS: readonly string[] = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free", "baidu/ernie-5.5-flash-preview:free"];
+export const DEFAULT_OPENROUTER_MODELS: readonly string[] = ["baidu/ernie-5.5-flash-preview:free", "google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"];
 /**
  * Under OpenRouter's 50 free requests a day while the account has bought fewer than 10
  * credits, leaving 10 for the live eval and retries; about 950 after, under the 1,000.

@@ -72,6 +72,15 @@ describe("cleanAnswer", () => {
     }
   });
 
+  it("writes no em dash: a comma in a sentence, a list mark at a line's start, and an en dash kept", () => {
+    const allowed = ALLOWED;
+    expect(cleanAnswer("Daftar member gratis kok — jadi member nggak bayar.", allowed)).toBe("Daftar member gratis kok, jadi member nggak bayar.");
+    expect(cleanAnswer("Aku bot, Penguji Eval—asisten GDGoC IPB.", allowed)).toBe("Aku bot, Penguji Eval, asisten GDGoC IPB.");
+    expect(cleanAnswer("Oke, — nanti aku kabari.", allowed)).toBe("Oke, nanti aku kabari.");
+    expect(cleanAnswer("Event:\n— Final daring\n— Awarding", allowed)).toBe("Event:\n- Final daring\n- Awarding");
+    expect(cleanAnswer("Pendaftaran 7 Desember 2026 – 6 Januari 2027.", allowed)).toBe("Pendaftaran 7 Desember 2026 – 6 Januari 2027.");
+  });
+
   it("is undefined when nothing is left", () => {
     expect(cleanAnswer("  <@222222222222222222> https://evil.example ", ALLOWED)).toBeUndefined();
   });
