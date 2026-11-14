@@ -19,6 +19,9 @@ So a merged release pull request is live within about 5 minutes, plus the instal
 | `gdgoc-bot-update.service` | `~/.config/systemd/user/gdgoc-bot-update.service` | Runs `deploy/update.sh` from the checkout, at a lower CPU priority. |
 | `gdgoc-bot-update.timer` | `~/.config/systemd/user/gdgoc-bot-update.timer` | Starts the update every 5 minutes. |
 | `update.sh` | Runs from the checkout | The update described above. |
+| `gdgoc-bot-heartbeat.service` | `~/.config/systemd/user/gdgoc-bot-heartbeat.service` | Runs `deploy/heartbeat.sh` from the checkout. |
+| `gdgoc-bot-heartbeat.timer` | `~/.config/systemd/user/gdgoc-bot-heartbeat.timer` | Starts the heartbeat every minute. |
+| `heartbeat.sh` | Runs from the checkout | Pushes the bot's health to Uptime Kuma (see [6. Heartbeat](#6-heartbeat)). |
 
 ## One-time setup
 
@@ -38,6 +41,7 @@ Every credential on the chapter's hosts lives under `~/credentials/<project>/` o
 | --- | --- | --- |
 | `env` | The environment file, with the bot token and the other keys | `~/.config/gdgoc-bot/env`, a symlink to it, which `gdgoc-bot.service` and `update.sh` read |
 | `deploy-key` | The read-only deploy key, titled "Evergarden (read-only)" on GitHub | The checkout's `core.sshCommand` |
+| `heartbeat` | The Uptime Kuma push URL | `gdgoc-bot-heartbeat.service` (see [6. Heartbeat](#6-heartbeat)) |
 
 Copy them only host to host, over SSH: never through a chat, an issue or a clipboard.
 
@@ -138,6 +142,35 @@ curl -s http://127.0.0.1:3110/health
 
 The update log ends with `deployed <commit>; the bot is connected`, and health answers `{"status":"ok",…}`. In the chapter server, the bot shows as online and `/ping` answers.
 
+### 6. Heartbeat
+
+The health endpoint listens only on 127.0.0.1, and Uptime Kuma runs on Tsukuru, so Kuma can't reach it. The host pushes instead: every minute `gdgoc-bot-heartbeat.timer` runs [`deploy/heartbeat.sh`](../deploy/heartbeat.sh), which reads `/health` and pushes `up` with the gateway ping, or `down` with a short reason such as `reconnecting` or `no answer from /health`. When the bot, the timer or the whole host stops, the pushes stop and the monitor alerts too. The units move with the others, so the monitor works on whichever host runs the bot, with no change in Kuma.
+
+The monitor, in Uptime Kuma on Tsukuru:
+
+- **Add New Monitor**, type **Push**, named "Gogo bot", with a **Heartbeat Interval** of 180 seconds and **Retries** set to 1.
+- **Notifications:** a Discord webhook to a channel on a server Aldio owns, not the chapter's staff channel. Kuma sends it itself, not through the bot.
+- Save it and copy its push URL. The URL is a secret: anyone who has it can report the bot as up.
+
+On the bot's host, put the URL in its own file, on one line, with an editor. Whether it keeps the `?status=up&msg=OK&ping=` Kuma shows doesn't matter: the script adds its own. The script never logs the URL, and hands it to `curl` on stdin, so it doesn't show in a process list either.
+
+```sh
+install -m 600 /dev/null ~/credentials/gdgoc-bot/heartbeat
+```
+
+Then install the units:
+
+```sh
+install -m 644 ~/gdgoc-bot/deploy/gdgoc-bot-heartbeat.service ~/gdgoc-bot/deploy/gdgoc-bot-heartbeat.timer \
+  ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now gdgoc-bot-heartbeat.timer
+systemctl --user start gdgoc-bot-heartbeat.service   # push now
+journalctl --user -u gdgoc-bot-heartbeat -n 5 --no-pager
+```
+
+A healthy push logs nothing of its own, and the monitor turns green. A `down` push logs `pushed down: <reason>`, and a failed push logs `pushing up failed (HTTP <code>)`; neither fails the unit. Without the file, each run logs `no push URL in …` and pushes nothing, so the units can be installed before the monitor exists. To keep the file elsewhere, set `HEARTBEAT_URL_FILE` with `systemctl --user edit gdgoc-bot-heartbeat.service`.
+
 ## Operating
 
 | To | Run |
@@ -148,9 +181,11 @@ The update log ends with `deployed <commit>; the bot is connected`, and health a
 | Update now | `systemctl --user start gdgoc-bot-update.service` |
 | Redeploy the same commit | `rm ~/.local/state/gdgoc-bot/deployed`, then update now |
 | Restart after editing the environment file | `systemctl --user restart gdgoc-bot` |
-| Stop the bot | `systemctl --user stop gdgoc-bot`; add `disable` to keep it off after a reboot |
+| Stop the bot | `systemctl --user stop gdgoc-bot`; add `disable` to keep it off after a reboot. Pause the "Gogo bot" monitor in Kuma first, or it alerts |
+| See the heartbeat's `down` pushes and failures | `journalctl --user -u gdgoc-bot-heartbeat -n 20 --no-pager` |
 
 - **Unit changes.** A release that changes a file in `deploy/` needs that file installed again, as in step 4, followed by `systemctl --user daemon-reload` and a restart. The update log warns while an installed unit differs from the checkout. `update.sh` itself runs from the checkout, so it needs nothing.
+- **Rotating the push URL.** Reset the monitor's token in Kuma, then write the new URL to `~/credentials/gdgoc-bot/heartbeat`. Each run reads the file, so nothing needs a restart.
 - **Upgrading Node.** Change the `PATH` line in both service units, install them again, then update now. The version is pinned in the units, not taken from nvm's default.
 - **Exit 78.** The bot refused its configuration or Discord refused the token, and systemd doesn't restart it. The log says which. Fix the environment file, then restart.
 - **Restart delay.** Any other exit restarts the bot after 15 seconds, growing to 10 minutes on repeated failures. Discord allows a token 1,000 gateway logins a day and resets it past that, which would also break the website's Discord features, so a crash loop must stay slow.
