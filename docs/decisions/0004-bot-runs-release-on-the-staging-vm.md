@@ -1,6 +1,6 @@
 # 0004. The bot runs `release` on the staging VM, as a single instance
 
-- Status: Accepted
+- Status: Superseded by [0009](0009-bot-runs-release-on-evergarden.md)
 - Date: 2026-11-12
 - Links: E12 (#1) and #8, decided by Aldio (Web Tech); gdgoc-web's ADR 0006, which this follows; `.github/workflows/release.yml`; "Releasing" in `docs/CONTRIBUTING.md`
 

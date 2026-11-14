@@ -43,7 +43,7 @@ export function mayUse(interaction: ChatInputCommandInteraction, isPublic: boole
 }
 
 /** Whether the caller has the role, from the member Discord sent with the command. */
-export function hasRole(interaction: ChatInputCommandInteraction, roleId: string): boolean {
+export function hasRole(interaction: Pick<ChatInputCommandInteraction, "member">, roleId: string): boolean {
   const roles = interaction.member?.roles;
   if (!roles) return false;
   return Array.isArray(roles) ? roles.includes(roleId) : roles.cache.has(roleId);

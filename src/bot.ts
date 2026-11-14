@@ -8,7 +8,7 @@ import type { Command } from "./commands/types.ts";
 import type { Config } from "./config.ts";
 import { HEALTH_HOST, startHealthServer, type Health } from "./health.ts";
 import { createInteractionHandler } from "./interactions.ts";
-import type { Logger } from "./log.ts";
+import { createErrorRing, keepingErrors, type Logger } from "./log.ts";
 import { syncPosts } from "./posts/sync.ts";
 import { registerCommands, type Registrar } from "./register.ts";
 import { startReminders, type Reminders } from "./remind/schedule.ts";
@@ -42,14 +42,16 @@ export interface RunningBot {
  * first, so a second copy on the same host stops before it connects to Discord.
  */
 export async function startBot(options: BotOptions): Promise<RunningBot> {
-  const { config, log } = options;
+  const { config } = options;
+  // Staff's /status shows the last error events.
+  const errors = createErrorRing();
+  const log = keepingErrors(options.log, errors);
   const rest = options.rest ?? new REST().setToken(config.discordBotToken);
   // Reading every message in the chat channels needs an intent that Discord refuses unless the Developer Portal allows it.
   const reads = config.chat?.follow && config.chat.channelIds.length > 0 ? await messageContentAllowed(rest, log) : false;
   // One client, so the commands, the announcements and the reminders share its cache.
   const client = options.client ?? createClient({ messageContent: reads });
   const siteApi = options.siteApi ?? (config.siteApi && createSiteApi(config.siteApi));
-  const commands = options.commands ?? createCommands(config, siteApi);
   const startedAt = Date.now();
 
   const health = await startHealthServer(config.healthPort, () => readHealth(client, startedAt));
@@ -80,6 +82,21 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
       })
     : undefined;
   if (!config.chat) log.info("the chat is off: neither CHAT_CHANNEL_IDS nor CHAT_DMS is set");
+  const commands =
+    options.commands ??
+    createCommands(config, siteApi, {
+      // /jeda keeps its pauses in the store, and ending one polls at once, once polling has started.
+      store,
+      wakeAnnouncements: () => announcements?.wake(),
+      status: () => ({
+        health: readHealth(client, startedAt),
+        chat: chat && config.chat && { provider: config.chat.provider, ...chat.status() },
+        announcements: store !== undefined,
+        reminders: remindersOn,
+        pauses: store?.pauses() ?? [],
+        errors: errors.recent(),
+      }),
+    });
 
   client.once(Events.ClientReady, (ready) => {
     log.info("connected to discord", { guilds: ready.guilds.cache.size });

@@ -7,7 +7,7 @@ import { createLogger } from "../log.ts";
 import { COLORS } from "../posts/render.ts";
 import { SiteApiError, type SiteChanges, type SiteEvent, type SiteTask } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
-import { openStore, type Store } from "../store/store.ts";
+import { EVERY_CHANNEL, openStore, type Store } from "../store/store.ts";
 import { eventCard, taskCard } from "./cards.ts";
 import { CHANGES_CURSOR, pollChanges, type AnnounceTargets } from "./changes.ts";
 
@@ -45,17 +45,19 @@ function setup(options: { config?: Partial<AnnounceTargets>; store?: Store } = {
   const store = options.store ?? openStore(":memory:");
   const config = { eventsChannelId: EVENTS, tasksChannelId: TASKS, eventsPingRoleId: undefined, tasksPingRoleId: undefined, ...options.config };
   let polls = 0;
+  let time = SERVER_TIME;
 
   /** One poll, with the site answering these changes; each poll's `next` is five minutes on. */
   const poll = (changes: Partial<SiteChanges> = {}) => {
     const next = SERVER_TIME - 10_000 + polls++ * 300_000;
     siteApi.changes.mockImplementationOnce(async (since) => ({ since, next, tasks: [], events: [], serverTime: next + 10_000, ...changes }));
-    return pollChanges({ client: client as unknown as Client<true>, siteApi, store, config, log, now: () => SERVER_TIME });
+    return pollChanges({ client: client as unknown as Client<true>, siteApi, store, config, log, now: () => time });
   };
+  const pause = (scope: string) => store.pause({ scope, pausedBy: "200000000000000001", pausedAt: time });
   const channel = (id: string) => channels.get(id) ?? fakeChannel(id);
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   const messages = (level: string) => entries().filter((entry) => entry.level === level).map((entry) => entry.msg);
-  return { poll, channel, siteApi, store, entries, messages };
+  return { poll, pause, channel, siteApi, store, entries, messages, at: (ms: number) => (time = ms) };
 }
 
 /** Past the first poll, which only sets the cursor. */
@@ -223,6 +225,74 @@ describe("pollChanges", () => {
     expect(messages("warn")).toEqual(["could not read the site's changes"]);
     expect(store.cursor(CHANGES_CURSOR)).toBe(SERVER_TIME - 10_000);
     expect(channel(TASKS).send).not.toHaveBeenCalled();
+  });
+
+  it("holds a new post while its channel is paused, and posts it once the pause ends", async () => {
+    const { poll, pause, channel, store, messages } = await started();
+    pause(TASKS);
+    await poll({ tasks: [task()], events: [event()] });
+    expect(channel(EVENTS).send).toHaveBeenCalledOnce();
+    expect(channel(TASKS).send).not.toHaveBeenCalled();
+    expect(messages("info")).toContain("announcement held: its channel is paused");
+    expect(store.cursor(CHANGES_CURSOR)).toBe(SERVER_TIME + 290_000);
+    await poll();
+    expect(channel(TASKS).send).not.toHaveBeenCalled();
+
+    store.endPauses(TASKS);
+    await poll();
+    expect(channel(TASKS).send).toHaveBeenCalledWith({ embeds: [taskCard(task())], allowedMentions: NO_PINGS });
+    expect(store.announcement("task", EXAMPLE.task.id)).toMatchObject({ channelId: TASKS, messageId: `${TASKS}-1`, updatedAt: LATER });
+    expect(store.heldPosts()).toEqual([]);
+    await poll({ tasks: [task()] });
+    expect(channel(TASKS).send).toHaveBeenCalledOnce();
+  });
+
+  it("holds new posts everywhere while every channel is paused, editing earlier posts meanwhile", async () => {
+    const { poll, pause, channel, store } = await started();
+    await poll({ tasks: [task()] });
+    pause(EVERY_CHANNEL);
+    await poll({ tasks: [task({ title: "Baru", updatedAt: LATER + 1 })], events: [event()] });
+    expect(channel(TASKS).messages.edit).toHaveBeenCalledOnce();
+    expect(channel(EVENTS).send).not.toHaveBeenCalled();
+    expect(store.heldPosts().map((post) => post.kind)).toEqual(["event"]);
+  });
+
+  it("posts the latest version of what it held, with its ping", async () => {
+    const { poll, pause, channel, store } = await started({ config: { tasksPingRoleId: ROLE } });
+    pause(TASKS);
+    await poll({ tasks: [task()] });
+    // Changed while held: no longer published since the last poll, but held, so it comes along.
+    await poll({ tasks: [task({ title: "Baru", updatedAt: LATER + 1 })] });
+    store.endPauses();
+    await poll();
+    const card = taskCard(task({ title: "Baru" }));
+    expect(channel(TASKS).send).toHaveBeenCalledExactlyOnceWith({ content: `<@&${ROLE}>`, embeds: [card], allowedMentions: { parse: [], roles: [ROLE] } });
+    expect(store.announcement("task", EXAMPLE.task.id)?.updatedAt).toBe(LATER + 1);
+  });
+
+  it("drops a held event that is over when the pause ends", async () => {
+    const { poll, pause, channel, store, messages, at } = await started();
+    pause(EVENTS);
+    await poll({ events: [event()] });
+    store.endPauses(EVENTS);
+    at(EXAMPLE.event.endsAt);
+    await poll();
+    expect(channel(EVENTS).send).not.toHaveBeenCalled();
+    expect(store.heldPosts()).toEqual([]);
+    expect(messages("info")).toContain("held announcement dropped: the event is over");
+  });
+
+  it("keeps a held post that fails, and tries it again at the next poll", async () => {
+    const { poll, pause, channel, store } = await started();
+    pause(TASKS);
+    await poll({ tasks: [task()] });
+    store.endPauses();
+    channel(TASKS).send.mockRejectedValueOnce(Object.assign(new Error("Missing Permissions"), { code: 50013 }));
+    await poll();
+    expect(store.heldPosts()).toHaveLength(1);
+    await poll();
+    expect(channel(TASKS).send).toHaveBeenCalledTimes(2);
+    expect(store.heldPosts()).toEqual([]);
   });
 
   it("logs a refused key as an error", async () => {

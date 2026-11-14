@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Collection, Events, Status, type Client } from "discord.js";
+import { Collection, Events, PermissionFlagsBits, PermissionsBitField, Status, type APIEmbed, type Client } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import { readHealth, startBot } from "./bot.ts";
 import { CHAT_CONFIG, fakeMessage, fakeModel } from "./chat/test-chat.ts";
@@ -24,6 +24,7 @@ const config: Config = {
   logLevel: "debug",
   postChannels: {},
   staffLogChannelId: undefined,
+  staffRoleIds: [],
   memberCommandsPublic: false,
   memberRoleId: undefined,
   announce: {
@@ -64,6 +65,8 @@ async function setup(
     siteApi?: SiteApi;
     storeFile?: string;
     chatModel?: ChatModel;
+    /** The bot's own commands rather than a test command. */
+    ownCommands?: boolean;
   } = {},
 ) {
   const lines: string[] = [];
@@ -80,7 +83,7 @@ async function setup(
       log,
       client: client as unknown as Client,
       rest,
-      commands: [command],
+      commands: options.ownCommands ? undefined : [command],
       siteApi: options.siteApi,
       postsStateFile,
       storeFile: options.storeFile ?? join(dirname(postsStateFile), "store.db"),
@@ -148,6 +151,28 @@ describe("startBot", () => {
       { msg: "post skipped: its channel isn't set", post: "welcome" },
       { msg: "post skipped: its channel isn't set", post: "perkenalan" },
       { msg: "could not sync post", post: "rules", error: { code: 50001 } },
+    ]);
+    await bot.stop();
+  });
+
+  it("answers staff's /status with how it is doing, the last errors included", async () => {
+    const { client, start } = await setup({ ownCommands: true, put: () => Promise.reject(new Error("Missing Access")) });
+    const bot = await start();
+    client.connect([config.discordGuildId]);
+    const interaction = fakeInteraction({
+      commandName: "status",
+      memberPermissions: new PermissionsBitField([PermissionFlagsBits.ManageGuild]),
+      member: { roles: [] },
+    });
+    client.emit(Events.InteractionCreate, interaction);
+    await vi.waitFor(() => expect(interaction.reply).toHaveBeenCalledOnce());
+    const [answer] = interaction.reply.mock.calls[0] as unknown as [{ embeds: APIEmbed[] }];
+    expect(answer.embeds[0]?.fields?.map((field) => field.value)).toEqual([
+      expect.stringMatching(/^Menyala kurang dari semenit · ping gateway 40 ms$/),
+      "Mati",
+      "Pengumuman mati, pengingat mati",
+      "Tidak ada",
+      expect.stringMatching(/ · `could not register slash commands` \(Error\)$/),
     ]);
     await bot.stop();
   });

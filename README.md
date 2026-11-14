@@ -41,14 +41,15 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `DISCORD_CLIENT_ID` | Yes | The application id. |
 | `DISCORD_GUILD_ID` | Yes | The server the bot serves and registers its slash commands on: the chapter server on the VM, your test server locally. |
 | `SITE_URL` | Yes | The website's origin, for example `https://www.gdgocipb.com`. Only the origin is kept. |
-| `SITE_API_URL` | No | The `.convex.site` origin of the site deployment whose [bot API](#site-api) the bot reads. Set it with `SITE_API_KEY`; with neither, the features that read the site are off. |
+| `SITE_API_URL` | No | The site origin of the Convex deployment whose [bot API](#site-api) the bot reads: production's self-hosted `https://convex-site.gdgocipb.com`, or a Convex Cloud deployment's `.convex.site` origin. Set it with `SITE_API_KEY`; with neither, the features that read the site are off. |
 | `SITE_API_KEY` | No | That deployment's `BOT_READ_KEY`, sent as a bearer token. Set it with `SITE_API_URL`. |
-| `HEALTH_PORT` | No | Port of the health endpoint on 127.0.0.1. Defaults to 3110, because 3104 on the VM is the website's. |
+| `HEALTH_PORT` | No | Port of the health endpoint on 127.0.0.1. Defaults to 3110. The updater and the heartbeat read it from the environment file too. |
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn` or `error`. |
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
 | `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
 | `PERKENALAN_CHANNEL_ID` | No | The channel the bot keeps the introduction template in. Unset, it isn't posted. |
-| `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs each [`/umumkan`](#umumkan) send. Unset, sends are only in the bot's log. |
+| `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs every [staff action](#staff-commands), such as each `/umumkan` send: who did what, and where. Unset, they're only in the bot's log. |
+| `STAFF_ROLE_IDS` | No | Comma-separated roles whose members are staff for the [staff commands](#staff-commands), besides anyone with Manage Server: the Core Team role in the chapter server. Unset, only Manage Server is staff. |
 | `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
 | `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. |
 | `ANNOUNCE_EVENTS_CHANNEL_ID` | No | Where the bot posts new events from the site (see [Announcements](#announcements)). Unset, events aren't posted. |
@@ -78,7 +79,9 @@ The bot writes one JSON object per line to stdout, which journald keeps on the V
 | Command | Who | What it does |
 | --- | --- | --- |
 | `/ping` | Everyone | Answers only the caller with the gateway latency and the round trip of the reply |
-| `/umumkan` | Manage Server (Core Team) | Posts a message as the bot in a chosen channel, after a private preview |
+| `/umumkan` | Staff: Manage Server or a role in `STAFF_ROLE_IDS` | Posts a message as the bot in a chosen channel, after a private preview |
+| `/jeda` | Staff | Pauses the automatic announcements and reminders in a channel or in every channel, or ends the pause |
+| `/status` | Staff | Answers only the caller with how the bot is doing: uptime, the chat's day, what is paused and the last errors |
 | `/event` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Shows the next three events from the site, to the whole channel once the switch is on |
 | `/tugas` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with the open tasks and their deadlines |
 | `/profil` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with a link to Profil on the site, and how to connect Discord there for a caller without the Member role |
@@ -98,18 +101,45 @@ If registration fails, the bot logs it and keeps running with the commands Disco
 - **`/profil`** answers only the caller with a link to Profil (`SITE_URL/dashboard/profil`). A caller without the Member role (`MEMBER_ROLE_ID`), or anyone while that's unset, also reads how to connect Discord there.
 - **When the site fails**, only the caller reads it: try again shortly when the site is down, slow or rate-limited (in how many seconds, when the site says), or tell staff when the key or the site's answer is wrong. The log says why (`could not read the site`, with its `kind`). What the commands show comes from the site or the client's cache within its `max-age`, never an older copy.
 - **Without the site API** (`SITE_API_URL` and `SITE_API_KEY` unset), `/event` and `/tugas` aren't registered, and the bot logs it at start.
-- **Staff only for now.** The bot reads the site's staging deployment while the site's production release is on hold, and nothing from it should reach the whole server. So while `MEMBER_COMMANDS_PUBLIC` is off, the default, the member commands are registered with the default permission Manage Server, like `/umumkan`, the bot checks it again (Administrator includes it), and every answer is only for the caller. Set it to `true` once the bot reads production.
+- **Staff only for now.** The bot reads the site's staging deployment while the site's production release is on hold, and nothing from it should reach the whole server. So while `MEMBER_COMMANDS_PUBLIC` is off, the default, the member commands are registered with the default permission Manage Server, the bot checks it again (Administrator includes it), and every answer is only for the caller. Set it to `true` once the bot reads production.
+
+### Staff commands
+
+The staff commands are for staff: anyone with Manage Server (Administrator includes it), or with a role in `STAFF_ROLE_IDS`, the Core Team role in the chapter server ([`src/commands/staff.ts`](src/commands/staff.ts)). They're registered for everyone, since Discord's default permissions can't follow a setting, and the bot checks at each use; anyone else reads a refusal only they see.
+
+Every staff action is logged: who did what, and where. The bot's log has it as its own event, with ids and links but never what anyone wrote. With `STAFF_LOG_CHANNEL_ID` set, the same goes to that channel as a line whose mentions ping no one; if posting there fails, that's logged and the action stands.
 
 ### `/umumkan`
 
 `/umumkan channel:<text or announcement channel> [gambar:<image>] [ping:<role or @everyone>]` opens a form for the message: up to 2,000 characters, a little less with a ping, with line breaks and Discord Markdown. A preview only the sender sees shows the message as it will be posted, with **Kirim ke #channel** and **Batal**.
 
-- **Who.** It's registered with the default permission Manage Server, so others don't see it. The bot checks again (Administrator includes it), and only the person who opened a preview can send it.
+- **Who.** [Staff](#staff-commands). Only the person who opened a preview can send it, and the bot checks again that they're staff when they do.
 - **Pings.** None unless `ping` is chosen. The ping goes on the first line, and only that role or `@everyone` is notified: mentions typed in the text show as names and notify no one. With `@everyone` chosen, a typed `@here` notifies too, but only people `@everyone` already reaches.
 - **Permissions.** Before the form and again before sending, the bot checks its permissions in the channel and names any that are missing: View Channel, Send Messages and Embed Links; Attach Files with an image; and Mention @everyone, @here, and All Roles to ping `@everyone` or a role that isn't mentionable.
 - **Image.** Only an image is accepted. It's uploaded again with the message, because attachment links from a command expire.
 - **Drafts** live in the bot's memory: an hour to fill in the form, then 15 minutes for the preview. A restart, such as a release, drops them, and the sender is asked to run the command again.
-- **Log.** Each send logs `announcement sent` with the sender's id, the channel id and the message link, never the text. With `STAFF_LOG_CHANNEL_ID` set, the same line goes to that channel without pings; if that fails, it's logged and the message stays posted.
+- **Log.** Each send goes to the [staff log](#staff-commands): `announcement sent` with the sender's id, the channel id and the message link, never the text, and in the channel "@sender mengirim /umumkan di #channel", with the ping and the link.
+
+### `/jeda`
+
+`/jeda mulai [channel:<text or announcement channel>]` pauses the automatic [announcements](#announcements) and [reminders](#reminders) in a channel, or in every channel without one. `/jeda selesai [channel]` ends that pause, and without a channel ends every pause. Each answer, only for the caller, says what is paused now.
+
+- **While paused,** new event and task posts for the channel are held and go out when the pause ends, and reminders that come due are skipped, because a late reminder misleads.
+- **Ending a pause** polls the site at once, so the held posts go out within moments rather than at the next poll.
+- **Every channel.** A channel stays paused while every channel is, also once its own pause ends; the answer says so.
+- **Kept.** Pauses live in the [store](#store), so they outlast a restart or a release. While announcements and reminders are off, there is nothing to pause, and the command says so.
+- **Log.** Starting and ending a pause go to the [staff log](#staff-commands): `announcements paused` and `announcements resumed` with the staff member's id and the channel (`scope`, `all` for every channel), and in the channel "@staff menjeda pengumuman dan pengingat di #channel".
+
+### `/status`
+
+`/status` answers only the caller with how the bot is doing, read at that moment ([`src/commands/status.ts`](src/commands/status.ts)):
+
+- **Bot.** How long it has been running, and the gateway ping.
+- **Chat.** The provider; today's requests against `CHAT_DAILY_LIMIT`, in the provider's quota day; quota errors today; whether it is resting, and until when; and the model that answered last since the start. The chat runs on free models ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)), so there is no spend to show.
+- **Announcements and reminders.** Whether each is on, and what is [paused](#jeda), since when and by whom.
+- **Errors.** The last five error events since the start, the newest first: the time, the log event and the error's class. They're kept in memory only, and never hold a message, a value or a URL; the bot's log has the details.
+
+It only reads, so it isn't posted to the staff log; the bot's log has it as `command answered`, as every command.
 
 ## Posts
 
@@ -155,8 +185,9 @@ The bot posts what's new on the site. Every `ANNOUNCE_INTERVAL_MINUTES` (5 by de
 - **What's new.** The first poll on a new store only notes the site's clock, so nothing that already exists is posted. After that, a task published since the last poll is new; a task that only changed is posted nowhere unless the bot posted it before. An event comes only when a release of the site adds it or changes its dates or text, so the bot posts any it hasn't yet, unless it's already over.
 - **Exactly once.** The [store](#store) keeps each post by its item's id, and the cursor for the next poll. Polls overlap by 10 seconds and a restart carries on from the kept cursor, but an item already posted is never posted again.
 - **Edits.** When an item the bot posted changes and its card with it (title, days, deadline, program or cohort), the bot edits its post. It never deletes one, also when a task closes, and a post someone deleted stays deleted.
+- **Paused.** While staff have paused a channel, or every channel, with [`/jeda`](#jeda), a new post for it is held in the [store](#store) and goes out at the first poll after the pause ends, in the version current then. An event that is over by then is dropped, and a held post that fails is tried again at the next poll. Edits of earlier posts carry on, since they notify no one.
 - **Failures.** A site outage, a rate limit or a post Discord refuses is logged, and the poll runs again after the interval, or after the site's `Retry-After` when that is longer. The cursor moves on only when every item of a poll went through, so a failed post comes again. Nothing here stops the bot or touches its commands and posts.
-- **Logs.** `announcement posted` and `announcement edited` with the kind, the item's id, the channel and the message, never the title.
+- **Logs.** `announcement posted` and `announcement edited` with the kind, the item's id, the channel and the message, never the title; `announcement held: its channel is paused` and `held announcement dropped: the event is over` with the kind, the item's id and the channel.
 
 ## Reminders
 
@@ -167,9 +198,10 @@ The bot reminds members of task deadlines ([`src/remind/`](src/remind/)), by def
 - **Once.** A sent reminder stays recorded as sent, and is never sent again, however often the site is read or the bot restarts. A deadline that moves again gets reminders of its own.
 - **Restarts.** The schedule is kept in the store. A reminder missed by less than an hour while the bot was down is still sent, saying how long is left; an older one is skipped with a log line, and none goes out after its deadline.
 - **Where.** The task's cohort channel when the site gives one (gdgoc-ipb-university/gdgoc-web#244), else `ANNOUNCE_TASKS_CHANNEL_ID`, like the task announcements. While that is unset, there are no reminders.
+- **Paused.** A reminder that comes due while staff have paused its channel, or every channel, with [`/jeda`](#jeda), is skipped rather than sent when the pause ends, since a late reminder misleads. The task's next reminder goes out as usual once the pause is over.
 - **Card.** "Pengingat tenggat" above the title linked to the task, then its cohort, the deadline in WIB and the time left: yellow, and red for the last reminder. It never says who has or hasn't submitted; the site doesn't tell the bot.
 - **Pings.** Only the last reminder pings, and only a role the bot knows: `REMIND_PING_ROLE_ID` for community tasks. Cohort roles don't exist in Discord yet, so cohort reminders ping no one for now.
-- **Logs.** `reminder sent` with the task's id, the hours and the message link; `reminder cancelled` with the reason; `reminder skipped`; `could not send a reminder`, tried again at the next read within the hour.
+- **Logs.** `reminder sent` with the task's id, the hours and the message link; `reminder cancelled` with the reason; `reminder skipped`, saying whether it was late or its channel paused; `could not send a reminder`, tried again at the next read within the hour.
 
 ## Chat
 
@@ -253,7 +285,7 @@ What the bot has to remember between starts lives in one SQLite file, `~/.local/
 
 - **Migrations.** `MIGRATIONS` lists the schema in order. At start the bot applies the ones the file doesn't have yet, each in a transaction, and `PRAGMA user_version` counts them. Only ever append one; a released migration never changes.
 - **A newer file** is refused rather than guessed at: after a rollback to a release with fewer migrations, the features that use the store stay off until the newer release is back. The rest of the bot runs as usual.
-- **Tables.** `announcements`: the posts the bot made for site events and tasks (#4), keyed on the item, with the message and the version it shows. `cursors`: how far the bot has read the site's changes. `reminders` (#5): one row per task, hours before and deadline, with its send time, what it shows, its channel and whether it is pending, sent, skipped or cancelled. `chat_turns` (#6): the [chat](#chat)'s last few exchanges per channel, thread or DM, with who asked, as sent to the model and as answered, deleted after 24 hours. `chat_usage` (#6): the chat's requests and quota errors per quota day.
+- **Tables.** `announcements`: the posts the bot made for site events and tasks (#4), keyed on the item, with the message and the version it shows. `cursors`: how far the bot has read the site's changes. `reminders` (#5): one row per task, hours before and deadline, with its send time, what it shows, its channel and whether it is pending, sent, skipped or cancelled. `chat_turns` (#6): the [chat](#chat)'s last few exchanges per channel, thread or DM, with who asked, as sent to the model and as answered, deleted after 24 hours. `chat_usage` (#6): the chat's requests and quota errors per quota day. `pauses` (#7): the channels staff paused, or `all` for every channel, with who paused and when. `held_posts` (#7): new announcement posts held while their channel is paused, with the card to post.
 
 ## Health
 
@@ -267,7 +299,7 @@ The process exits with code 78 when the configuration or the token is refused, w
 
 ## Deployment
 
-The bot runs on the staging VM as a systemd user service, built from the `release` branch, never from `main` ([ADR 0004](docs/decisions/0004-bot-runs-release-on-the-staging-vm.md)). A timer on the VM pulls `release` every 5 minutes and, when it has moved, installs, builds, restarts the bot and checks its health; nothing on GitHub connects to the VM. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the one-time setup, the files in `deploy/`, and how to operate it.
+The bot runs on Evergarden, the chapter's production host, as systemd user units of `arisu`, built from the `release` branch, never from `main` ([ADR 0009](docs/decisions/0009-bot-runs-release-on-evergarden.md)). A timer on the host pulls `release` every 5 minutes and, when it has moved, installs, builds, restarts the bot and checks its health; nothing on GitHub connects to the host. Another timer pushes the bot's health to Uptime Kuma on another host every minute. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the one-time setup, the files in `deploy/`, how to operate it, and how to move it to another host.
 
 ## Contributing
 

@@ -3,14 +3,12 @@ import {
   ButtonBuilder,
   ButtonStyle,
   ChannelType,
-  InteractionContextType,
   LabelBuilder,
   MessageFlags,
   ModalBuilder,
   PermissionFlagsBits,
   PermissionsBitField,
   RESTJSONErrorCodes,
-  SlashCommandBuilder,
   TextInputBuilder,
   TextInputStyle,
   type ChatInputCommandInteraction,
@@ -19,7 +17,7 @@ import {
   type PermissionsString,
   type TextChannel,
 } from "discord.js";
-import type { Logger } from "../log.ts";
+import { createStaffLog, isStaff, notStaff, staffCommand, type StaffLog } from "./staff.ts";
 import type { Command, ComponentInteraction } from "./types.ts";
 
 const NAME = "umumkan";
@@ -40,7 +38,7 @@ const PERMISSION_NAMES: Partial<Record<PermissionsString, string>> = {
 };
 
 export const TEXT = {
-  notStaff: "Maaf, /umumkan hanya untuk yang punya izin Manage Server.",
+  notStaff: notStaff(NAME),
   notImage: "Lampiran `gambar` harus berupa gambar, ya.",
   tooLarge: "Gambarnya terlalu besar untuk diunggah ulang oleh bot. Kecilkan dulu, lalu jalankan /umumkan lagi.",
   noChannel: "Aku tidak menemukan channel itu. Coba pilih channel lain, ya.",
@@ -77,8 +75,10 @@ interface Draft {
 }
 
 export interface UmumkanOptions {
-  /** Where each send is also logged, without pings. */
-  staffLogChannelId?: string | undefined;
+  /** Where each send is recorded; by default the bot's log only. */
+  staffLog?: StaffLog;
+  /** Whose members may use it besides Manage Server: `STAFF_ROLE_IDS`. */
+  staffRoleIds?: readonly string[];
   now?: () => number;
 }
 
@@ -87,18 +87,14 @@ export interface UmumkanOptions {
  * the bot. Drafts live in this process only, so a restart drops them.
  */
 export function createUmumkan(options: UmumkanOptions = {}): Command {
-  const { staffLogChannelId, now = Date.now } = options;
+  const { staffLog = createStaffLog(undefined), staffRoleIds = [], now = Date.now } = options;
   const drafts = new Map<string, Draft>();
   const sweep = () => {
     for (const [key, draft] of drafts) if (draft.expiresAt <= now()) drafts.delete(key);
   };
 
   return {
-    data: new SlashCommandBuilder()
-      .setName(NAME)
-      .setDescription("Kirim pesan sebagai bot ke channel pilihan, dengan pratinjau dulu")
-      .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-      .setContexts(InteractionContextType.Guild)
+    data: staffCommand(NAME, "Kirim pesan sebagai bot ke channel pilihan, dengan pratinjau dulu")
       .addChannelOption((option) =>
         option
           .setName("channel")
@@ -113,7 +109,7 @@ export function createUmumkan(options: UmumkanOptions = {}): Command {
       .toJSON(),
 
     async execute(interaction) {
-      if (!isStaff(interaction)) return ephemeral(interaction, TEXT.notStaff);
+      if (!isStaff(interaction, staffRoleIds)) return ephemeral(interaction, TEXT.notStaff);
       const image = interaction.options.getAttachment("gambar");
       if (image && !image.contentType?.startsWith("image/")) return ephemeral(interaction, TEXT.notImage);
       const role = interaction.options.getRole("ping");
@@ -187,7 +183,8 @@ export function createUmumkan(options: UmumkanOptions = {}): Command {
       }
 
       if (action !== "send" || !interaction.isButton() || draft.text === undefined) return ephemeral(interaction, TEXT.expired);
-      if (!isStaff(interaction)) return ephemeral(interaction, TEXT.notStaff);
+      // Checked again: a staff role can be taken away while the preview is open.
+      if (!isStaff(interaction, staffRoleIds)) return ephemeral(interaction, TEXT.notStaff);
       // Taken out first, so a second press while this one sends finds nothing; put back on failure.
       drafts.delete(key);
       await interaction.deferUpdate();
@@ -206,25 +203,15 @@ export function createUmumkan(options: UmumkanOptions = {}): Command {
       }
 
       const ping = draft.ping && mention(draft.ping);
-      log.info("announcement sent", {
-        userId: draft.userId,
-        channelId: draft.channelId,
-        messageUrl: url,
-        ping,
-        image: draft.image !== undefined,
+      // Before the answer to the sender, so the send is on record even if that fails.
+      await staffLog(interaction.client, log, {
+        msg: "announcement sent",
+        fields: { userId: draft.userId, channelId: draft.channelId, messageUrl: url, ping, image: draft.image !== undefined },
+        line: TEXT.staffLog(draft.userId, draft.channelId, ping, url),
       });
       await interaction.editReply({ content: TEXT.sent(url), components: [], attachments: [], allowedMentions: NO_PINGS });
-      if (staffLogChannelId) {
-        const line = TEXT.staffLog(draft.userId, draft.channelId, ping, url);
-        await postStaffLog(interaction.client, staffLogChannelId, line, log);
-      }
     },
   };
-}
-
-function isStaff(interaction: ChatInputCommandInteraction | ComponentInteraction): boolean {
-  // Administrator includes Manage Server.
-  return interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) === true;
 }
 
 async function ephemeral(interaction: ChatInputCommandInteraction | ComponentInteraction, content: string) {
@@ -267,15 +254,4 @@ async function resolveTarget(
   const missing = channel.permissionsFor(client.user)?.missing(needed) ?? new PermissionsBitField(needed).toArray();
   if (missing.length > 0) return { problem: TEXT.missing(channel.id, missing.map((name) => PERMISSION_NAMES[name] ?? name)) };
   return { channel };
-}
-
-/** A failure here is only logged: the message is already posted. */
-async function postStaffLog(client: Client<true>, channelId: string, content: string, log: Logger): Promise<void> {
-  try {
-    const channel = await client.channels.fetch(channelId);
-    if (!channel?.isSendable()) throw new Error("the bot can't post in the staff log channel");
-    await channel.send({ content, allowedMentions: NO_PINGS });
-  } catch (error) {
-    log.error("could not post to the staff log channel", { channelId, error });
-  }
 }

@@ -489,12 +489,19 @@ describe("limits", () => {
     expect(answer).toHaveBeenCalledTimes(3);
   });
 
+  it("tells /status which model answered last, none before the first answer", async () => {
+    const { send, chat } = setup();
+    expect(chat.status().lastModel).toBeUndefined();
+    await send();
+    expect(chat.status().lastModel).toBe("gemini-test");
+  });
+
   it("rests for the day once the daily limit is spent", async () => {
     const { send, answer, chat, now, advance } = setup({ config: { dailyLimit: 1 } });
     await send();
     expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo")]);
     expect(answer).toHaveBeenCalledOnce();
-    expect(chat.status()).toMatchObject({ requests: 1, limit: 1, quotaErrors: 0, restingUntil: undefined });
+    expect(chat.status()).toMatchObject({ requests: 1, limit: 1, quotaErrors: 0, restingUntil: undefined, lastModel: "gemini-test" });
     // The next quota day starts afresh.
     advance(nextQuotaDay(now()) - now());
     expect(said(await send({ author: { id: "999999999999999992" } }))).toHaveLength(1);

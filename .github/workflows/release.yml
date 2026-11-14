@@ -1,8 +1,8 @@
 name: Release
 
 # Opens a main → release pull request that lists what it ships. It never merges: the
-# maintainer merges it with a merge commit, and the staging VM picks up release within
-# a few minutes. See "Releasing" in docs/CONTRIBUTING.md and ADR 0004.
+# maintainer merges it with a merge commit, and Evergarden picks up release within a few
+# minutes. See "Releasing" in docs/CONTRIBUTING.md and ADR 0009.
 #
 # Opening a pull request with GITHUB_TOKEN needs "Allow GitHub Actions to create and
 # approve pull requests" under Settings → Actions → General. Such a pull request starts
@@ -58,7 +58,7 @@ jobs:
           issues=$(for pr in $prs; do gh pr view "$pr" --json closingIssuesReferences --jq '.closingIssuesReferences[].number'; done | sort -nu)
 
           {
-            echo "Ships $ahead commit(s) from \`main\` to the bot on the staging VM."
+            echo "Ships $ahead commit(s) from \`main\` to the bot on Evergarden."
             echo
             echo "## Pull requests"
             echo

@@ -1,6 +1,6 @@
 # Contributing
 
-How a change moves from an issue to the bot in the chapter server. This is gdgoc-web's contribution SOP (its `docs/CONTRIBUTING.md`, from gdgoc-ipb-university/gdgoc-web#124), adapted to a private repository whose only deployment is the bot on the staging VM (#8).
+How a change moves from an issue to the bot in the chapter server. This is gdgoc-web's contribution SOP (its `docs/CONTRIBUTING.md`, from gdgoc-ipb-university/gdgoc-web#124), adapted to a private repository whose only deployment is the bot on Evergarden, the chapter's production host (#8, #51).
 
 The [project board](https://github.com/orgs/gdgoc-ipb-university/projects/1) readme holds the working agreements. Where it already states a rule, this guide quotes it in one line and links the board; the board wins if the two ever disagree.
 
@@ -78,7 +78,7 @@ git -C ../gdgoc-bot-evidence push -u origin docs/pr-evidence
 
 ## Releasing
 
-The staging VM runs `release`, not `main` ([ADR 0004](decisions/0004-bot-runs-release-on-the-staging-vm.md)). A merge to `main` waits for the next release.
+Evergarden runs `release`, not `main` ([ADR 0009](decisions/0009-bot-runs-release-on-evergarden.md)). A merge to `main` waits for the next release.
 
 1. The maintainer runs **Actions → Release → Run workflow**. It opens a `main` → `release` pull request, `chore(release): YYYY-MM-DD WIB`, listing every commit, pull request and closed issue it ships. It stops with a notice when `main` has nothing new, and refuses when a release pull request is already open.
 2. Before merging, do what the shipped pull requests list under deployment prerequisites: add variables to the VM's environment file, change the application in the Discord developer portal, reinstall changed files under `deploy/`.
@@ -94,8 +94,8 @@ A hotfix is a normal pull request to `main` followed by a release. Never push to
 
 ## Security
 
-- Never commit `.env` files, the bot token, the site's read key, deploy keys or logs. `.gitignore` ignores `.env*` (except `.env.example`) and `*.log`; check `git status` before you commit anyway.
-- The chapter's secrets live only in the VM's environment file, `~/.config/gdgoc-bot/env`, outside the checkout ([`docs/DEPLOY.md`](DEPLOY.md)). Your own test application's secrets stay in your local `.env`.
+- Never commit `.env` files, the bot token, the site's read key, deploy keys, the heartbeat's push URL or logs. `.gitignore` ignores `.env*` (except `.env.example`) and `*.log`; check `git status` before you commit anyway.
+- The chapter's secrets live only on the host, in `~/credentials/gdgoc-bot/` of the account that runs the bot, outside the checkout ([`docs/DEPLOY.md`](DEPLOY.md)). Your own test application's secrets stay in your local `.env`.
 - The bot never logs what members write: no message text in logs, errors or evidence.
 - Never commit real member data: exports, screenshots with names, Discord ids. Tests and fixtures use made-up people.
 - If a secret is committed, pushed or pasted, rotate it first, then remove it. Rewriting history does not undo the exposure. The bot token is shared with gdgoc-web, so after resetting it in the Discord developer portal, set the new one on both of its Convex deployments as well as on the VM.

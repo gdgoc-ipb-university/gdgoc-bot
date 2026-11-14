@@ -51,6 +51,19 @@ export const MIGRATIONS: readonly string[] = [
    ) STRICT;
    CREATE INDEX chat_turns_by_conversation ON chat_turns (conversation, asked_at);
    CREATE TABLE chat_usage (day TEXT PRIMARY KEY, requests INTEGER NOT NULL, quota_errors INTEGER NOT NULL) STRICT;`,
+  // 4 (#7): where staff paused announcements and reminders, `all` for every channel, and the new posts held meanwhile.
+  `CREATE TABLE pauses (scope TEXT PRIMARY KEY, paused_by TEXT NOT NULL, paused_at INTEGER NOT NULL) STRICT;
+   CREATE TABLE held_posts (
+     kind TEXT NOT NULL CHECK (kind IN ('event', 'task')),
+     item_id TEXT NOT NULL,
+     channel_id TEXT NOT NULL,
+     updated_at INTEGER NOT NULL,
+     card_json TEXT NOT NULL,
+     ping_role_id TEXT,
+     stale_at INTEGER,
+     held_at INTEGER NOT NULL,
+     PRIMARY KEY (kind, item_id)
+   ) STRICT;`,
 ];
 
 export type AnnouncementKind = "event" | "task";
@@ -110,6 +123,33 @@ export interface ChatUsage {
   quotaErrors: number;
 }
 
+/** A pause's scope for every channel at once; any other scope is a channel id. */
+export const EVERY_CHANNEL = "all";
+
+/** Staff paused the announcements and reminders in a channel, or in every channel (#7). */
+export interface Pause {
+  /** A channel id, or `all`. */
+  scope: string;
+  /** Who paused it: their Discord user id. */
+  pausedBy: string;
+  pausedAt: number;
+}
+
+/** A new post for an event or a task, held while its channel is paused. */
+export interface HeldPost {
+  kind: AnnouncementKind;
+  itemId: string;
+  channelId: string;
+  /** The site's `updatedAt` of the version the card shows. */
+  updatedAt: number;
+  /** The card as it will be posted. */
+  cardJson: string;
+  pingRoleId: string | null;
+  /** When it stops being news: an event's end. A task's post stays news. */
+  staleAt: number | null;
+  heldAt: number;
+}
+
 /** The store couldn't be opened; names the file and the reason, nothing from it. */
 export class StoreError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -141,6 +181,20 @@ export interface Store {
   /** Counts a request to the model on the day, and returns the day's requests. */
   countChatRequest(day: string): number;
   countChatQuotaError(day: string): void;
+  /** The pauses, the oldest first. */
+  pauses(): Pause[];
+  /** Adds the pause; false, keeping the earlier one, when its scope is already paused. */
+  pause(pause: Pause): boolean;
+  /** Ends the pause of one scope, or every pause; says how many ended. */
+  endPauses(scope?: string): number;
+  /** Whether posts to the channel wait: it, or every channel, is paused. */
+  isPaused(channelId: string): boolean;
+  heldPost(kind: AnnouncementKind, itemId: string): HeldPost | undefined;
+  /** The held posts, the first held first. */
+  heldPosts(): HeldPost[];
+  /** Adds the post, or replaces the one held for its kind and item id. */
+  holdPost(post: HeldPost): void;
+  deleteHeldPost(kind: AnnouncementKind, itemId: string): void;
   close(): void;
 }
 
@@ -218,6 +272,23 @@ function statements(db: DatabaseSync): Store {
     "INSERT INTO chat_usage (day, requests, quota_errors) VALUES (?, 0, 1) ON CONFLICT (day) DO UPDATE SET quota_errors = quota_errors + 1",
   );
 
+  const selectPauses = db.prepare("SELECT scope, paused_by AS pausedBy, paused_at AS pausedAt FROM pauses ORDER BY paused_at, scope");
+  const insertPause = db.prepare("INSERT INTO pauses (scope, paused_by, paused_at) VALUES ($scope, $pausedBy, $pausedAt) ON CONFLICT (scope) DO NOTHING");
+  const deletePause = db.prepare("DELETE FROM pauses WHERE scope = ?");
+  const deletePauses = db.prepare("DELETE FROM pauses");
+  const selectPaused = db.prepare(`SELECT 1 FROM pauses WHERE scope IN ('${EVERY_CHANNEL}', ?) LIMIT 1`);
+  const heldColumns = `kind, item_id AS itemId, channel_id AS channelId, updated_at AS updatedAt, card_json AS cardJson,
+    ping_role_id AS pingRoleId, stale_at AS staleAt, held_at AS heldAt`;
+  const selectHeld = db.prepare(`SELECT ${heldColumns} FROM held_posts WHERE kind = $kind AND item_id = $itemId`);
+  const selectAllHeld = db.prepare(`SELECT ${heldColumns} FROM held_posts ORDER BY held_at, kind, item_id`);
+  const upsertHeld = db.prepare(
+    `INSERT INTO held_posts (kind, item_id, channel_id, updated_at, card_json, ping_role_id, stale_at, held_at)
+     VALUES ($kind, $itemId, $channelId, $updatedAt, $cardJson, $pingRoleId, $staleAt, $heldAt)
+     ON CONFLICT (kind, item_id) DO UPDATE SET channel_id = excluded.channel_id, updated_at = excluded.updated_at,
+       card_json = excluded.card_json, ping_role_id = excluded.ping_role_id, stale_at = excluded.stale_at, held_at = excluded.held_at`,
+  );
+  const deleteHeld = db.prepare("DELETE FROM held_posts WHERE kind = $kind AND item_id = $itemId");
+
   return {
     announcement: (kind, itemId) => selectAnnouncement.get({ kind, itemId }) as Announcement | undefined,
     saveAnnouncement: (announcement) => void upsertAnnouncement.run({ ...announcement }),
@@ -239,6 +310,14 @@ function statements(db: DatabaseSync): Store {
     chatUsage: (day) => (selectUsage.get(day) as ChatUsage | undefined) ?? { day, requests: 0, quotaErrors: 0 },
     countChatRequest: (day) => (countRequest.get(day) as { requests: number }).requests,
     countChatQuotaError: (day) => void countQuotaError.run(day),
+    pauses: () => selectPauses.all() as unknown as Pause[],
+    pause: (pause) => insertPause.run({ ...pause }).changes > 0,
+    endPauses: (scope) => Number((scope === undefined ? deletePauses.run() : deletePause.run(scope)).changes),
+    isPaused: (channelId) => selectPaused.get(channelId) !== undefined,
+    heldPost: (kind, itemId) => selectHeld.get({ kind, itemId }) as HeldPost | undefined,
+    heldPosts: () => selectAllHeld.all() as unknown as HeldPost[],
+    holdPost: (post) => void upsertHeld.run({ ...post }),
+    deleteHeldPost: (kind, itemId) => void deleteHeld.run({ kind, itemId }),
     close: () => db.close(),
   };
 }

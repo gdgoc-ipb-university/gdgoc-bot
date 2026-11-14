@@ -3,7 +3,17 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { MIGRATIONS, StoreError, defaultStoreFile, openStore, type Announcement, type ChatTurn, type Reminder } from "./store.ts";
+import {
+  EVERY_CHANNEL,
+  MIGRATIONS,
+  StoreError,
+  defaultStoreFile,
+  openStore,
+  type Announcement,
+  type ChatTurn,
+  type HeldPost,
+  type Reminder,
+} from "./store.ts";
 
 async function tempFile() {
   return join(await mkdtemp(join(tmpdir(), "store-")), "nested", "store.db");
@@ -179,7 +189,7 @@ describe("openStore", () => {
     store.addChatTurn({ conversation: "channel-1", speaker: "person-1", askedAt: 1, question: "q", answer: "a" }, 3);
     expect(store.chatTurns("channel-1", 0, 3)).toHaveLength(1);
     store.close();
-    expect(userVersion(file)).toBe(3);
+    expect(userVersion(file)).toBe(MIGRATIONS.length);
   });
 
   it("counts the chat's requests and quota errors per day", () => {
@@ -194,16 +204,90 @@ describe("openStore", () => {
     store.close();
   });
 
+  it("keeps pauses, the first of a scope winning, and ends one or all of them", () => {
+    const store = openStore(":memory:");
+    const STAFF = "200000000000000001";
+    expect(store.pause({ scope: "300000000000000001", pausedBy: STAFF, pausedAt: 2 })).toBe(true);
+    expect(store.pause({ scope: EVERY_CHANNEL, pausedBy: STAFF, pausedAt: 1 })).toBe(true);
+    expect(store.pause({ scope: "300000000000000001", pausedBy: "200000000000000002", pausedAt: 3 })).toBe(false);
+    expect(store.pauses()).toEqual([
+      { scope: EVERY_CHANNEL, pausedBy: STAFF, pausedAt: 1 },
+      { scope: "300000000000000001", pausedBy: STAFF, pausedAt: 2 },
+    ]);
+    expect(store.endPauses(EVERY_CHANNEL)).toBe(1);
+    expect(store.endPauses(EVERY_CHANNEL)).toBe(0);
+    store.pause({ scope: "300000000000000002", pausedBy: STAFF, pausedAt: 4 });
+    expect(store.endPauses()).toBe(2);
+    expect(store.pauses()).toEqual([]);
+    store.close();
+  });
+
+  it("tells a channel is paused by its own pause or every channel's", () => {
+    const store = openStore(":memory:");
+    const pause = (scope: string) => store.pause({ scope, pausedBy: "200000000000000001", pausedAt: 1 });
+    expect(store.isPaused("300000000000000001")).toBe(false);
+    pause("300000000000000001");
+    expect(store.isPaused("300000000000000001")).toBe(true);
+    expect(store.isPaused("300000000000000002")).toBe(false);
+    pause(EVERY_CHANNEL);
+    expect(store.isPaused("300000000000000002")).toBe(true);
+    store.close();
+  });
+
+  it("holds posts, replacing one with the same kind and item id, and lets them go", () => {
+    const store = openStore(":memory:");
+    const held: HeldPost = {
+      kind: "event",
+      itemId: "event-1",
+      channelId: "300000000000000001",
+      updatedAt: 1,
+      cardJson: '{"title":"Final daring"}',
+      pingRoleId: null,
+      staleAt: 1800205200000,
+      heldAt: 10,
+    };
+    store.holdPost({ ...held, kind: "task", itemId: "task-1", staleAt: null, pingRoleId: "400000000000000001", heldAt: 20 });
+    store.holdPost(held);
+    store.holdPost({ ...held, updatedAt: 2, cardJson: '{"title":"Final luring"}' });
+    expect(store.heldPost("event", "event-1")).toEqual({ ...held, updatedAt: 2, cardJson: '{"title":"Final luring"}' });
+    expect(store.heldPosts().map((post) => [post.kind, post.itemId, post.staleAt, post.pingRoleId])).toEqual([
+      ["event", "event-1", 1800205200000, null],
+      ["task", "task-1", null, "400000000000000001"],
+    ]);
+    store.deleteHeldPost("event", "event-1");
+    expect(store.heldPost("event", "event-1")).toBeUndefined();
+    expect(store.heldPosts()).toHaveLength(1);
+    store.close();
+  });
+
+  it("adds the pauses to a store with the chat's tables, keeping them", async () => {
+    const file = await tempFile();
+    // As #6's release left it: three migrations, with a day's chat usage.
+    await mkdir(dirname(file), { recursive: true });
+    const old = new DatabaseSync(file);
+    old.exec(`${MIGRATIONS.slice(0, 3).join(";")}; PRAGMA user_version = 3;`);
+    old.prepare("INSERT INTO chat_usage (day, requests, quota_errors) VALUES ('2026-11-14', 7, 0)").run();
+    old.close();
+
+    const store = openStore(file);
+    expect(store.chatUsage("2026-11-14").requests).toBe(7);
+    expect(store.pause({ scope: EVERY_CHANNEL, pausedBy: "200000000000000001", pausedAt: 1 })).toBe(true);
+    store.close();
+    expect(userVersion(file)).toBe(MIGRATIONS.length);
+  });
+
   it("keeps everything across a restart without applying migrations again", async () => {
     const file = await tempFile();
     const first = openStore(file);
     first.saveAnnouncement(POSTED);
     first.setCursor("changes", 42);
+    first.pause({ scope: EVERY_CHANNEL, pausedBy: "200000000000000001", pausedAt: 1 });
     first.close();
 
     const second = openStore(file);
     expect(second.announcement("task", "task-1")?.messageId).toBe(POSTED.messageId);
     expect(second.cursor("changes")).toBe(42);
+    expect(second.isPaused("300000000000000001")).toBe(true);
     second.close();
     expect(userVersion(file)).toBe(MIGRATIONS.length);
   });

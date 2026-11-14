@@ -100,8 +100,9 @@ export async function syncReminders({ siteApi, store, config, log, now = Date.no
 
 /**
  * Sends the pending reminders whose time has come. One more than an hour late, such as
- * after the bot was down, or past its deadline, is skipped. A failed send stays pending
- * and is tried again at the next call, within that hour.
+ * after the bot was down, or past its deadline, is skipped, and so is one whose channel
+ * staff paused: sent after the pause, it would come late and mislead. A failed send stays
+ * pending and is tried again at the next call, within that hour.
  */
 export async function sendDueReminders({ client, store, config, log, now = Date.now }: RemindOptions): Promise<void> {
   const last = Math.min(...config.beforeHours);
@@ -112,6 +113,11 @@ export async function sendDueReminders({ client, store, config, log, now = Date.
     if (time - reminder.sendAt > GRACE_MS || reminder.dueAt <= time) {
       store.saveReminder({ ...reminder, state: "skipped", changedAt: time });
       log.info("reminder skipped: its time passed more than an hour ago", { ...at, sendAt: reminder.sendAt });
+      continue;
+    }
+    if (store.isPaused(reminder.channelId)) {
+      store.saveReminder({ ...reminder, state: "skipped", changedAt: time });
+      log.info("reminder skipped: its channel is paused", { ...at, sendAt: reminder.sendAt });
       continue;
     }
     try {

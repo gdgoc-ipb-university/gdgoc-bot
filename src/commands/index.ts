@@ -1,13 +1,27 @@
 import type { Config } from "../config.ts";
 import { createSiteApi, type SiteApi } from "../site/api.ts";
+import type { Store } from "../store/store.ts";
 import { createEvent } from "./event.ts";
+import { createJeda } from "./jeda.ts";
 import { ping } from "./ping.ts";
 import { createProfil } from "./profil.ts";
+import { createStaffLog } from "./staff.ts";
+import { createStatus, type BotStatus } from "./status.ts";
 import { createTugas } from "./tugas.ts";
 import type { Command } from "./types.ts";
 import { createUmumkan } from "./umumkan.ts";
 
-export type CommandsConfig = Pick<Config, "staffLogChannelId" | "siteUrl" | "siteApi" | "memberCommandsPublic" | "memberRoleId">;
+export type CommandsConfig = Pick<Config, "staffLogChannelId" | "staffRoleIds" | "siteUrl" | "siteApi" | "memberCommandsPublic" | "memberRoleId">;
+
+/** What the staff commands use of the running bot. */
+export interface StaffContext {
+  /** The store, while announcements are on: /jeda keeps its pauses there. */
+  store?: Store | undefined;
+  /** Polls the site now, so posts held for a pause that ended go out. */
+  wakeAnnouncements?: () => void;
+  /** How the bot is doing, for /status; the bot always gives it. */
+  status?: () => BotStatus;
+}
 
 /**
  * Every slash command. The bot registers exactly this list on the chapter server at start,
@@ -16,11 +30,15 @@ export type CommandsConfig = Pick<Config, "staffLogChannelId" | "siteUrl" | "sit
 export function createCommands(
   config: CommandsConfig,
   siteApi: SiteApi | undefined = config.siteApi && createSiteApi(config.siteApi),
+  context: StaffContext = {},
 ): readonly Command[] {
   const member = { siteUrl: config.siteUrl, isPublic: config.memberCommandsPublic };
+  const staff = { staffLog: createStaffLog(config.staffLogChannelId), staffRoleIds: config.staffRoleIds };
   return [
     ping,
-    createUmumkan({ staffLogChannelId: config.staffLogChannelId }),
+    createUmumkan(staff),
+    createJeda({ ...staff, store: context.store, wake: context.wakeAnnouncements }),
+    ...(context.status ? [createStatus({ read: context.status, staffRoleIds: config.staffRoleIds })] : []),
     createProfil({ ...member, memberRoleId: config.memberRoleId }),
     ...(siteApi ? [createEvent({ ...member, siteApi }), createTugas({ ...member, siteApi })] : []),
   ];

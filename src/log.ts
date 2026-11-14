@@ -51,6 +51,53 @@ export function createLogger(options: LoggerOptions = {}): Logger {
   };
 }
 
+/** How many error events staff's /status shows. */
+export const ERROR_RING_SIZE = 5;
+
+/** An error log event as /status shows it: what failed and when, never a message, a value or a URL. */
+export interface ErrorEvent {
+  at: number;
+  /** The log event, such as `could not post an announcement`, a fixed text in the code. */
+  msg: string;
+  /** The error's class, such as `SiteApiError`, when the event carried an error. */
+  errorClass: string | undefined;
+}
+
+/** The last error events, in memory only: a restart forgets them. */
+export function createErrorRing(size = ERROR_RING_SIZE, now = Date.now) {
+  const events: ErrorEvent[] = [];
+  return {
+    add(msg: string, fields: LogFields = {}): void {
+      events.push({ at: now(), msg: msg.slice(0, 100), errorClass: errorClass(fields.error) });
+      if (events.length > size) events.shift();
+    },
+    /** The newest first. */
+    recent: (): ErrorEvent[] => events.toReversed(),
+  };
+}
+
+export type ErrorRing = ReturnType<typeof createErrorRing>;
+
+/** The logger, also keeping each error event in the ring, its children's too. */
+export function keepingErrors(log: Logger, ring: ErrorRing): Logger {
+  return {
+    debug: (msg, fields) => log.debug(msg, fields),
+    info: (msg, fields) => log.info(msg, fields),
+    warn: (msg, fields) => log.warn(msg, fields),
+    error: (msg, fields) => {
+      log.error(msg, fields);
+      ring.add(msg, fields);
+    },
+    child: (fields) => keepingErrors(log.child(fields), ring),
+  };
+}
+
+/** Only the class's name: one that doesn't look like a name, which anything could set, is just `Error`. */
+function errorClass(error: unknown): string | undefined {
+  if (!(error instanceof Error)) return undefined;
+  return /^[\w$.[\]-]{1,60}$/.test(error.name) ? error.name : "Error";
+}
+
 function serializeError(error: Error): LogFields {
   const code = (error as { code?: unknown }).code;
   return {
