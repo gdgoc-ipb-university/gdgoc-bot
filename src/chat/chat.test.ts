@@ -12,7 +12,7 @@ import { WITHHELD } from "./reply.ts";
 import { CHAT_CONFIG, IDS, KNOWLEDGE, fakeMessage, fakeModel, type FakeAnswer, type FakeMessageOptions } from "./test-chat.ts";
 
 function setup(
-  options: { config?: Partial<typeof CHAT_CONFIG>; answers?: FakeAnswer[]; siteApi?: ReturnType<typeof fakeSiteApi> | null; reads?: boolean; settleMs?: number } = {},
+  options: { config?: Partial<typeof CHAT_CONFIG>; answers?: FakeAnswer[]; siteApi?: ReturnType<typeof fakeSiteApi> | null; reads?: boolean; greetingMs?: number } = {},
 ) {
   let time = SERVER_TIME;
   const lines: string[] = [];
@@ -31,8 +31,7 @@ function setup(
     reads: options.reads,
     log,
     now: () => time,
-    // Long enough that no message without a mention is answered, unless a test says otherwise.
-    settleMs: options.settleMs ?? 60_000,
+    greetingMs: options.greetingMs ?? 20,
   });
   const send = async (message: FakeMessageOptions = {}) => {
     const fake = fakeMessage({ at: time, ...message });
@@ -107,10 +106,48 @@ describe("when the chat answers", () => {
     expect(said(await send())).toEqual([]);
   });
 
-  it("says hello to a bare mention without asking the model", async () => {
-    const { send, answer } = setup();
-    expect(said(await send({ content: `<@${IDS.bot}>` }))).toEqual([CHAT_TEXT.hello("Gogo")]);
+  it.each<[string, FakeMessageOptions]>([
+    ["a bare mention", { content: `<@${IDS.bot}>` }],
+    ["a mention and a greeting", { content: `<@${IDS.bot}> hai!` }],
+    ["a greeting by name", { content: "pagi gogo", mention: false }],
+    ["a greeting in a DM", { dm: true, mention: false, content: "halo" }],
+  ])("waves at %s when nothing follows: no words, no request", async (_, message) => {
+    const { send, chat, answer, entries } = setup({ config: { dms: true } });
+    const fake = await send(message);
+    await chat.settled();
+    expect(fake.replies).toEqual([]);
+    expect(fake.reactions).toEqual(["👋"]);
     expect(answer).not.toHaveBeenCalled();
+    expect(entries().find((entry) => entry.msg === "chat waved")).toBeDefined();
+  });
+
+  it("answers what follows a bare greeting, mention or not, with the greeting in front, and doesn't wave", async () => {
+    const { send, chat, requests } = setup({ greetingMs: 200 });
+    const greeting = await send({ content: `<@${IDS.bot}> halo` });
+    const question = await send({ content: "kapan final Tech League?", mention: false });
+    await chat.settled();
+    expect(said(question)).toHaveLength(1);
+    expect(greeting.reactions).toEqual([]);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.turns.at(-1)?.text).toBe('<pesan dari="Budi Santoso" sekarang="ya">\nhalo\nkapan final Tech League?\n</pesan>');
+  });
+
+  it("answers a greeting with a question at once", async () => {
+    const { send, answer } = setup();
+    const fake = await send({ content: `<@${IDS.bot}> halo gogo, kapan final?` });
+    expect(said(fake)).toHaveLength(1);
+    expect(fake.reactions).toEqual([]);
+    expect(answer).toHaveBeenCalledOnce();
+  });
+
+  it("waves only once a minute at the same person there", async () => {
+    const { send, chat, advance } = setup();
+    const first = await send({ content: `<@${IDS.bot}>` });
+    await chat.settled();
+    advance(30_000);
+    const second = await send({ content: `<@${IDS.bot}> halo` });
+    await chat.settled();
+    expect([first.reactions, second.reactions]).toEqual([["👋"], []]);
   });
 });
 
@@ -258,7 +295,7 @@ describe("reading its channels", () => {
     const reading = setup({ reads: true, config: { dms: true } });
     await reading.send(gogo("Pengumuman: Study Jam besok.", reading.now()));
     await reading.send({ content: "beep", mention: false, author: { id: "999999999999999994", bot: true } });
-    await reading.send({ content: `<@${IDS.bot}> halo?` });
+    await reading.send({ content: `<@${IDS.bot}> ada info baru?` });
     await reading.send({ dm: true, mention: false, content: "di DM" });
     expect(reading.requests.map((request) => request.turns.length)).toEqual([1, 1]);
     expect(reading.requests[0]?.system).toContain("juga membaca pesan lain");
@@ -276,9 +313,9 @@ describe("answering without a mention", () => {
   const said = (fake: { replies: { content?: string }[] }) => fake.replies.map((reply) => reply.content);
 
   /** A chat that answered a mention and saw its own answer, a minute ago; later answers are replies unless tagged. */
-  async function talking(answers: FakeAnswer[], settleMs = 0, config: Partial<typeof CHAT_CONFIG> = {}) {
+  async function talking(answers: FakeAnswer[], config: Partial<typeof CHAT_CONFIG> = {}) {
     const decided = answers.map((answer) => (typeof answer === "string" && !answer.startsWith("[") ? `[balas]\n${answer}` : answer));
-    const chat = setup({ reads: true, settleMs, answers: ["Finalnya 17 Januari.", ...decided], config });
+    const chat = setup({ reads: true, answers: ["Finalnya 17 Januari.", ...decided], config });
     await chat.send({ content: `<@${IDS.bot}> kapan final?` });
     await chat.send(gogo("Finalnya 17 Januari.", chat.now()));
     chat.advance(60_000);
@@ -366,7 +403,7 @@ describe("answering without a mention", () => {
   });
 
   it("posts an answer to a call by name even without the tag, but not one inside the window", async () => {
-    const called = setup({ reads: true, settleMs: 0, answers: [{ text: "Study Jam itu belajar teknologi bareng dari dasar.", finishReason: "STOP" }] });
+    const called = setup({ reads: true, answers: [{ text: "Study Jam itu belajar teknologi bareng dari dasar.", finishReason: "STOP" }] });
     const fake = await called.send({ content: "gogo, Study Jam itu apa sih?", mention: false });
     await called.chat.settled();
     expect(said(fake)).toEqual(["Study Jam itu belajar teknologi bareng dari dasar."]);
@@ -388,21 +425,28 @@ describe("answering without a mention", () => {
     expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["brief", "elsewhere"]);
   });
 
-  it("answers its name without having spoken", async () => {
-    const { send, chat, entries } = setup({ reads: true, settleMs: 0, answers: ["[balas]\nFinal daring 17 Januari 2027."] });
-    expect(said(await send({ content: "gogo, final Tech League kapan?", mention: false }))).toEqual([]);
-    await chat.settled();
-    expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ followed: "name" });
+  it("answers a follow-up and a call by name at once, without waiting", async () => {
+    const { send } = await talking(["Iya, daring kok."]);
+    expect(said(await send({ content: "online kan?", mention: false }))).toEqual(["Iya, daring kok."]);
+    const called = setup({ reads: true, answers: ["[balas]\nFinal daring 17 Januari 2027."] });
+    expect(said(await called.send({ content: "gogo, final Tech League kapan?", mention: false }))).toEqual(["Final daring 17 Januari 2027."]);
   });
 
-  it("weighs a burst once, after its writer's last message", async () => {
-    const { send, chat, requests } = await talking(["Bisa, lewat Tech Support."], 20);
-    await send({ content: "eh gogo", mention: false });
-    const last = await send({ content: "bisa minta mentor buat lomba nggak?", mention: false });
+  it("answers a question a few seconds after a bare greeting, the greeting opening the window", async () => {
+    const { send, chat, advance, requests } = setup({ reads: true, answers: ["[balas]\nFinal daring 17 Januari 2027."] });
+    const greeting = await send({ content: `<@${IDS.bot}> halo` });
     await chat.settled();
-    expect(requests).toHaveLength(2);
-    expect(requests[1]?.turns.at(-1)?.text).toMatch(/<pesan dari="Budi Santoso" jam="[\d.]+">\neh gogo\n<\/pesan>\n<pesan dari="Budi Santoso" sekarang="ya">\nbisa minta mentor/);
-    expect(said(last)).toEqual(["Bisa, lewat Tech Support."]);
+    expect(greeting.reactions).toEqual(["👋"]);
+    advance(6_000);
+    const question = await send({ content: "kapan final?", mention: false });
+    expect(said(question)).toEqual(["Final daring 17 Januari 2027."]);
+    expect(requests[0]?.system).toContain("Penulisnya baru saja menyapamu di sini, jadi pesannya kemungkinan untukmu.");
+  });
+
+  it("answers its name without having spoken", async () => {
+    const { send, entries } = setup({ reads: true, answers: ["[balas]\nFinal daring 17 Januari 2027."] });
+    expect(said(await send({ content: "gogo, final Tech League kapan?", mention: false }))).toHaveLength(1);
+    expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ followed: "name" });
   });
 
   it("lets a message pass without asking the model when it isn't part of the conversation", async () => {
@@ -415,20 +459,10 @@ describe("answering without a mention", () => {
     expect(answer).toHaveBeenCalledOnce();
     expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["brief", "elsewhere", "quiet"]);
 
-    const deaf = setup({ settleMs: 0 });
+    const deaf = setup();
     await deaf.send({ content: "gogo, final kapan?", mention: false });
     await deaf.chat.settled();
     expect(deaf.answer).not.toHaveBeenCalled();
-  });
-
-  it("leaves a message that was deleted, or that it answered meanwhile", async () => {
-    const { send, chat, answer } = await talking(["Dijawab."], 20);
-    const deleted = await send({ content: "online kan?", mention: false });
-    chat.forget(IDS.channel, [deleted.raw.id]);
-    await send({ content: "terus daftarnya gimana?", mention: false, author: { id: IDS.other } });
-    await send(gogo("Daftarnya di situs.", Number.MAX_SAFE_INTEGER));
-    await chat.settled();
-    expect(answer).toHaveBeenCalledOnce();
   });
 
   it("tells no one when it can't answer: no apology, no slowing down, no rest", async () => {
@@ -438,7 +472,7 @@ describe("answering without a mention", () => {
     expect(failed.replies).toEqual([]);
     expect(entries().find((entry) => entry.msg === "the model did not answer")).toMatchObject({ followed: "window" });
 
-    const spent = await talking(["Tidak dipakai."], 0, { dailyLimit: 3 });
+    const spent = await talking(["Tidak dipakai."], { dailyLimit: 3 });
     const quiet = await spent.send({ content: "online kan?", mention: false });
     await spent.chat.settled();
     expect(quiet.replies).toEqual([]);
@@ -458,7 +492,7 @@ describe("limits", () => {
   it("rests for the day once the daily limit is spent", async () => {
     const { send, answer, chat, now, advance } = setup({ config: { dailyLimit: 1 } });
     await send();
-    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo", "https://www.example.com")]);
+    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo")]);
     expect(answer).toHaveBeenCalledOnce();
     expect(chat.status()).toMatchObject({ requests: 1, limit: 1, quotaErrors: 0, restingUntil: undefined });
     // The next quota day starts afresh.
@@ -470,7 +504,7 @@ describe("limits", () => {
   it("counts OpenRouter's free day from midnight UTC", async () => {
     const { send, answer, now, advance } = setup({ config: { provider: "openrouter", dailyLimit: 1 } });
     await send();
-    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo", "https://www.example.com")]);
+    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo")]);
     advance(nextQuotaDay(now(), "UTC") - now());
     expect(said(await send({ author: { id: "999999999999999992" } }))).toHaveLength(1);
     expect(answer).toHaveBeenCalledTimes(2);
@@ -479,10 +513,10 @@ describe("limits", () => {
   it("stops at OpenRouter's daily cap and rests until midnight UTC, without asking again meanwhile", async () => {
     const capped = new ModelError("quota", "answered 429", { provider: "openrouter", status: 429, daily: true });
     const { send, answer, chat, now, advance } = setup({ config: { provider: "openrouter" }, answers: [capped, "Sudah bisa lagi."] });
-    expect(said(await send())).toEqual([CHAT_TEXT.restingToday("Gogo", "https://www.example.com")]);
+    expect(said(await send())).toEqual([CHAT_TEXT.restingToday("Gogo")]);
     expect(chat.status().restingUntil).toBe(nextQuotaDay(now(), "UTC"));
     advance(60 * 60_000);
-    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo", "https://www.example.com")]);
+    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo")]);
     expect(answer).toHaveBeenCalledOnce();
     advance(nextQuotaDay(now(), "UTC") - now());
     expect(said(await send({ author: { id: "999999999999999992" } }))).toEqual(["Sudah bisa lagi."]);
@@ -491,10 +525,10 @@ describe("limits", () => {
   it("rests as long as Google asks after a 429, without asking again meanwhile", async () => {
     const quota = new ModelError("quota", "answered 429 RESOURCE_EXHAUSTED", { status: 429, retryAfterMs: 30_000 });
     const { send, answer, chat, advance, now } = setup({ answers: [quota, "Sudah bisa lagi."] });
-    expect(said(await send())).toEqual([CHAT_TEXT.resting("Gogo", "https://www.example.com")]);
+    expect(said(await send())).toEqual([CHAT_TEXT.resting("Gogo")]);
     expect(chat.status()).toMatchObject({ quotaErrors: 1, restingUntil: now() + 30_000 });
     advance(10_000);
-    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.resting("Gogo", "https://www.example.com")]);
+    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.resting("Gogo")]);
     expect(answer).toHaveBeenCalledOnce();
     advance(20_000);
     expect(said(await send({ author: { id: "999999999999999992" } }))).toEqual(["Sudah bisa lagi."]);
@@ -503,10 +537,10 @@ describe("limits", () => {
   it("rests until the next quota day when the day's quota is gone, saying so each time", async () => {
     const quota = new ModelError("quota", "answered 429", { status: 429, daily: true });
     const { send, chat, now, advance } = setup({ answers: [quota] });
-    expect(said(await send())).toEqual([CHAT_TEXT.restingToday("Gogo", "https://www.example.com")]);
+    expect(said(await send())).toEqual([CHAT_TEXT.restingToday("Gogo")]);
     expect(chat.status().restingUntil).toBe(nextQuotaDay(now()));
     advance(60 * 60_000);
-    expect(said(await send())).toEqual([CHAT_TEXT.restingToday("Gogo", "https://www.example.com")]);
+    expect(said(await send())).toEqual([CHAT_TEXT.restingToday("Gogo")]);
   });
 });
 

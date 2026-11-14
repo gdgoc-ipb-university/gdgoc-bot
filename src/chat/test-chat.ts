@@ -59,8 +59,9 @@ export interface FakeMessageOptions {
   /** Its id, and when it was sent; unique and 0 by default. */
   id?: string;
   at?: number;
-  /** A reply to someone else's message, by its id. */
+  /** A reply to someone else's message, by its id, and who wrote it (the default author). */
   replyToId?: string;
+  replyToAuthor?: string;
   /** Users it mentions, when it doesn't mention the bot. */
   mentions?: string[];
 }
@@ -105,7 +106,8 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
       users: new Map(mention ? [[IDS.bot, {}]] : options.mentions?.map((id) => [id, {}])),
       everyone: false,
       roles: new Map(),
-      repliedUser: replyTo === undefined ? null : { id: IDS.bot },
+      // A reply to someone else's message names them as the replied user, as Discord does.
+      repliedUser: replyTo !== undefined ? { id: IDS.bot } : options.replyToId ? { id: options.replyToAuthor ?? IDS.author } : null,
     },
     reference: replyTo !== undefined ? { messageId: "888888888888888888" } : options.replyToId ? { messageId: options.replyToId } : null,
     fetchReference: vi.fn(async () => ({ content: replyTo ?? "" })),
