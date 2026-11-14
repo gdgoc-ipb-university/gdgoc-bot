@@ -41,9 +41,9 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `DISCORD_CLIENT_ID` | Yes | The application id. |
 | `DISCORD_GUILD_ID` | Yes | The server the bot serves and registers its slash commands on: the chapter server on the VM, your test server locally. |
 | `SITE_URL` | Yes | The website's origin, for example `https://www.gdgocipb.com`. Only the origin is kept. |
-| `SITE_API_URL` | No | The `.convex.site` origin of the site deployment whose [bot API](#site-api) the bot reads. Set it with `SITE_API_KEY`; with neither, the features that read the site are off. |
+| `SITE_API_URL` | No | The site origin of the Convex deployment whose [bot API](#site-api) the bot reads: production's self-hosted `https://convex-site.gdgocipb.com`, or a Convex Cloud deployment's `.convex.site` origin. Set it with `SITE_API_KEY`; with neither, the features that read the site are off. |
 | `SITE_API_KEY` | No | That deployment's `BOT_READ_KEY`, sent as a bearer token. Set it with `SITE_API_URL`. |
-| `HEALTH_PORT` | No | Port of the health endpoint on 127.0.0.1. Defaults to 3110, because 3104 on the VM is the website's. |
+| `HEALTH_PORT` | No | Port of the health endpoint on 127.0.0.1. Defaults to 3110. The updater and the heartbeat read it from the environment file too. |
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn` or `error`. |
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
 | `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
@@ -267,7 +267,7 @@ The process exits with code 78 when the configuration or the token is refused, w
 
 ## Deployment
 
-The bot runs on the staging VM as a systemd user service, built from the `release` branch, never from `main` ([ADR 0004](docs/decisions/0004-bot-runs-release-on-the-staging-vm.md)). A timer on the VM pulls `release` every 5 minutes and, when it has moved, installs, builds, restarts the bot and checks its health; nothing on GitHub connects to the VM. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the one-time setup, the files in `deploy/`, and how to operate it.
+The bot runs on Evergarden, the chapter's production host, as systemd user units of `arisu`, built from the `release` branch, never from `main` ([ADR 0009](docs/decisions/0009-bot-runs-release-on-evergarden.md)). A timer on the host pulls `release` every 5 minutes and, when it has moved, installs, builds, restarts the bot and checks its health; nothing on GitHub connects to the host. Another timer pushes the bot's health to Uptime Kuma on another host every minute. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the one-time setup, the files in `deploy/`, how to operate it, and how to move it to another host.
 
 ## Contributing
 

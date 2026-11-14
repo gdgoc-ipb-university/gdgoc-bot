@@ -1,4 +1,5 @@
-# The bot, as a systemd user service on the staging VM. Setup: docs/DEPLOY.md.
+# The bot, as a systemd user service of arisu, the production user on Evergarden.
+# Setup: docs/DEPLOY.md.
 # Copied to ~/.config/systemd/user/; after changing it, copy it again and daemon-reload.
 [Unit]
 Description=GDGoC IPB Discord bot
@@ -25,7 +26,9 @@ RestartMaxDelaySec=10min
 RestartPreventExitStatus=78
 TimeoutStopSec=20s
 
-# The VM has 8 GB, shared with the website's staging build.
+# Evergarden is also a shared development VM, and arisu runs production Convex too. arisu's
+# slice has CPU and memory reserved ahead of development sessions; the cap keeps the bot
+# from starving Convex.
 MemoryHigh=448M
 MemoryMax=512M
 NoNewPrivileges=yes

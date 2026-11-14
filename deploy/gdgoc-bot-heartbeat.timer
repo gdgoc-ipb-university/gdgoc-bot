@@ -1,0 +1,13 @@
+# Runs gdgoc-bot-heartbeat.service every minute. Copied to ~/.config/systemd/user/;
+# setup: docs/DEPLOY.md.
+[Unit]
+Description=Push the bot's health to Uptime Kuma every minute
+Documentation=https://github.com/gdgoc-ipb-university/gdgoc-bot/blob/main/docs/DEPLOY.md
+
+[Timer]
+OnCalendar=minutely
+# The default accuracy of a minute could stretch the gap between pushes to two.
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
