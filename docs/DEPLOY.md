@@ -1,10 +1,10 @@
 # Deploying the bot
 
-The bot runs on the staging VM "Tsukuru" (`durin@tsukuru-vm-hlp01`) as a systemd user service, built from the `release` branch ([ADR 0004](decisions/0004-bot-runs-release-on-the-staging-vm.md)). It is the only copy that uses the chapter's bot token: there is no staging bot, because two copies would answer every message twice.
+The bot runs on Evergarden, the chapter's production host, as systemd user units of `arisu`, the production user, built from the `release` branch ([ADR 0009](decisions/0009-bot-runs-release-on-evergarden.md)). It moved there from the staging VM, Tsukuru, on 13 November 2026 (#51). It is the only copy that uses the chapter's bot token: there is no staging bot, because two copies would answer every message twice.
 
-## How a release reaches the VM
+## How a release reaches the host
 
-Nothing on GitHub connects to the VM. The VM pulls:
+Nothing on GitHub connects to the host. The host pulls:
 
 1. `gdgoc-bot-update.timer` starts `gdgoc-bot-update.service` every 5 minutes.
 2. It runs [`deploy/update.sh`](../deploy/update.sh), which fetches `release` through a read-only deploy key. When `release` is the last healthy commit, it stops there, silently.
@@ -22,36 +22,48 @@ So a merged release pull request is live within about 5 minutes, plus the instal
 
 ## One-time setup
 
-The orchestrator does this once on the VM, as `durin`. Before starting:
+The orchestrator does this once on the host, as `arisu`. The `systemctl --user` and `journalctl --user` commands need `arisu`'s own user manager, which lingering keeps running (step 4): SSH in as `arisu`, or from an admin account run `sudo -iu arisu`, then `export XDG_RUNTIME_DIR=/run/user/$(id -u)`. Before starting:
 
-- **Node:** 24.20.0 is in `~/.nvm`. Both service units put `~/.nvm/versions/node/v24.20.0/bin` on `PATH`, because nvm is not on a non-interactive `PATH`.
+- **Node:** 24.20.0 is in `arisu`'s `~/.nvm`. Both service units put `~/.nvm/versions/node/v24.20.0/bin` on `PATH`, because nvm is not on a non-interactive `PATH`. Evergarden's system Node is another version, and the units don't use it.
 - **pnpm:** it must be on that Node's `bin`. If `~/.nvm/versions/node/v24.20.0/bin/pnpm` doesn't exist, run `corepack enable pnpm` with that Node. Either way, pnpm switches to the version in `packageManager`.
 - **Tools:** `git`, `curl` and `flock` are on `/usr/bin`.
-- **systemd 254 or later** (`systemctl --version`) for the growing restart delay. Older versions ignore `RestartSteps` and `RestartMaxDelaySec` and restart every 15 seconds.
+- **systemd 254 or later** (`systemctl --version`) for the growing restart delay. Older versions ignore `RestartSteps` and `RestartMaxDelaySec` and restart every 15 seconds. Evergarden has 255.
 - **Port:** 3110 is free for the health endpoint (`ss -ltn 'sport = :3110'` prints only the header). Otherwise pick another port and set `HEALTH_PORT`.
+
+### Credentials
+
+Every credential on the chapter's hosts lives under `~/credentials/<project>/` of the account that uses it. The bot's are in `arisu`'s `~/credentials/gdgoc-bot/`, a 0700 folder whose files are 0600:
+
+| File | What it is | Used through |
+| --- | --- | --- |
+| `env` | The environment file, with the bot token and the other keys | `~/.config/gdgoc-bot/env`, a symlink to it, which `gdgoc-bot.service` and `update.sh` read |
+| `deploy-key` | The read-only deploy key, titled "Evergarden (read-only)" on GitHub | The checkout's `core.sshCommand` |
+
+Copy them only host to host, over SSH: never through a chat, an issue or a clipboard.
 
 ### 1. Deploy key
 
 ```sh
-ssh-keygen -t ed25519 -N "" -C "tsukuru gdgoc-bot read-only" -f ~/.ssh/gdgoc-bot-deploy
-cat ~/.ssh/gdgoc-bot-deploy.pub
+install -d -m 700 ~/credentials ~/credentials/gdgoc-bot
+ssh-keygen -t ed25519 -N "" -C "evergarden gdgoc-bot read-only" -f ~/credentials/gdgoc-bot/deploy-key
+cat ~/credentials/gdgoc-bot/deploy-key.pub
 ```
 
-Add the public key under **Settings → Deploy keys → Add deploy key** in `gdgoc-ipb-university/gdgoc-bot`, titled "Tsukuru (read-only)", with **Allow write access** off. Or, from a machine where `gh` has admin rights on the repository:
+Add the public key under **Settings → Deploy keys → Add deploy key** in `gdgoc-ipb-university/gdgoc-bot`, titled "Evergarden (read-only)", with **Allow write access** off. Or, from a machine where `gh` has admin rights on the repository:
 
 ```sh
-gh repo deploy-key add gdgoc-bot-deploy.pub -R gdgoc-ipb-university/gdgoc-bot -t "Tsukuru (read-only)"
+gh repo deploy-key add deploy-key.pub -R gdgoc-ipb-university/gdgoc-bot -t "Evergarden (read-only)"
 ```
 
 ### 2. Checkout
 
-The checkout lives at `~/gdgoc-bot` and is only ever written by the update script. The key is set for this checkout only, so it doesn't affect other repositories on the VM.
+The checkout lives at `~/gdgoc-bot` and is only ever written by the update script. The key is set for this checkout only, so it doesn't affect other repositories on the host.
 
 ```sh
 ssh-keyscan github.com >> ~/.ssh/known_hosts   # skip if github.com is already known
-GIT_SSH_COMMAND='ssh -i ~/.ssh/gdgoc-bot-deploy -o IdentitiesOnly=yes' \
+GIT_SSH_COMMAND='ssh -i ~/credentials/gdgoc-bot/deploy-key -o IdentitiesOnly=yes' \
   git clone --branch release git@github.com:gdgoc-ipb-university/gdgoc-bot.git ~/gdgoc-bot
-git -C ~/gdgoc-bot config core.sshCommand 'ssh -i ~/.ssh/gdgoc-bot-deploy -o IdentitiesOnly=yes'
+git -C ~/gdgoc-bot config core.sshCommand 'ssh -i ~/credentials/gdgoc-bot/deploy-key -o IdentitiesOnly=yes'
 ```
 
 `release` must exist first; it is created from `main` once.
@@ -59,17 +71,18 @@ git -C ~/gdgoc-bot config core.sshCommand 'ssh -i ~/.ssh/gdgoc-bot-deploy -o Ide
 ### 3. Environment file
 
 ```sh
+install -m 600 /dev/null ~/credentials/gdgoc-bot/env
 install -d -m 700 ~/.config/gdgoc-bot
-install -m 600 /dev/null ~/.config/gdgoc-bot/env
+ln -s ~/credentials/gdgoc-bot/env ~/.config/gdgoc-bot/env
 ```
 
-Then fill it in with an editor, one `NAME=value` per line, as in [`.env.example`](../.env.example). The README describes each variable.
+Then fill in `~/credentials/gdgoc-bot/env` with an editor, one `NAME=value` per line, as in [`.env.example`](../.env.example). The README describes each variable. When moving hosts, copy the file instead (see [Moving to another host](#moving-to-another-host)).
 
 - `DISCORD_BOT_TOKEN`: the same token as `DISCORD_BOT_TOKEN` on gdgoc-web's production Convex deployment.
 - `DISCORD_CLIENT_ID`: the application id.
 - `DISCORD_GUILD_ID`: the chapter server.
 - `SITE_URL=https://www.gdgocipb.com`: the production site, not staging, because this is the chapter's live bot.
-- `SITE_API_URL` and `SITE_API_KEY`: the site's bot API, described in gdgoc-web's `docs/BOT_API.md`. The URL is a Convex deployment's `.convex.site` origin, and the key is the `BOT_READ_KEY` set on that deployment. While the site's production release is on hold (decided on 12 November 2026), use the development deployment's, which backs staging, and keep `MEMBER_COMMANDS_PUBLIC` off; once the site releases, switch to production's `https://adamant-lobster-969.convex.site` and its key. Leave both out to keep the features that read the site off.
+- `SITE_API_URL=https://convex-site.gdgocipb.com` and `SITE_API_KEY`: the site's bot API, described in gdgoc-web's `docs/BOT_API.md`, on production's self-hosted site host since the Convex cutover on 13 November 2026 (gdgoc-ipb-university/gdgoc-web#278). The key is the `BOT_READ_KEY` set on that deployment. If the cutover is rolled back, set the URL back to Convex Cloud production's `https://adamant-lobster-969.convex.site`, with the same key, and restart; keep `store.db`, because the data is the same. Leave both out to keep the features that read the site off.
 - `HEALTH_PORT`: only if 3110 is taken.
 - `RULES_CHANNEL_ID=1570045531567300641`: `#「📰」rules`, for the rules post.
 - `WELCOME_CHANNEL_ID=1570108793042378853`: `#「📢」announcements`, for the welcome post.
@@ -101,17 +114,18 @@ For `/umumkan`, the bot needs View Channel, Send Messages and Embed Links in eac
 ### 4. Units and lingering
 
 ```sh
+loginctl show-user arisu -p Linger   # Linger=yes keeps user services running without a login, and starts them at boot
 mkdir -p ~/.config/systemd/user
 install -m 644 ~/gdgoc-bot/deploy/gdgoc-bot.service ~/gdgoc-bot/deploy/gdgoc-bot-update.service \
   ~/gdgoc-bot/deploy/gdgoc-bot-update.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
-loginctl show-user "$USER" -p Linger   # Linger=yes keeps user services running without a login, and starts them at boot
-sudo loginctl enable-linger "$USER"    # only if it said Linger=no
 systemctl --user enable gdgoc-bot.service
 systemctl --user enable --now gdgoc-bot-update.timer
 ```
 
-`MemoryMax` only works when the user manager has the memory controller. `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers` should list `memory`.
+If it says `Linger=no`, an admin account runs `sudo loginctl enable-linger arisu` first.
+
+`MemoryMax` only works when the user manager has the memory controller. `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers` should list `memory`; on Evergarden it delegates `cpu memory pids`. `arisu`'s slice has CPU and memory reserved ahead of development sessions (gdgoc-ipb-university/gdgoc-web#278).
 
 ### 5. First run
 
@@ -145,7 +159,7 @@ The update log ends with `deployed <commit>; the bot is connected`, and health a
 - **Posts.** At every start the bot brings each post up to date and logs `post synced` with what it posted and edited and whether it uploaded the banner (`bannerUploaded`), or `could not sync post` with the reason. `~/.local/state/gdgoc-bot/posts.json` remembers their message ids and the banner's sha256; if it's lost, the bot finds the posts by their first card's title and uploads the banner once more.
 - **Announcements.** At start the bot logs `announcements on` with its channels, or why they're off. Each post logs `announcement posted` with the item and the message link: `journalctl --user -u gdgoc-bot -o cat | grep announcement`. `could not read the site's changes` and `could not post an announcement` say what failed; the next poll tries again.
 - **Reminders.** At start the bot logs `reminders on` with the hours, or why they're off. `journalctl --user -u gdgoc-bot -o cat | grep reminder` shows each one sent, cancelled or skipped.
-- **Starting announcements over.** Stop the bot and delete `~/.local/state/gdgoc-bot/store.db`. The next start posts nothing that already exists and no longer edits the earlier posts. The reminders are scheduled again from the open tasks, and those whose time has passed aren't sent. Delete it when the bot switches from the development deployment to production, so staging items are forgotten.
+- **Starting announcements over.** Stop the bot and delete `~/.local/state/gdgoc-bot/store.db`. The next start posts nothing that already exists and no longer edits the earlier posts. The reminders are scheduled again from the open tasks, and those whose time has passed aren't sent. Delete it when the bot switches from the development deployment to production, so staging items are forgotten. Keep it when `SITE_API_URL` only moves between production hosts, as at the Convex cutover: the data is the same, so nothing is posted twice.
 - **Chat.** At start the bot logs `chat on` with the model, thinking level and channels, or why the chat is off. Each answer logs `chat answered`, with its time in `ms` and its tokens, `thoughtTokens` included, and `followed` when nobody mentioned the bot; `chat reacted` and `chat stayed silent` when it chose an emoji or silence for such a message; `chat waved` when it reacted with a 👋 to a bare greeting; `chat limited`, `chat resting` and `the model did not answer` say why one wasn't: `journalctl --user -u gdgoc-bot -o cat | grep chat`. Never a message's text. To turn the chat off, remove `CHAT_CHANNEL_IDS` and `CHAT_DMS` from the environment file and restart. To rotate the key, create a new one in AI Studio, set it, restart, and delete the old one there.
 - **Forgetting the chat's conversations early.** The chat keeps the last 12 exchanges of each channel, thread or DM for at most 24 hours, each keyed `<channel id>:<user id>` by who asked. When someone asks staff to have theirs deleted sooner, delete theirs with their Discord user id, while the bot runs: `node -e 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.env.HOME + "/.local/state/gdgoc-bot/store.db"); console.log(db.prepare("DELETE FROM chat_turns WHERE conversation LIKE ?").run("%:" + process.argv[1]).changes, "deleted"); db.close()' <user id>`. To delete everyone's: `node -e 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.env.HOME + "/.local/state/gdgoc-bot/store.db"); console.log(db.prepare("DELETE FROM chat_turns").run().changes, "deleted"); db.close()'`. Their next answers start without context, nothing else changes. What Google already received can't be deleted from here (ADR 0005).
 - **Checking the chat against its model.** The keys are only here, so `pnpm eval:chat` runs here: `cd ~/gdgoc-bot && node --env-file=$HOME/.config/gdgoc-bot/env scripts/eval-chat.ts`, with Node 24 on `PATH`, against the provider in `CHAT_PROVIDER`. To compare OpenRouter's free models one by one, add `--model baidu/ernie-5.5-flash-preview:free` (with `CHAT_PROVIDER=openrouter` in front of the command if the file doesn't set it yet). It sends about 45 requests (`pnpm eval:chat follow-` about 12, for messages without a mention) from the same free quota as the bot, so under OpenRouter's 50 a day, which the bot shares, compare models with `core` (11 requests) or `follow-` (about 12) one model at a time until the account has bought 10 credits; it prints the free requests left today first, and prints the answers to its fixed questions, never a member's message. For a branch that isn't released yet, run it from a separate clone rather than in `~/gdgoc-bot`, which only the updater writes.
