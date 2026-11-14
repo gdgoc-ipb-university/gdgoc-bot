@@ -200,3 +200,54 @@ A healthy push logs nothing of its own, and the monitor turns green. A `down` pu
 - **Checking the chat against its model.** The keys are only here, so `pnpm eval:chat` runs here: `cd ~/gdgoc-bot && node --env-file=$HOME/.config/gdgoc-bot/env scripts/eval-chat.ts`, with Node 24 on `PATH`, against the provider in `CHAT_PROVIDER`. To compare OpenRouter's free models one by one, add `--model baidu/ernie-5.5-flash-preview:free` (with `CHAT_PROVIDER=openrouter` in front of the command if the file doesn't set it yet). It sends about 45 requests (`pnpm eval:chat follow-` about 12, for messages without a mention) from the same free quota as the bot, so under OpenRouter's 50 a day, which the bot shares, compare models with `core` (11 requests) or `follow-` (about 12) one model at a time until the account has bought 10 credits; it prints the free requests left today first, and prints the answers to its fixed questions, never a member's message. For a branch that isn't released yet, run it from a separate clone rather than in `~/gdgoc-bot`, which only the updater writes.
 - **Who sent what.** Every `/umumkan` send logs `announcement sent` with the sender's id, the channel id and the message link: `journalctl --user -u gdgoc-bot -o cat | grep 'announcement sent'`.
 - **Commands missing in Discord.** If the bot's log says `could not register slash commands` with `Missing Access`, the bot was added without the `applications.commands` scope. Open `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands` and pick the chapter server again.
+
+## Moving to another host
+
+The bot moved from Tsukuru to Evergarden this way on 13 November 2026 (#51), and moves again, or back, the same way. Two copies must never run at once, so the old copy's updater stops first and the old bot is masked before the new one starts. The bot is offline for 2 to 5 minutes: slash commands during the gap fail, and Discord doesn't retry them. Pause the "Gogo bot" monitor in Kuma during the switch, or it alerts.
+
+### Preparing the new host
+
+As the new host's production user, follow the one-time setup, with these changes:
+
+- **Deploy key:** a new one, titled after the host, like "Evergarden (read-only)". The old host keeps its own until the rollback window ends.
+- **Credentials:** copy the environment file and the push URL file from the old host, host to host over SSH, into `~/credentials/gdgoc-bot/` as 0600 files, and link the environment file as in step 3. No values change in a move.
+- **Build by hand:** `cd ~/gdgoc-bot && pnpm install --frozen-lockfile && pnpm build`, with Node 24 on `PATH`. Don't run `update.sh` or start `gdgoc-bot-update.service` before the switch: `update.sh` restarts `gdgoc-bot.service`, which would start a second copy.
+- **Units:** install them as in steps 4 and 6, and run `daemon-reload`, but enable and start nothing yet.
+
+### The switch
+
+1. **Old host, updater off:** `systemctl --user disable --now gdgoc-bot-update.timer`. Wait until `systemctl --user is-active gdgoc-bot-update.service` prints `inactive`, so a running update can't restart the bot.
+2. **Old host, bot and heartbeat off:** `systemctl --user disable --now gdgoc-bot.service gdgoc-bot-heartbeat.timer`, then mask the bot, so neither a reboot nor anyone else can start it. `systemctl --user mask` fails while the unit file itself is in `~/.config/systemd/user/`, as the files from `deploy/` are, so rename it first:
+
+   ```sh
+   mv ~/.config/systemd/user/gdgoc-bot.service ~/.config/systemd/user/gdgoc-bot.service.moved-to-<new host>
+   systemctl --user daemon-reload
+   systemctl --user mask gdgoc-bot.service
+   ```
+
+3. **Check it's off:** `systemctl --user is-active gdgoc-bot` prints `inactive`, `curl http://127.0.0.1:3110/health` refuses the connection, and the bot shows offline in the server.
+4. **Move the state:** copy `~/.local/state/gdgoc-bot/` (`store.db`, `posts.json`, `deployed`) host to host, now that the bot has stopped and the SQLite file is consistent. Leave `update.lock` behind. With the store, announcements aren't posted twice and reminders already sent aren't sent again. With `deployed`, the first update doesn't rebuild.
+5. **New host, bot on:** `systemctl --user enable --now gdgoc-bot.service`. Health answers `{"status":"ok",…}`, the log shows `post synced` with nothing new posted, plus `announcements on`, `reminders on` and `chat on` as before, and `/ping` answers in the server.
+6. **New host, updater on:** `systemctl --user enable --now gdgoc-bot-update.timer`. Its first run finds `release` already deployed and stops silently.
+7. **New host, heartbeat on:** `systemctl --user enable --now gdgoc-bot-heartbeat.timer`. Resume the monitor in Kuma, and it turns green.
+
+### Rolling back
+
+Until the rollback window ends, 14 days after the move or at gdgoc-ipb-university/gdgoc-web#278's rollback point if that comes later, the old host keeps its checkout, deploy key and environment file. To go back, the same order applies in reverse:
+
+1. **New host, off:** switch steps 1 to 3 there: the updater off, then the bot and the heartbeat off, and the bot masked, its unit file renamed to `gdgoc-bot.service.moved-to-<old host>`.
+2. **Move the state back:** copy `~/.local/state/gdgoc-bot/` back to the old host.
+3. **Old host, on:** unmask the bot and rename its unit file back, then start the bot and the updater. On Tsukuru:
+
+   ```sh
+   systemctl --user unmask gdgoc-bot.service
+   mv ~/.config/systemd/user/gdgoc-bot.service.moved-to-evergarden ~/.config/systemd/user/gdgoc-bot.service
+   systemctl --user daemon-reload
+   systemctl --user enable --now gdgoc-bot.service gdgoc-bot-update.timer
+   ```
+
+   Tsukuru has no heartbeat units yet: install them there as in step 6, with the same push URL, so the monitor carries on.
+
+### After the rollback window
+
+Remove the old host's key under **Settings → Deploy keys**, then delete its checkout, credentials, state and units, so no other copy of the token is left. For Tsukuru, around 27 November 2026, that is `durin`'s "Tsukuru (read-only)" key, `~/gdgoc-bot`, `~/.ssh/gdgoc-bot-deploy*`, `~/.config/gdgoc-bot/`, `~/.local/state/gdgoc-bot/`, and, after `systemctl --user unmask gdgoc-bot.service`, the `gdgoc-bot*` files in `~/.config/systemd/user/`.
