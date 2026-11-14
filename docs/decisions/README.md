@@ -24,8 +24,9 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0001](0001-private-repository.md) | The bot lives in its own private repository | 2026-11-12 |
 | [0002](0002-squash-only-merges.md) | `main` accepts squash merges only | 2026-11-12 |
 | [0003](0003-no-tool-attribution.md) | No tool attribution in commits, pull requests, code or docs | 2026-11-12 |
-| [0004](0004-bot-runs-release-on-the-staging-vm.md) | The bot runs `release` on the staging VM, as a single instance | 2026-11-12 |
+| [0004](0004-bot-runs-release-on-the-staging-vm.md) | The bot runs `release` on the staging VM, as a single instance; superseded by [0009](0009-bot-runs-release-on-evergarden.md) | 2026-11-12 |
 | [0005](0005-chat-on-gemini-free-tier.md) | The chat runs on Gemini 3.5 Flash-Lite, on AI Studio's free tier | 2026-11-12 |
 | [0006](0006-chat-thinks-at-a-low-level.md) | The chat thinks at Gemini's low level before it answers | 2026-11-13 |
 | [0007](0007-chat-names-people-and-reads-its-channels.md) | The chat names people by display name, and reads its chat channels | 2026-11-13 |
 | [0008](0008-chat-on-openrouter-free-models.md) | The chat answers through OpenRouter's free models | 2026-11-13 |
+| [0009](0009-bot-runs-release-on-evergarden.md) | The bot runs `release` on Evergarden, the chapter's production host | 2026-11-13 |
