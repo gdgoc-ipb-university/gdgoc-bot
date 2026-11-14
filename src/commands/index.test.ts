@@ -5,6 +5,7 @@ import { createCommands, type CommandsConfig } from "./index.ts";
 
 const config: CommandsConfig = {
   staffLogChannelId: undefined,
+  staffRoleIds: [],
   siteUrl: "https://www.example.com",
   siteApi: undefined,
   memberCommandsPublic: false,
@@ -32,9 +33,7 @@ describe("createCommands", () => {
     const members = commands.filter((command) => MEMBER_COMMANDS.includes(command.data.name));
     expect(members.map((command) => command.data.name)).toEqual(MEMBER_COMMANDS);
     for (const { data } of members) expect(data.default_member_permissions ?? null).toBe(permission);
-    // The switch never changes who sees /umumkan.
-    expect(commands.find((command) => command.data.name === "umumkan")?.data.default_member_permissions).toBe(
-      String(PermissionFlagsBits.ManageGuild),
-    );
+    // The switch never changes who sees /umumkan: everyone, and the bot checks who is staff.
+    expect(commands.find((command) => command.data.name === "umumkan")?.data.default_member_permissions ?? null).toBeNull();
   });
 });

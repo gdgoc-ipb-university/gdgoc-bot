@@ -7,7 +7,7 @@ import { createTugas } from "./tugas.ts";
 import type { Command } from "./types.ts";
 import { createUmumkan } from "./umumkan.ts";
 
-export type CommandsConfig = Pick<Config, "staffLogChannelId" | "siteUrl" | "siteApi" | "memberCommandsPublic" | "memberRoleId">;
+export type CommandsConfig = Pick<Config, "staffLogChannelId" | "staffRoleIds" | "siteUrl" | "siteApi" | "memberCommandsPublic" | "memberRoleId">;
 
 /**
  * Every slash command. The bot registers exactly this list on the chapter server at start,
@@ -20,7 +20,7 @@ export function createCommands(
   const member = { siteUrl: config.siteUrl, isPublic: config.memberCommandsPublic };
   return [
     ping,
-    createUmumkan({ staffLogChannelId: config.staffLogChannelId }),
+    createUmumkan({ staffLogChannelId: config.staffLogChannelId, staffRoleIds: config.staffRoleIds }),
     createProfil({ ...member, memberRoleId: config.memberRoleId }),
     ...(siteApi ? [createEvent({ ...member, siteApi }), createTugas({ ...member, siteApi })] : []),
   ];
