@@ -16,6 +16,11 @@ import { allowedLinks, cleanAnswer } from "./reply.ts";
 export const MEMORY_MS = 24 * 60 * 60_000;
 export const HISTORY_TURNS = 12;
 
+/** What /status shows of the chat: the day's use, and the model that last answered since the start. */
+export interface ChatReport extends ChatStatus {
+  lastModel: string | undefined;
+}
+
 /**
  * What the bot says without asking the model, never plugging a program or a page nobody asked
  * about. `name` is the bot's name as Discord shows it. A bare greeting gets a 👋, not words.
@@ -70,6 +75,8 @@ export function createChat(options: ChatOptions) {
   const greeted = new Map<string, number>();
   const waved = new Map<string, number>();
   const running = new Set<Promise<void>>();
+  /** For /status: the model that last answered, since the start. */
+  let lastModel: string | undefined;
   const keyOf = (message: Message) => `${message.channelId}:${message.author.id}`;
 
   /** When the bot last spoke to this writer there, or was greeted by them, since `since`. */
@@ -262,6 +269,7 @@ export function createChat(options: ChatOptions) {
     let result: ModelAnswer;
     try {
       result = await model.answer(request);
+      lastModel = result.model ?? config.models[0];
     } catch (error) {
       if (!(error instanceof ModelError)) throw error;
       log.warn("the model did not answer", { where, followed, kind: error.kind, status: error.status, error });
@@ -375,7 +383,7 @@ export function createChat(options: ChatOptions) {
       }
     },
 
-    status: (): ChatStatus => budget.status(now()),
+    status: (): ChatReport => ({ ...budget.status(now()), lastModel }),
 
     /** Waits for bare greetings to be followed up or waved at; for tests and the eval. */
     async settled(): Promise<void> {

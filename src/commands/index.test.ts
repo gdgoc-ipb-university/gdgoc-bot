@@ -41,6 +41,13 @@ describe("createCommands", () => {
     }
   });
 
+  it("adds /status, for everyone, once the bot gives it its status", () => {
+    const status = () => ({ health: { uptimeSeconds: 0, gatewayPingMs: null }, chat: undefined, announcements: false, reminders: false, pauses: [], errors: [] });
+    const commands = createCommands(config, undefined, { status });
+    expect(commands.map((command) => command.data.name)).toEqual(["ping", "umumkan", "jeda", "status", "profil"]);
+    expect(commands.find((command) => command.data.name === "status")?.data.default_member_permissions ?? null).toBeNull();
+  });
+
   it("gives /jeda the store, and the way to poll at once", async () => {
     const store = openStore(":memory:");
     const wakeAnnouncements = vi.fn();
