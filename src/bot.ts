@@ -49,7 +49,6 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   // One client, so the commands, the announcements and the reminders share its cache.
   const client = options.client ?? createClient({ messageContent: reads });
   const siteApi = options.siteApi ?? (config.siteApi && createSiteApi(config.siteApi));
-  const commands = options.commands ?? createCommands(config, siteApi);
   const startedAt = Date.now();
 
   const health = await startHealthServer(config.healthPort, () => readHealth(client, startedAt));
@@ -65,6 +64,8 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   }
   let announcements: Announcements | undefined;
   let reminders: Reminders | undefined;
+  // /jeda keeps its pauses in the store, and ending one polls at once, once polling has started.
+  const commands = options.commands ?? createCommands(config, siteApi, { store, wakeAnnouncements: () => announcements?.wake() });
   // Before login, so no message is missed; Discord sends none before the connection is ready.
   const chat = config.chat
     ? await startChat({

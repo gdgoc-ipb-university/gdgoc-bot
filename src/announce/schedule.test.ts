@@ -54,6 +54,49 @@ describe("startAnnouncements", () => {
     await announcements.stop();
   });
 
+  it("polls at once when woken, then every interval from there", async () => {
+    const { siteApi, announcements } = start();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    announcements.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(siteApi.changes).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(5 * MINUTE - 1);
+    expect(siteApi.changes).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(siteApi.changes).toHaveBeenCalledTimes(3);
+    await announcements.stop();
+  });
+
+  it("polls again right after the poll under way when woken during it", async () => {
+    const siteApi = fakeSiteApi();
+    let answer: () => void = () => {};
+    siteApi.changes.mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve({ since: 0, next: 0, events: [], tasks: [], serverTime: 0 }))),
+    );
+    const { announcements } = start(siteApi);
+    announcements.wake();
+    answer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(siteApi.changes).toHaveBeenCalledTimes(2);
+    await announcements.stop();
+  });
+
+  it("isn't woken while the site asked to wait, or once stopped", async () => {
+    const siteApi = fakeSiteApi();
+    siteApi.changes.mockRejectedValueOnce(new SiteApiError("rate_limited", "/bot/v1/changes", "answered 429", { retryAfterMs: 12 * MINUTE }));
+    const { announcements } = start(siteApi);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    announcements.wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(siteApi.changes).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(11 * MINUTE);
+    expect(siteApi.changes).toHaveBeenCalledTimes(2);
+    await announcements.stop();
+    announcements.wake();
+    await vi.advanceTimersByTimeAsync(60 * MINUTE);
+    expect(siteApi.changes).toHaveBeenCalledTimes(2);
+  });
+
   it("stops after the poll under way", async () => {
     const { siteApi, announcements } = start();
     await announcements.stop();

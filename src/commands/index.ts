@@ -1,6 +1,8 @@
 import type { Config } from "../config.ts";
 import { createSiteApi, type SiteApi } from "../site/api.ts";
+import type { Store } from "../store/store.ts";
 import { createEvent } from "./event.ts";
+import { createJeda } from "./jeda.ts";
 import { ping } from "./ping.ts";
 import { createProfil } from "./profil.ts";
 import { createStaffLog } from "./staff.ts";
@@ -10,6 +12,14 @@ import { createUmumkan } from "./umumkan.ts";
 
 export type CommandsConfig = Pick<Config, "staffLogChannelId" | "staffRoleIds" | "siteUrl" | "siteApi" | "memberCommandsPublic" | "memberRoleId">;
 
+/** What the staff commands use of the running bot. */
+export interface StaffContext {
+  /** The store, while announcements are on: /jeda keeps its pauses there. */
+  store?: Store | undefined;
+  /** Polls the site now, so posts held for a pause that ended go out. */
+  wakeAnnouncements?: () => void;
+}
+
 /**
  * Every slash command. The bot registers exactly this list on the chapter server at start,
  * so the commands that read the site are left out while its API isn't configured.
@@ -17,12 +27,14 @@ export type CommandsConfig = Pick<Config, "staffLogChannelId" | "staffRoleIds" |
 export function createCommands(
   config: CommandsConfig,
   siteApi: SiteApi | undefined = config.siteApi && createSiteApi(config.siteApi),
+  context: StaffContext = {},
 ): readonly Command[] {
   const member = { siteUrl: config.siteUrl, isPublic: config.memberCommandsPublic };
   const staff = { staffLog: createStaffLog(config.staffLogChannelId), staffRoleIds: config.staffRoleIds };
   return [
     ping,
     createUmumkan(staff),
+    createJeda({ ...staff, store: context.store, wake: context.wakeAnnouncements }),
     createProfil({ ...member, memberRoleId: config.memberRoleId }),
     ...(siteApi ? [createEvent({ ...member, siteApi }), createTugas({ ...member, siteApi })] : []),
   ];

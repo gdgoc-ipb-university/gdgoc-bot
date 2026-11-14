@@ -80,6 +80,7 @@ The bot writes one JSON object per line to stdout, which journald keeps on the V
 | --- | --- | --- |
 | `/ping` | Everyone | Answers only the caller with the gateway latency and the round trip of the reply |
 | `/umumkan` | Staff: Manage Server or a role in `STAFF_ROLE_IDS` | Posts a message as the bot in a chosen channel, after a private preview |
+| `/jeda` | Staff | Pauses the automatic announcements and reminders in a channel or in every channel, or ends the pause |
 | `/event` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Shows the next three events from the site, to the whole channel once the switch is on |
 | `/tugas` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with the open tasks and their deadlines |
 | `/profil` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with a link to Profil on the site, and how to connect Discord there for a caller without the Member role |
@@ -117,6 +118,16 @@ Every staff action is logged: who did what, and where. The bot's log has it as i
 - **Image.** Only an image is accepted. It's uploaded again with the message, because attachment links from a command expire.
 - **Drafts** live in the bot's memory: an hour to fill in the form, then 15 minutes for the preview. A restart, such as a release, drops them, and the sender is asked to run the command again.
 - **Log.** Each send goes to the [staff log](#staff-commands): `announcement sent` with the sender's id, the channel id and the message link, never the text, and in the channel "@sender mengirim /umumkan di #channel", with the ping and the link.
+
+### `/jeda`
+
+`/jeda mulai [channel:<text or announcement channel>]` pauses the automatic [announcements](#announcements) and [reminders](#reminders) in a channel, or in every channel without one. `/jeda selesai [channel]` ends that pause, and without a channel ends every pause. Each answer, only for the caller, says what is paused now.
+
+- **While paused,** new event and task posts for the channel are held and go out when the pause ends, and reminders that come due are skipped, because a late reminder misleads.
+- **Ending a pause** polls the site at once, so the held posts go out within moments rather than at the next poll.
+- **Every channel.** A channel stays paused while every channel is, also once its own pause ends; the answer says so.
+- **Kept.** Pauses live in the [store](#store), so they outlast a restart or a release. While announcements and reminders are off, there is nothing to pause, and the command says so.
+- **Log.** Starting and ending a pause go to the [staff log](#staff-commands): `announcements paused` and `announcements resumed` with the staff member's id and the channel (`scope`, `all` for every channel), and in the channel "@staff menjeda pengumuman dan pengingat di #channel".
 
 ## Posts
 
@@ -162,7 +173,7 @@ The bot posts what's new on the site. Every `ANNOUNCE_INTERVAL_MINUTES` (5 by de
 - **What's new.** The first poll on a new store only notes the site's clock, so nothing that already exists is posted. After that, a task published since the last poll is new; a task that only changed is posted nowhere unless the bot posted it before. An event comes only when a release of the site adds it or changes its dates or text, so the bot posts any it hasn't yet, unless it's already over.
 - **Exactly once.** The [store](#store) keeps each post by its item's id, and the cursor for the next poll. Polls overlap by 10 seconds and a restart carries on from the kept cursor, but an item already posted is never posted again.
 - **Edits.** When an item the bot posted changes and its card with it (title, days, deadline, program or cohort), the bot edits its post. It never deletes one, also when a task closes, and a post someone deleted stays deleted.
-- **Paused.** While staff have paused a channel, or every channel, a new post for it is held in the [store](#store) and goes out at the first poll after the pause ends, in the version current then. An event that is over by then is dropped, and a held post that fails is tried again at the next poll. Edits of earlier posts carry on, since they notify no one.
+- **Paused.** While staff have paused a channel, or every channel, with [`/jeda`](#jeda), a new post for it is held in the [store](#store) and goes out at the first poll after the pause ends, in the version current then. An event that is over by then is dropped, and a held post that fails is tried again at the next poll. Edits of earlier posts carry on, since they notify no one.
 - **Failures.** A site outage, a rate limit or a post Discord refuses is logged, and the poll runs again after the interval, or after the site's `Retry-After` when that is longer. The cursor moves on only when every item of a poll went through, so a failed post comes again. Nothing here stops the bot or touches its commands and posts.
 - **Logs.** `announcement posted` and `announcement edited` with the kind, the item's id, the channel and the message, never the title; `announcement held: its channel is paused` and `held announcement dropped: the event is over` with the kind, the item's id and the channel.
 
@@ -175,7 +186,7 @@ The bot reminds members of task deadlines ([`src/remind/`](src/remind/)), by def
 - **Once.** A sent reminder stays recorded as sent, and is never sent again, however often the site is read or the bot restarts. A deadline that moves again gets reminders of its own.
 - **Restarts.** The schedule is kept in the store. A reminder missed by less than an hour while the bot was down is still sent, saying how long is left; an older one is skipped with a log line, and none goes out after its deadline.
 - **Where.** The task's cohort channel when the site gives one (gdgoc-ipb-university/gdgoc-web#244), else `ANNOUNCE_TASKS_CHANNEL_ID`, like the task announcements. While that is unset, there are no reminders.
-- **Paused.** A reminder that comes due while staff have paused its channel, or every channel, is skipped rather than sent when the pause ends, since a late reminder misleads. The task's next reminder goes out as usual once the pause is over.
+- **Paused.** A reminder that comes due while staff have paused its channel, or every channel, with [`/jeda`](#jeda), is skipped rather than sent when the pause ends, since a late reminder misleads. The task's next reminder goes out as usual once the pause is over.
 - **Card.** "Pengingat tenggat" above the title linked to the task, then its cohort, the deadline in WIB and the time left: yellow, and red for the last reminder. It never says who has or hasn't submitted; the site doesn't tell the bot.
 - **Pings.** Only the last reminder pings, and only a role the bot knows: `REMIND_PING_ROLE_ID` for community tasks. Cohort roles don't exist in Discord yet, so cohort reminders ping no one for now.
 - **Logs.** `reminder sent` with the task's id, the hours and the message link; `reminder cancelled` with the reason; `reminder skipped`, saying whether it was late or its channel paused; `could not send a reminder`, tried again at the next read within the hour.

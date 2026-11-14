@@ -1,6 +1,8 @@
-import { PermissionFlagsBits } from "discord.js";
-import { describe, expect, it } from "vitest";
+import { PermissionFlagsBits, PermissionsBitField, type ChatInputCommandInteraction } from "discord.js";
+import { describe, expect, it, vi } from "vitest";
+import { createLogger } from "../log.ts";
 import { fakeSiteApi } from "../site/test-examples.ts";
+import { openStore } from "../store/store.ts";
 import { createCommands, type CommandsConfig } from "./index.ts";
 
 const config: CommandsConfig = {
@@ -15,14 +17,14 @@ const MEMBER_COMMANDS = ["profil", "event", "tugas"];
 
 describe("createCommands", () => {
   it("leaves out the commands that read the site while its API isn't configured", () => {
-    expect(createCommands(config).map((command) => command.data.name)).toEqual(["ping", "umumkan", "profil"]);
+    expect(createCommands(config).map((command) => command.data.name)).toEqual(["ping", "umumkan", "jeda", "profil"]);
   });
 
   it("adds them with the site API", () => {
     const names = createCommands({ ...config, siteApi: { url: "https://example-deployment.convex.site", key: "k" } }).map(
       (command) => command.data.name,
     );
-    expect(names).toEqual(["ping", "umumkan", ...MEMBER_COMMANDS]);
+    expect(names).toEqual(["ping", "umumkan", "jeda", ...MEMBER_COMMANDS]);
   });
 
   it.each([
@@ -33,7 +35,31 @@ describe("createCommands", () => {
     const members = commands.filter((command) => MEMBER_COMMANDS.includes(command.data.name));
     expect(members.map((command) => command.data.name)).toEqual(MEMBER_COMMANDS);
     for (const { data } of members) expect(data.default_member_permissions ?? null).toBe(permission);
-    // The switch never changes who sees /umumkan: everyone, and the bot checks who is staff.
-    expect(commands.find((command) => command.data.name === "umumkan")?.data.default_member_permissions ?? null).toBeNull();
+    // The switch never changes who sees the staff commands: everyone, and the bot checks who is staff.
+    for (const name of ["umumkan", "jeda"]) {
+      expect(commands.find((command) => command.data.name === name)?.data.default_member_permissions ?? null).toBeNull();
+    }
+  });
+
+  it("gives /jeda the store, and the way to poll at once", async () => {
+    const store = openStore(":memory:");
+    const wakeAnnouncements = vi.fn();
+    const jeda = createCommands(config, undefined, { store, wakeAnnouncements }).find((command) => command.data.name === "jeda");
+    const run = (sub: string) =>
+      jeda?.execute(
+        {
+          user: { id: "200000000000000001" },
+          memberPermissions: new PermissionsBitField([PermissionFlagsBits.ManageGuild]),
+          member: { roles: [] },
+          options: { getSubcommand: () => sub, getChannel: () => null },
+          reply: vi.fn(async () => {}),
+        } as unknown as ChatInputCommandInteraction,
+        { log: createLogger({ write: () => {} }) },
+      );
+    await run("mulai");
+    expect(store.isPaused("300000000000000001")).toBe(true);
+    store.holdPost({ kind: "task", itemId: "task-1", channelId: "300000000000000001", updatedAt: 1, cardJson: "{}", pingRoleId: null, staleAt: null, heldAt: 1 });
+    await run("selesai");
+    expect(wakeAnnouncements).toHaveBeenCalledOnce();
   });
 });
