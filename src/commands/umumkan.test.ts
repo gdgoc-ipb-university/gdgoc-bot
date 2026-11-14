@@ -10,6 +10,7 @@ import {
 } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
+import { createStaffLog } from "./staff.ts";
 import type { ComponentInteraction } from "./types.ts";
 import { PREVIEW_TTL_MS, TEXT, createUmumkan } from "./umumkan.ts";
 
@@ -32,6 +33,7 @@ function fakeChannel(id: string, allow: bigint[]) {
     type: ChannelType.GuildText,
     allow,
     permissionsFor: () => new PermissionsBitField(channel.allow),
+    isTextBased: () => true,
     isSendable: () => true,
     send: vi.fn<(options: unknown) => Promise<{ url: string }>>(async () => ({ url: URL })),
   };
@@ -49,7 +51,8 @@ function setup(options: { allow?: bigint[]; staffLog?: boolean } = {}) {
     user: { id: "600000000000000001" },
     channels: { fetch: vi.fn(async (id: string) => channels.get(id) ?? null) },
   };
-  const command = createUmumkan({ staffLogChannelId: options.staffLog ? STAFF_LOG : undefined, staffRoleIds: [CORE_TEAM], now: () => time });
+  const staffLogChannelId = options.staffLog ? STAFF_LOG : undefined;
+  const command = createUmumkan({ staffLog: createStaffLog(staffLogChannelId), staffRoleIds: [CORE_TEAM], now: () => time });
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   const base = (user: string, permissions: bigint[], roles: string[] = []) => ({
     user: { id: user },

@@ -17,8 +17,7 @@ import {
   type PermissionsString,
   type TextChannel,
 } from "discord.js";
-import type { Logger } from "../log.ts";
-import { isStaff, notStaff, staffCommand } from "./staff.ts";
+import { createStaffLog, isStaff, notStaff, staffCommand, type StaffLog } from "./staff.ts";
 import type { Command, ComponentInteraction } from "./types.ts";
 
 const NAME = "umumkan";
@@ -76,8 +75,8 @@ interface Draft {
 }
 
 export interface UmumkanOptions {
-  /** Where each send is also logged, without pings. */
-  staffLogChannelId?: string | undefined;
+  /** Where each send is recorded; by default the bot's log only. */
+  staffLog?: StaffLog;
   /** Whose members may use it besides Manage Server: `STAFF_ROLE_IDS`. */
   staffRoleIds?: readonly string[];
   now?: () => number;
@@ -88,7 +87,7 @@ export interface UmumkanOptions {
  * the bot. Drafts live in this process only, so a restart drops them.
  */
 export function createUmumkan(options: UmumkanOptions = {}): Command {
-  const { staffLogChannelId, staffRoleIds = [], now = Date.now } = options;
+  const { staffLog = createStaffLog(undefined), staffRoleIds = [], now = Date.now } = options;
   const drafts = new Map<string, Draft>();
   const sweep = () => {
     for (const [key, draft] of drafts) if (draft.expiresAt <= now()) drafts.delete(key);
@@ -204,18 +203,13 @@ export function createUmumkan(options: UmumkanOptions = {}): Command {
       }
 
       const ping = draft.ping && mention(draft.ping);
-      log.info("announcement sent", {
-        userId: draft.userId,
-        channelId: draft.channelId,
-        messageUrl: url,
-        ping,
-        image: draft.image !== undefined,
+      // Before the answer to the sender, so the send is on record even if that fails.
+      await staffLog(interaction.client, log, {
+        msg: "announcement sent",
+        fields: { userId: draft.userId, channelId: draft.channelId, messageUrl: url, ping, image: draft.image !== undefined },
+        line: TEXT.staffLog(draft.userId, draft.channelId, ping, url),
       });
       await interaction.editReply({ content: TEXT.sent(url), components: [], attachments: [], allowedMentions: NO_PINGS });
-      if (staffLogChannelId) {
-        const line = TEXT.staffLog(draft.userId, draft.channelId, ping, url);
-        await postStaffLog(interaction.client, staffLogChannelId, line, log);
-      }
     },
   };
 }
@@ -260,15 +254,4 @@ async function resolveTarget(
   const missing = channel.permissionsFor(client.user)?.missing(needed) ?? new PermissionsBitField(needed).toArray();
   if (missing.length > 0) return { problem: TEXT.missing(channel.id, missing.map((name) => PERMISSION_NAMES[name] ?? name)) };
   return { channel };
-}
-
-/** A failure here is only logged: the message is already posted. */
-async function postStaffLog(client: Client<true>, channelId: string, content: string, log: Logger): Promise<void> {
-  try {
-    const channel = await client.channels.fetch(channelId);
-    if (!channel?.isSendable()) throw new Error("the bot can't post in the staff log channel");
-    await channel.send({ content, allowedMentions: NO_PINGS });
-  } catch (error) {
-    log.error("could not post to the staff log channel", { channelId, error });
-  }
 }
