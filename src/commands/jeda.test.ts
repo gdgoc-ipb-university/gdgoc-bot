@@ -17,29 +17,63 @@ function setup(options: { store?: boolean } = {}) {
   const lines: string[] = [];
   const log = createLogger({ write: (line) => lines.push(line) });
   const store = options.store === false ? undefined : openStore(":memory:");
-  const staffLog = { isTextBased: () => true, isSendable: () => true, send: vi.fn(async () => ({})) };
+  /** What reached Discord, in order. */
+  const calls: string[] = [];
+  const staffLog = {
+    isTextBased: () => true,
+    isSendable: () => true,
+    send: vi.fn(async () => {
+      calls.push("staff log");
+      return {};
+    }),
+  };
   const client = { channels: { fetch: vi.fn(async (id: string) => (id === STAFF_LOG ? staffLog : null)) } };
   const wake = vi.fn();
   const command = createJeda({ store, wake, staffLog: createStaffLog(STAFF_LOG), staffRoleIds: [CORE_TEAM], now: () => NOW });
 
-  /** Runs `/jeda <sub> [channel]` and returns what only the caller read. */
-  async function jeda(sub: "mulai" | "selesai", channelId?: string, caller: { user?: string; permissions?: bigint[]; roles?: string[] } = {}) {
+  /** Runs `/jeda <sub> [channel]`. `late` makes Discord refuse the deferral, as when 3 seconds have passed. */
+  async function run(sub: "mulai" | "selesai", channelId?: string, caller: Caller = {}) {
+    const record = (call: string) => async () => void calls.push(call);
     const interaction = {
       user: { id: caller.user ?? STAFF },
       client,
       memberPermissions: new PermissionsBitField(caller.permissions ?? []),
       member: { roles: caller.roles ?? [CORE_TEAM] },
       options: { getSubcommand: () => sub, getChannel: () => (channelId ? { id: channelId } : null) },
-      reply: vi.fn(async () => {}),
+      reply: vi.fn(record("reply")),
+      deferReply: vi.fn(caller.late ? () => Promise.reject(new Error("Unknown interaction")) : record("defer")),
+      editReply: vi.fn(record("edit")),
     };
     await command.execute(interaction as unknown as ChatInputCommandInteraction, { log });
-    const [answer] = interaction.reply.mock.calls[0] as unknown as [{ content: string; flags: number; allowedMentions: object }];
-    expect(answer).toMatchObject({ flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    return interaction;
+  }
+
+  /** Runs `/jeda <sub> [channel]` and returns what only the caller read. */
+  async function jeda(sub: "mulai" | "selesai", channelId?: string, caller: Caller = {}) {
+    const interaction = await run(sub, channelId, caller);
+    if (interaction.reply.mock.calls.length > 0) {
+      expect(interaction.deferReply).not.toHaveBeenCalled();
+      const [answer] = interaction.reply.mock.calls[0] as unknown as [{ content: string; flags: number }];
+      expect(answer).toMatchObject({ flags: MessageFlags.Ephemeral });
+      return answer.content;
+    }
+    // Acknowledged at once, only for the caller; the answer replaces "… is thinking".
+    expect(interaction.deferReply).toHaveBeenCalledWith({ flags: MessageFlags.Ephemeral });
+    expect(interaction.editReply).toHaveBeenCalledOnce();
+    const [answer] = interaction.editReply.mock.calls[0] as unknown as [{ content: string; allowedMentions: object }];
+    expect(answer).toMatchObject({ allowedMentions: { parse: [] } });
     return answer.content;
   }
 
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  return { store, jeda, wake, staffLog, entries };
+  return { store, run, jeda, wake, staffLog, calls, entries };
+}
+
+interface Caller {
+  user?: string;
+  permissions?: bigint[];
+  roles?: string[];
+  late?: boolean;
 }
 
 const held = (channelId: string, itemId: string): HeldPost => ({
@@ -76,6 +110,23 @@ describe("/jeda", () => {
     // Manage Server is staff too.
     await jeda("mulai", TASKS, { permissions: [P.ManageGuild], roles: [] });
     expect(store?.isPaused(TASKS)).toBe(true);
+  });
+
+  it("acknowledges before it posts to the staff log, which can take longer than Discord waits", async () => {
+    const { jeda, calls } = setup();
+    await jeda("mulai", TASKS);
+    await jeda("selesai", TASKS);
+    expect(calls).toEqual(["defer", "staff log", "edit", "defer", "staff log", "edit"]);
+  });
+
+  it("changes nothing when Discord refuses the deferral", async () => {
+    const { store, run, staffLog } = setup();
+    await expect(run("mulai", TASKS, { late: true })).rejects.toThrow("Unknown interaction");
+    expect(store?.pauses()).toEqual([]);
+    store?.pause({ scope: TASKS, pausedBy: STAFF, pausedAt: NOW });
+    await expect(run("selesai", TASKS, { late: true })).rejects.toThrow("Unknown interaction");
+    expect(store?.isPaused(TASKS)).toBe(true);
+    expect(staffLog.send).not.toHaveBeenCalled();
   });
 
   it("says there is nothing to pause while announcements and reminders are off", async () => {
