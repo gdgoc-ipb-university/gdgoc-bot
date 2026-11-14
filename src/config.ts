@@ -18,6 +18,8 @@ export interface Config {
   postChannels: PostChannels;
   /** Where /umumkan also logs each send; unset, it logs to stdout only. */
   staffLogChannelId: string | undefined;
+  /** Roles whose members are staff, besides anyone with Manage Server; empty, only Manage Server is. */
+  staffRoleIds: readonly string[];
   /**
    * Whether /event, /tugas and /profil are for everyone. Off, they are for Manage Server
    * only, so data from the site's staging deployment never reaches the whole server.
@@ -163,6 +165,11 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     if (value && !SNOWFLAKE.test(value)) problems.push(`${name} is not a Discord id`);
     return value;
   };
+  const idList = (name: string): string[] => {
+    const ids = (optional(name) ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+    if (ids.some((id) => !SNOWFLAKE.test(id))) problems.push(`${name} is not a comma-separated list of Discord ids`);
+    return ids;
+  };
 
   const discordBotToken = required("DISCORD_BOT_TOKEN");
   const discordClientId = snowflake("DISCORD_CLIENT_ID", required("DISCORD_CLIENT_ID"));
@@ -193,6 +200,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     Object.entries(POSTS).map(([name, variable]) => [name, snowflake(variable, optional(variable))]),
   );
   const staffLogChannelId = snowflake("STAFF_LOG_CHANNEL_ID", optional("STAFF_LOG_CHANNEL_ID"));
+  const staffRoleIds = idList("STAFF_ROLE_IDS");
 
   const memberRoleId = snowflake("MEMBER_ROLE_ID", optional("MEMBER_ROLE_ID"));
   const publicSwitch = optional("MEMBER_COMMANDS_PUBLIC")?.toLowerCase() ?? "false";
@@ -245,8 +253,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(geminiModel)) problems.push("GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite");
   const thinkingLevel = optional("GEMINI_THINKING_LEVEL")?.toLowerCase() ?? DEFAULT_GEMINI_THINKING_LEVEL;
   if (!isThinkingLevel(thinkingLevel)) problems.push(`GEMINI_THINKING_LEVEL is not one of ${THINKING_LEVELS.join(", ")}`);
-  const chatChannelIds = (optional("CHAT_CHANNEL_IDS") ?? "").split(",").map((id) => id.trim()).filter(Boolean);
-  if (chatChannelIds.some((id) => !SNOWFLAKE.test(id))) problems.push("CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids");
+  const chatChannelIds = idList("CHAT_CHANNEL_IDS");
   const dmSwitch = optional("CHAT_DMS")?.toLowerCase() ?? "false";
   if (dmSwitch !== "true" && dmSwitch !== "false") problems.push("CHAT_DMS is not true or false");
   const followSwitch = optional("CHAT_FOLLOW")?.toLowerCase() ?? "true";
@@ -272,6 +279,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     logLevel: level as LogLevel,
     postChannels,
     staffLogChannelId,
+    staffRoleIds,
     memberCommandsPublic: publicSwitch === "true",
     memberRoleId,
     announce,

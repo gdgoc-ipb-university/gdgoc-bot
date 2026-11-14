@@ -24,6 +24,7 @@ const config: Config = {
   logLevel: "debug",
   postChannels: {},
   staffLogChannelId: undefined,
+  staffRoleIds: [],
   memberCommandsPublic: false,
   memberRoleId: undefined,
   announce: {

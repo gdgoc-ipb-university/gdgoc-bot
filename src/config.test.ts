@@ -41,6 +41,7 @@ describe("loadConfig", () => {
       logLevel: "info",
       postChannels: { rules: undefined, welcome: undefined, perkenalan: undefined },
       staffLogChannelId: undefined,
+      staffRoleIds: [],
       memberCommandsPublic: false,
       memberRoleId: undefined,
       announce: {
@@ -66,6 +67,7 @@ describe("loadConfig", () => {
       WELCOME_CHANNEL_ID: "444444444444444444",
       PERKENALAN_CHANNEL_ID: "888888888888888888",
       STAFF_LOG_CHANNEL_ID: "555555555555555555",
+      STAFF_ROLE_IDS: "555555555555555551, 555555555555555552,",
       MEMBER_COMMANDS_PUBLIC: "TRUE",
       MEMBER_ROLE_ID: "666666666666666666",
       ANNOUNCE_EVENTS_CHANNEL_ID: "777777777777777771",
@@ -89,6 +91,7 @@ describe("loadConfig", () => {
       logLevel: "debug",
       postChannels: { rules: "333333333333333333", welcome: "444444444444444444", perkenalan: "888888888888888888" },
       staffLogChannelId: "555555555555555555",
+      staffRoleIds: ["555555555555555551", "555555555555555552"],
       memberCommandsPublic: true,
       memberRoleId: "666666666666666666",
       announce: {
@@ -122,9 +125,11 @@ describe("loadConfig", () => {
       RULES_CHANNEL_ID: "",
       PERKENALAN_CHANNEL_ID: "",
       MEMBER_COMMANDS_PUBLIC: "",
+      STAFF_ROLE_IDS: " , ",
     });
     expect(config).toMatchObject({
       memberCommandsPublic: false,
+      staffRoleIds: [],
       siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
       logLevel: "info",
@@ -153,6 +158,7 @@ describe("loadConfig", () => {
       WELCOME_CHANNEL_ID: "1234",
       PERKENALAN_CHANNEL_ID: "perkenalan",
       STAFF_LOG_CHANNEL_ID: "staff-log",
+      STAFF_ROLE_IDS: "555555555555555551,@core-team",
       SITE_API_URL: "secret-looking-3",
       SITE_API_KEY: "secret looking 4",
       MEMBER_COMMANDS_PUBLIC: "yes",
@@ -184,6 +190,7 @@ describe("loadConfig", () => {
       "WELCOME_CHANNEL_ID is not a Discord id",
       "PERKENALAN_CHANNEL_ID is not a Discord id",
       "STAFF_LOG_CHANNEL_ID is not a Discord id",
+      "STAFF_ROLE_IDS is not a comma-separated list of Discord ids",
       "MEMBER_ROLE_ID is not a Discord id",
       "MEMBER_COMMANDS_PUBLIC is not true or false",
       "ANNOUNCE_INTERVAL_MINUTES is not a whole number of minutes from 1 to 60",
