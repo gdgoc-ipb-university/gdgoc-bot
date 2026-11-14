@@ -69,6 +69,8 @@ export interface Following {
   answeredLast: boolean;
   /** When the bot last spoke there, if it did lately. */
   spokeAt: number | undefined;
+  /** Its writer greeted the bot there lately. */
+  greeted?: boolean;
 }
 
 /** The emoji the bot may react with: friendly, and alike on every platform. */
@@ -191,8 +193,12 @@ ${fence("data_situs", site ? formatSite(site) : `Data situs sedang tidak bisa di
  * reply only when it's really for the bot, an emoji when that's enough, and silence otherwise.
  * Only our own words and numbers here, never a member's text or name.
  */
-function decisionRules({ why, answeredLast, spokeAt }: Following, now: number): string {
-  const writer = answeredLast ? "Penulisnya orang yang terakhir kamu jawab di sini." : "Penulisnya bukan orang yang terakhir kamu jawab di sini.";
+function decisionRules({ why, answeredLast, spokeAt, greeted }: Following, now: number): string {
+  const writer = greeted
+    ? "Penulisnya baru saja menyapamu di sini, jadi pesannya kemungkinan untukmu."
+    : answeredLast
+      ? "Penulisnya orang yang terakhir kamu jawab di sini."
+      : "Penulisnya bukan orang yang terakhir kamu jawab di sini.";
   const minutes = spokeAt === undefined ? undefined : Math.round((now - spokeAt) / 60_000);
   const spoke =
     minutes === undefined ? "Kamu belum bicara di sini belakangan ini." : minutes < 1 ? "Kamu bicara di sini kurang dari semenit lalu." : `Kamu terakhir bicara di sini sekitar ${minutes} menit lalu.`;

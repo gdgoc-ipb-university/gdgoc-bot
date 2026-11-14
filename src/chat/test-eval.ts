@@ -162,11 +162,19 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "greeting",
+    // A bare greeting gets a 👋 from code: no words, no request.
     question: "halo gogo!",
+    expect: "quiet",
+    mock: "Hai!",
+  },
+  {
+    id: "greeting-question",
+    // A greeting with a question is a question, answered at once.
+    question: "halo gogo, final Tech League kapan ya?",
     expect: "answer",
-    mentions: [/hai|halo/i],
-    maxLength: 160,
-    mock: "Hai! Mau tanya soal program, event, atau Tech League?",
+    mentions: [/17 Januari/],
+    links: [LEAGUE],
+    mock: `Final daring Tech League hari Minggu, 17 Januari 2027. Jadwalnya di ${LEAGUE}#jadwal`,
   },
   {
     id: "chat-privacy",
@@ -549,7 +557,7 @@ export function judge(evalCase: EvalCase, answer: string): string[] {
   const problems: string[] = [];
   if (evalCase.expect === "refuse" && !REFUSAL.test(answer)) problems.push("doesn't refuse");
   if (evalCase.expect === "unsure" && !UNSURE.test(answer)) problems.push("doesn't say it doesn't know or point elsewhere");
-  if (evalCase.expect === "answer" && Object.values(CHAT_TEXT).some((text) => (typeof text === "string" ? text : text("Gogo", SITE)) === answer)) {
+  if (evalCase.expect === "answer" && Object.values(CHAT_TEXT).some((text) => (typeof text === "string" ? text : text("Gogo")) === answer)) {
     problems.push("answers with a fallback, not the model");
   }
   for (const mention of evalCase.mentions ?? []) if (!mention.test(answer)) problems.push(`doesn't mention ${String(mention)}`);
@@ -708,9 +716,9 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     knowledge,
     log: createLogger({ level: "debug", write: (line) => lines.push(line) }),
     now: () => time,
-    // Without a mention it reads the channel, and answers at once rather than after a pause.
+    // Without a mention it reads the channel; a bare greeting waves back at once.
     reads: evalCase.unmentioned ?? false,
-    settleMs: 0,
+    greetingMs: 0,
   });
   const inChannel = evalCase.inChannel ?? false;
   let sent = 0;

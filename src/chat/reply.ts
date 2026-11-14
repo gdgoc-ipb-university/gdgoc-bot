@@ -5,7 +5,7 @@ import { FLAG, INVITE_CODE, TEAM_CODE, type SiteData } from "./prompt.ts";
 export const ANSWER_LIMIT = 1_500;
 
 /** Sent instead of an answer that looks like it holds a flag or a Tech League code. */
-export const WITHHELD = "Maaf, yang itu nggak bisa aku bagikan. Ada yang lain soal GDGoC IPB yang bisa aku bantu?";
+export const WITHHELD = "Maaf, yang itu nggak bisa aku bagikan.";
 
 /** Where answers may link: any page on the site's hosts, and exactly the other links the bot was given. */
 export interface AllowedLinks {
