@@ -43,7 +43,7 @@ Every credential on the chapter's hosts lives under `~/credentials/<project>/` o
 | `deploy-key` | The read-only deploy key, titled "Evergarden (read-only)" on GitHub | The checkout's `core.sshCommand` |
 | `heartbeat` | The Uptime Kuma push URL | `gdgoc-bot-heartbeat.service` (see [6. Heartbeat](#6-heartbeat)) |
 
-Copy them only host to host, over SSH: never through a chat, an issue or a clipboard.
+Each host gets its own deploy key. Copy `env` and `heartbeat` only host to host, over SSH: never through a chat, an issue or a clipboard.
 
 ### 1. Deploy key
 
