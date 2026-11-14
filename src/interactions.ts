@@ -43,10 +43,19 @@ export function createInteractionHandler(commands: readonly Command[], log: Logg
   };
 }
 
+/**
+ * Tells only the caller. A deferred reply shows "… is thinking" until it is edited, so the
+ * text takes its place; a public one is taken back first. discord.js sets `ephemeral` only
+ * for a reply, so a deferred update, which shows nothing, gets a follow-up instead.
+ */
 async function answer(interaction: RepliableInteraction, content: string, command: string, log: Logger): Promise<void> {
   try {
-    if (interaction.replied || interaction.deferred) await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
-    else await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+    if (!interaction.replied && !interaction.deferred) await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+    else if (!interaction.replied && interaction.ephemeral) await interaction.editReply({ content });
+    else {
+      if (!interaction.replied && interaction.ephemeral === false) await interaction.deleteReply();
+      await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
+    }
   } catch (error) {
     // The interaction may have expired (3 seconds to answer); nothing more to do.
     log.warn("could not answer the interaction", { command, error });

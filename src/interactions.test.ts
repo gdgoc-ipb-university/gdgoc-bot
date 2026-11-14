@@ -97,6 +97,53 @@ describe("createInteractionHandler", () => {
     expect(interaction.followUp).toHaveBeenCalledWith({ content: COMMAND_FAILED, flags: MessageFlags.Ephemeral });
   });
 
+  it("puts the apology in place of a deferred reply, so it doesn't stay thinking", async () => {
+    const { handle } = setup(async (interaction) => {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      throw new Error("boom");
+    });
+    const interaction = fakeInteraction();
+    await handle(interaction);
+    expect(interaction.editReply).toHaveBeenCalledWith({ content: COMMAND_FAILED });
+    expect(interaction.followUp).not.toHaveBeenCalled();
+  });
+
+  it("takes back a deferred public reply, and apologises only to the caller", async () => {
+    const { handle } = setup(async (interaction) => {
+      await interaction.deferReply();
+      throw new Error("boom");
+    });
+    const interaction = fakeInteraction();
+    await handle(interaction);
+    expect(interaction.deleteReply).toHaveBeenCalledOnce();
+    expect(interaction.followUp).toHaveBeenCalledWith({ content: COMMAND_FAILED, flags: MessageFlags.Ephemeral });
+    expect(interaction.deleteReply.mock.invocationCallOrder[0]).toBeLessThan(interaction.followUp.mock.invocationCallOrder[0] ?? 0);
+  });
+
+  it("apologises with a follow-up after a deferred reply was answered", async () => {
+    const { handle } = setup(async (interaction) => {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      await interaction.editReply("Pong!");
+      throw new Error("boom");
+    });
+    const interaction = fakeInteraction();
+    await handle(interaction);
+    expect(interaction.editReply).toHaveBeenCalledOnce();
+    expect(interaction.followUp).toHaveBeenCalledWith({ content: COMMAND_FAILED, flags: MessageFlags.Ephemeral });
+  });
+
+  it("apologises with a follow-up after a deferred update, leaving the message as it was", async () => {
+    const { handle } = setup(async () => {}, async (interaction) => {
+      if (interaction.isButton()) await interaction.deferUpdate();
+      throw new Error("boom");
+    });
+    const button = component("button", "ping:send:1");
+    await handle(button);
+    expect(button.editReply).not.toHaveBeenCalled();
+    expect(button.deleteReply).not.toHaveBeenCalled();
+    expect(button.followUp).toHaveBeenCalledWith({ content: COMMAND_FAILED, flags: MessageFlags.Ephemeral });
+  });
+
   it("logs, and does not throw, when the apology itself fails", async () => {
     const { handle, entries } = setup(() => Promise.reject(new Error("boom")));
     const interaction = fakeInteraction({ reply: vi.fn(() => Promise.reject(new Error("Unknown interaction"))) });
