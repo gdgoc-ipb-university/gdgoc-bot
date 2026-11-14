@@ -83,20 +83,26 @@ export function createLimits(limits: Record<LimitScope, readonly Window[]> = LIM
 
 export type Limits = ReturnType<typeof createLimits>;
 
-const PACIFIC_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" });
+/** Where a provider's daily quota resets at midnight: Google's in Pacific time, OpenRouter's in UTC. */
+export type QuotaZone = "America/Los_Angeles" | "UTC";
+export const PACIFIC: QuotaZone = "America/Los_Angeles";
 
-/** The day Google's daily quotas count in, YYYY-MM-DD: they reset at midnight Pacific time. */
-export function quotaDay(now: number): string {
-  return PACIFIC_DAY.format(now);
+const DAYS = new Map<QuotaZone, Intl.DateTimeFormat>();
+
+/** The day a daily quota counts in, YYYY-MM-DD, by default Google's. */
+export function quotaDay(now: number, zone: QuotaZone = PACIFIC): string {
+  let format = DAYS.get(zone);
+  if (!format) DAYS.set(zone, (format = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" })));
+  return format.format(now);
 }
 
 const HOUR = 60 * 60_000;
 
-/** When the next quota day starts. Pacific midnight is always on the hour, also across daylight saving time. */
-export function nextQuotaDay(now: number): number {
-  const today = quotaDay(now);
+/** When the next quota day starts. Midnight in both zones is always on the hour, also across daylight saving time. */
+export function nextQuotaDay(now: number, zone: QuotaZone = PACIFIC): number {
+  const today = quotaDay(now, zone);
   let at = Math.ceil((now + 1) / HOUR) * HOUR;
-  while (quotaDay(at) === today) at += HOUR;
+  while (quotaDay(at, zone) === today) at += HOUR;
   return at;
 }
 
@@ -116,7 +122,7 @@ export interface ChatStatus extends ChatUsage {
  * The requests the chat may still send today: `CHAT_DAILY_LIMIT` per quota day, counted in
  * the store so a restart doesn't reset it, and none at all while Google asked to wait.
  */
-export function createBudget(store: Store, dailyLimit: number) {
+export function createBudget(store: Store, dailyLimit: number, zone: QuotaZone = PACIFIC) {
   let restingUntil = 0;
   /** Whether the rest lasts until the next quota day, so members hear "tomorrow" rather than "later". */
   let restingForTheDay = false;
@@ -125,16 +131,16 @@ export function createBudget(store: Store, dailyLimit: number) {
     /** Counts a request when one may be sent now. */
     spend(now: number): Spend {
       if (now < restingUntil) return { ok: false, reason: restingForTheDay ? "daily" : "resting", until: restingUntil };
-      const day = quotaDay(now);
-      if (store.chatUsage(day).requests >= dailyLimit) return { ok: false, reason: "daily", until: nextQuotaDay(now) };
+      const day = quotaDay(now, zone);
+      if (store.chatUsage(day).requests >= dailyLimit) return { ok: false, reason: "daily", until: nextQuotaDay(now, zone) };
       store.countChatRequest(day);
       return { ok: true };
     },
 
     /** After a 429: rest until the next quota day when the day's quota is gone, or for as long as Google asked. */
     rest(error: ModelError, now: number): number {
-      store.countChatQuotaError(quotaDay(now));
-      const until = error.daily ? nextQuotaDay(now) : now + (error.retryAfterMs ?? DEFAULT_REST_MS);
+      store.countChatQuotaError(quotaDay(now, zone));
+      const until = error.daily ? nextQuotaDay(now, zone) : now + (error.retryAfterMs ?? DEFAULT_REST_MS);
       if (until >= restingUntil) {
         restingUntil = until;
         restingForTheDay = error.daily;
@@ -143,7 +149,7 @@ export function createBudget(store: Store, dailyLimit: number) {
     },
 
     status(now: number): ChatStatus {
-      return { ...store.chatUsage(quotaDay(now)), limit: dailyLimit, restingUntil: now < restingUntil ? restingUntil : undefined };
+      return { ...store.chatUsage(quotaDay(now, zone)), limit: dailyLimit, restingUntil: now < restingUntil ? restingUntil : undefined };
     },
   };
 }

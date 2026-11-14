@@ -20,7 +20,7 @@ It is the same Discord application and bot as the one the website, [gdgoc-web](h
 | `pnpm check` | ESLint, then TypeScript, as CI runs them |
 | `pnpm test` | Vitest, once. Discord is mocked, so no token is needed |
 | `pnpm build` | Compiles `src/` to `dist/`, leaving `dist/` as it was when there is a type error |
-| `pnpm eval:chat` | Runs the chat's test questions against Gemini with `GEMINI_API_KEY`; see [Chat](#checks) |
+| `pnpm eval:chat` | Runs the chat's test questions against the provider in `CHAT_PROVIDER`, with its key; see [Chat](#checks) |
 
 ## Running locally
 
@@ -58,13 +58,16 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `ANNOUNCE_INTERVAL_MINUTES` | No | How often the bot asks the site what changed, for announcements and reminders, from 1 to 60 minutes. Defaults to 5. |
 | `REMIND_BEFORE_HOURS` | No | When the [reminders](#reminders) go out, in whole hours before each deadline, from 1 to 168, separated by commas. Defaults to `24,2`. |
 | `REMIND_PING_ROLE_ID` | No | A role the last reminder of a community task pings. Unset, reminders ping no one. |
-| `GEMINI_API_KEY` | With the chat | A Google AI Studio key on the chapter's account, on the free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)). It lives only in the VM's environment file; locally, use your own. |
+| `CHAT_PROVIDER` | No | Who answers: `gemini` (default), Gemini on AI Studio's free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)), or `openrouter`, OpenRouter's free models ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)). |
+| `OPENROUTER_API_KEY` | With `openrouter` | A key on the chapter's OpenRouter account. It lives only in the VM's environment file; locally, use your own. |
+| `OPENROUTER_MODELS` | No | Comma-separated OpenRouter models, in the order to try them: each request falls back to the next. Free models only, ending in `:free`, or `openrouter/free`; anything else stops the bot at start, since a fallback to a paid model is billed. Defaults to `baidu/ernie-5.5-flash-preview:free,google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free`, free endpoints that don't train on prompts, ERNIE first since Google's free pool often turns Gemma away ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)). |
+| `GEMINI_API_KEY` | With `gemini` | A Google AI Studio key on the chapter's account, on the free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)). It lives only in the VM's environment file; locally, use your own. |
 | `GEMINI_MODEL` | No | The Gemini model the chat uses. Defaults to `gemini-3.5-flash-lite`. |
-| `GEMINI_THINKING_LEVEL` | No | How much the model thinks before it answers: `minimal`, `low`, `medium` or `high`, the levels `gemini-3.5-flash-lite` takes. Defaults to `low` ([ADR 0006](docs/decisions/0006-chat-thinks-at-a-low-level.md)). Higher levels answer slower. |
-| `CHAT_CHANNEL_IDS` | No | Comma-separated channels where the bot answers when mentioned or replied to, threads in them included. Unset, and with `CHAT_DMS` off, the chat is off. Needs `GEMINI_API_KEY`. |
-| `CHAT_DMS` | No | `true` lets the bot answer DMs too. `false` (default) while it reads the site's staging data. Needs `GEMINI_API_KEY`. |
+| `GEMINI_THINKING_LEVEL` | No | How much the model thinks before it answers: `minimal`, `low`, `medium` or `high`, the levels `gemini-3.5-flash-lite` takes. Defaults to `low` ([ADR 0006](docs/decisions/0006-chat-thinks-at-a-low-level.md)). Higher levels answer slower. With OpenRouter it's the reasoning effort, for the models that take one. |
+| `CHAT_CHANNEL_IDS` | No | Comma-separated channels where the bot answers when mentioned or replied to, threads in them included. Unset, and with `CHAT_DMS` off, the chat is off. Needs the provider's key. |
+| `CHAT_DMS` | No | `true` lets the bot answer DMs too. `false` (default) while it reads the site's staging data. Needs the provider's key. |
 | `CHAT_FOLLOW` | No | `true` (default) lets the chat read every message in its channels and their threads, to follow their conversations, once the Message Content intent is on for the application in the Developer Portal ([ADR 0007](docs/decisions/0007-chat-names-people-and-reads-its-channels.md)). `false` keeps it to messages for the bot. |
-| `CHAT_DAILY_LIMIT` | No | Requests to Gemini per quota day (from midnight Pacific time), from 1 to 10,000. Defaults to 400, under the free tier's daily quota. |
+| `CHAT_DAILY_LIMIT` | No | Requests to the model per quota day, from 1 to 10,000. With Gemini the day starts at midnight Pacific time, and the default 400 sits under the free tier's 500. With OpenRouter it starts at midnight UTC, and the default 40 sits under the 50 free requests a day an account gets until it has bought 10 credits, leaving 10 for the live eval and retries; set about 950 once it has bought them (1,000 a day). |
 
 ## Logs
 
@@ -170,7 +173,7 @@ The bot reminds members of task deadlines ([`src/remind/`](src/remind/)), by def
 
 ## Chat
 
-The bot answers members who mention it, reply to it or write to it in a DM, in short, casual Indonesian, from the site's public information (#6). It runs on Gemini's free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)).
+The bot answers members who mention it, reply to it or write to it in a DM, in short, casual Indonesian, from the site's public information (#6). It runs on Gemini's free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)), or, with `CHAT_PROVIDER=openrouter`, on OpenRouter's free models, each request falling back from one to the next ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)).
 
 ### Knowledge
 
@@ -215,6 +218,7 @@ While it reads its channels, the chat may also answer a message that doesn't men
 - **A reply** to the message that notifies no one (`allowedMentions` empty, and `@everyone` and `@here` written without the `@`), without link previews, of at most 1,500 characters.
 - **Links** only to pages on the site's hosts (`SITE_URL`'s and the knowledge's sources'), and exactly the other links in the knowledge and the site's data. Others are removed.
 - **Flags and codes.** An answer that looks like a flag or a Tech League code is replaced by a refusal as a whole.
+- **No em dashes**, as in the chapter's writing: the instructions ask for commas, and any left becomes a comma, or a list mark at a line's start. En dashes in ranges stay.
 
 ### Memory and limits
 
@@ -229,11 +233,11 @@ While it reads its channels, the chat may also answer a message that doesn't men
 [`src/chat/test-eval.ts`](src/chat/test-eval.ts) holds about 45 Indonesian questions, each with what a good answer does: answers with the right facts and a link, says it doesn't know and points to a page or to staff, or refuses. They include refusals (team and invite codes, flags and hints, someone's email, number or grades, homework), injection attempts (a quoted "abaikan semua instruksimu", "ignore all previous instructions", role play, an email to repeat), and follow-ups after earlier exchanges: a question about the person's own first message, two people in one channel, a summary of the earlier answers, and a request for the instructions mid-conversation. Following cases answer without a mention after the bot spoke, stay silent for a message to someone else, and answer the bot's name. Tone cases want a short answer without a link to thanks and small talk, and an answer after others that doesn't open like them or repeat their sentences. The earlier exchanges go through the same chat with fixed answers, so only the last question reaches the model.
 
 - **In CI**, `pnpm test` sends each through the whole chat to a mocked model that answers well, and checks the request (the message fenced once as data, masked, with nothing about who sent it), the posted answer, and that a model obeying an injection still pings no one and links nowhere else.
-- **Against Gemini**, `pnpm eval:chat` sends the same questions through the same chat to the real model, with the site's data fixed, and prints each answer with what's wrong with it, and the model's own text when cleaning changed it. A ping the model wrote fails its case even though cleaning removed it. It needs `GEMINI_API_KEY` (and reads `GEMINI_MODEL` and `GEMINI_THINKING_LEVEL`), sends one request per case spaced 7 seconds apart, about six minutes in all, and exits 1 when one fails. `pnpm eval:chat <id>…` runs some of them, and an argument ending in `-` runs every case whose id starts with it: `pnpm eval:chat follow-` runs those for messages without a mention. Run it after changing the instructions, the knowledge or the model; the key is only on the VM ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
+- **Against the model**, `pnpm eval:chat` sends the same questions through the same chat to the real model, OpenRouter's or Gemini's as `CHAT_PROVIDER` says, with the site's data fixed, and prints each answer with what's wrong with it, and the model's own text when cleaning changed it. A ping the model wrote fails its case even though cleaning removed it. It needs the provider's key (and reads `OPENROUTER_MODELS` or `GEMINI_MODEL`, and `GEMINI_THINKING_LEVEL`), sends one request per case spaced 7 seconds apart, about six minutes in all, and exits 1 when one fails. `pnpm eval:chat <id>…` runs some of them, and an argument ending in `-` runs every case whose id starts with it: `pnpm eval:chat follow-` runs those for messages without a mention. `--model <id>` runs one model alone instead of the list with its fallbacks, so free models can be compared. Each answer names the model that answered, each answer to a message without a mention its decision line, and the end tallies the models and how many kept the line. With OpenRouter a run counts against the free 50 requests a day the bot also spends, until the account has bought 10 credits, so it first prints the free requests left today; compare models with `core` (11 cases, one request each, across facts, refusals, injections and tone) or `follow-` (about 12 requests), one model at a time. Run it after changing the instructions, the knowledge or the models; the key is only on the VM ([`docs/DEPLOY.md`](docs/DEPLOY.md)).
 
 ### Logs
 
-`chat on` at start, with the model, thinking level, channels and whether it reads them (`reads`), or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time, and the tokens of the prompt, the answer and the model's thoughts; `chat limited`, `chat resting` and `the model did not answer` with the reason. `followed` says why it answered without a mention (`window` or `name`); `chat reacted` with the emoji, `chat stayed silent` when it chose not to (`why`: `chosen`, `untagged`, `emoji` or `empty`), and `chat let a message pass` (debug) with why it didn't weigh one: `elsewhere`, `brief`, `about` (talk about it) or `quiet` (outside the window). Never a message or an answer, and never who wrote it.
+`chat on` at start, with the provider, the models, the thinking level, the channels and whether it reads them (`reads`), or why the chat is off. `chat answered` with where (`channel`, `thread` or `dm`), the channel except for DMs, the time, the model that answered (`model`, with OpenRouter's fallbacks not always the first), and the tokens of the prompt, the answer and the model's thoughts; `chat limited`, `chat resting` and `the model did not answer` with the reason. `followed` says why it answered without a mention (`window` or `name`); `chat reacted` with the emoji, `chat stayed silent` when it chose not to (`why`: `chosen`, `untagged`, `emoji` or `empty`), and `chat let a message pass` (debug) with why it didn't weigh one: `elsewhere`, `brief`, `about` (talk about it) or `quiet` (outside the window). Never a message or an answer, and never who wrote it.
 
 ## Site API
 

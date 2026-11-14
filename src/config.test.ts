@@ -3,6 +3,9 @@ import {
   ConfigError,
   DEFAULT_ANNOUNCE_INTERVAL_MINUTES,
   DEFAULT_CHAT_DAILY_LIMIT,
+  DEFAULT_OPENROUTER_DAILY_LIMIT,
+  DEFAULT_OPENROUTER_MODELS,
+  isFreeModel,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_THINKING_LEVEL,
   DEFAULT_HEALTH_PORT,
@@ -97,8 +100,9 @@ describe("loadConfig", () => {
       },
       remind: { beforeHours: [48, 24, 2], pingRoleId: "777777777777777775" },
       chat: {
+        provider: "gemini",
         apiKey: "gemini-key",
-        model: "gemini-3.1-flash-lite",
+        models: ["gemini-3.1-flash-lite"],
         thinkingLevel: "medium",
         channelIds: ["888888888888888881", "888888888888888882"],
         dms: true,
@@ -160,6 +164,9 @@ describe("loadConfig", () => {
       REMIND_PING_ROLE_ID: "@cohort",
       GEMINI_API_KEY: "secret looking 5",
       GEMINI_MODEL: "models/secret-looking-6?",
+      CHAT_PROVIDER: "secret-looking-9",
+      OPENROUTER_API_KEY: "secret looking 10",
+      OPENROUTER_MODELS: "google/gemma-4-31b-it:free, secret-looking/paid-11",
       GEMINI_THINKING_LEVEL: "secret-looking-7",
       CHAT_CHANNEL_IDS: "888888888888888881,#bot-testing",
       CHAT_DMS: "on",
@@ -186,7 +193,10 @@ describe("loadConfig", () => {
       "REMIND_PING_ROLE_ID is not a Discord id",
       "SITE_API_URL is not an http(s) URL",
       "SITE_API_KEY contains a space",
+      "CHAT_PROVIDER is not one of gemini, openrouter",
       "GEMINI_API_KEY contains a space",
+      "OPENROUTER_API_KEY contains a space",
+      "OPENROUTER_MODELS is not a comma-separated list of free models (ending in :free, or openrouter/free)",
       "GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite",
       "GEMINI_THINKING_LEVEL is not one of minimal, low, medium, high",
       "CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids",
@@ -214,8 +224,9 @@ describe("loadConfig", () => {
 
     it("answers in the listed channels, with DMs off and the defaults", () => {
       expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel }).chat).toEqual({
+        provider: "gemini",
         apiKey: "gemini-key",
-        model: DEFAULT_GEMINI_MODEL,
+        models: [DEFAULT_GEMINI_MODEL],
         thinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
         channelIds: [channel],
         dms: false,
@@ -228,6 +239,32 @@ describe("loadConfig", () => {
       expect(DEFAULT_GEMINI_THINKING_LEVEL).toBe("low");
       expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "" }).chat?.thinkingLevel).toBe("low");
       expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "minimal" }).chat?.thinkingLevel).toBe("minimal");
+    });
+
+    it("answers through OpenRouter's free models, in order, under its free daily limit", () => {
+      const env = { ...valid, CHAT_PROVIDER: "OpenRouter", OPENROUTER_API_KEY: "or-key", CHAT_CHANNEL_IDS: channel };
+      expect(loadConfig(env).chat).toMatchObject({ provider: "openrouter", apiKey: "or-key", models: DEFAULT_OPENROUTER_MODELS, dailyLimit: DEFAULT_OPENROUTER_DAILY_LIMIT });
+      expect(DEFAULT_OPENROUTER_DAILY_LIMIT).toBeLessThan(50);
+      expect(DEFAULT_OPENROUTER_MODELS.every(isFreeModel)).toBe(true);
+      expect(loadConfig({ ...env, OPENROUTER_MODELS: " nvidia/nemotron-3.5-lightning:free ,openrouter/free,", CHAT_DAILY_LIMIT: "950" }).chat).toMatchObject({
+        models: ["nvidia/nemotron-3.5-lightning:free", "openrouter/free"],
+        dailyLimit: 950,
+      });
+      // Gemini's key alone doesn't answer through OpenRouter.
+      expect(problemsOf({ ...valid, CHAT_PROVIDER: "openrouter", GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel })).toEqual([
+        "CHAT_CHANNEL_IDS or CHAT_DMS is set without OPENROUTER_API_KEY",
+      ]);
+    });
+
+    it("refuses a model that could cost money", () => {
+      const env = { ...valid, CHAT_PROVIDER: "openrouter", OPENROUTER_API_KEY: "or-key", CHAT_CHANNEL_IDS: channel };
+      for (const models of ["google/gemma-4-31b-it", "google/gemma-4-31b-it:free,anthropic/some-model", "openrouter/auto", " , "]) {
+        expect(problemsOf({ ...env, OPENROUTER_MODELS: models })).toEqual([
+          "OPENROUTER_MODELS is not a comma-separated list of free models (ending in :free, or openrouter/free)",
+        ]);
+      }
+      expect(["google/gemma-4-31b-it:free", "openrouter/free", "liquid/lfm-3-1.7b:free"].every(isFreeModel)).toBe(true);
+      expect(["gemma:free", "google/gemma-4-31b-it:free:extra", "openrouter/free:free/x"].some(isFreeModel)).toBe(false);
     });
 
     it("can answer DMs only", () => {

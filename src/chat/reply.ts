@@ -53,6 +53,9 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
       return (isAllowed(link, allowed) ? link : "") + match.slice(link.length);
     })
     .replace(/<\s*>|\(\s*\)/g, "")
+    // The chapter's writing has no em dashes: one opening a line is a list mark, others a comma.
+    .replace(/^[ \t]*—[ \t]*/gm, "- ")
+    .replace(/,?[ \t]*—[ \t]*/g, ", ")
     .replace(/[ \t]+/g, " ")
     .replace(/ +([.,;:!?)])/g, "$1")
     .replace(/\( +/g, "(")
