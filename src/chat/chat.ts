@@ -3,7 +3,7 @@ import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi } from "../site/api.ts";
 import type { Store } from "../store/store.ts";
-import { FOLLOW_WINDOW_MS, SETTLE_MS, createFollowBudget, decide, weigh } from "./attention.ts";
+import { FOLLOW_WINDOW_MS, GREETING_WAIT_MS, WAVE_GAP_MS, callsBy, createFollowBudget, decide, greetsOnly, weigh } from "./attention.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
@@ -16,16 +16,16 @@ import { allowedLinks, cleanAnswer } from "./reply.ts";
 export const MEMORY_MS = 24 * 60 * 60_000;
 export const HISTORY_TURNS = 12;
 
-/** What the bot says without asking the model. `name` is the bot's name as Discord shows it. */
+/**
+ * What the bot says without asking the model, never plugging a program or a page nobody asked
+ * about. `name` is the bot's name as Discord shows it. A bare greeting gets a 👋, not words.
+ */
 export const CHAT_TEXT = {
-  hello: (name: string) => `Hai, aku ${name}, bot GDGoC IPB! Tanya aja soal program, event, Tech League, atau cara bergabung.`,
   slowDown: "Pelan-pelan ya, aku cuma bisa jawab beberapa pesan per menit. Coba lagi sebentar lagi.",
   busy: "Lagi rame nih, aku jawab yang lain dulu. Coba lagi sebentar lagi ya.",
-  resting: (name: string, siteUrl: string) =>
-    `${name} lagi istirahat dulu, coba tanya lagi nanti ya. Sementara itu, info program ada di ${siteUrl}/program`,
-  restingToday: (name: string, siteUrl: string) =>
-    `${name} udah banyak ngobrol hari ini dan lagi istirahat dulu. Coba lagi besok ya! Info program ada di ${siteUrl}/program`,
-  blocked: "Maaf, yang itu aku nggak bisa bantu. Ada pertanyaan lain soal GDGoC IPB?",
+  resting: (name: string) => `${name} lagi istirahat dulu, coba tanya lagi nanti ya.`,
+  restingToday: (name: string) => `${name} udah banyak ngobrol hari ini dan lagi istirahat dulu. Coba lagi besok ya!`,
+  blocked: "Maaf, yang itu aku nggak bisa bantu.",
   failed: "Maaf, aku lagi error. Coba lagi sebentar lagi, atau tanya pengurus lewat Instagram @gdgoc.ipb.",
 };
 
@@ -42,8 +42,8 @@ export interface ChatOptions {
   reads?: boolean;
   log: Logger;
   now?: () => number;
-  /** How long a message without a mention waits for more from its writer; replaced in tests. */
-  settleMs?: number;
+  /** How long a bare greeting waits for its writer's next message; replaced in tests. */
+  greetingMs?: number;
 }
 
 type Where = "channel" | "thread" | "dm";
@@ -57,16 +57,52 @@ type Followed = "window" | "name";
  * who asked it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, settleMs = SETTLE_MS } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, greetingMs = GREETING_WAIT_MS } = options;
   const limits = createLimits();
   // Each provider's free day starts at its own midnight.
   const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : PACIFIC;
   const budget = createBudget(store, config.dailyLimit, zone);
   const buffer = createBuffer();
   const follows = createFollowBudget(config.dailyLimit, limits, zone);
-  /** Messages without a mention waiting for their writer to finish, by channel and writer. */
-  const waiting = new Map<string, NodeJS.Timeout>();
+  /** Bare greetings waiting for their writer's next message, by channel and writer. */
+  const greetings = new Map<string, { message: Message; timer: NodeJS.Timeout }>();
+  /** When each writer last greeted the bot in a channel, which opens the window for them as an answer would; and when it last waved back. */
+  const greeted = new Map<string, number>();
+  const waved = new Map<string, number>();
   const running = new Set<Promise<void>>();
+  const keyOf = (message: Message) => `${message.channelId}:${message.author.id}`;
+
+  /** When the bot last spoke to this writer there, or was greeted by them, since `since`. */
+  function spokeTo(message: Message, since: number): number | undefined {
+    const said = buffer.recent(message.channelId, since).findLast((seen) => seen.self)?.at;
+    const greetedAt = greeted.get(keyOf(message));
+    const latest = Math.max(said ?? -Infinity, greetedAt !== undefined && greetedAt >= since ? greetedAt : -Infinity);
+    return Number.isFinite(latest) ? latest : undefined;
+  }
+
+  /**
+   * A bare greeting to the bot gets no words and no request (#73). Its writer's next message
+   * there within `greetingMs` is answered with it; otherwise the bot waves with a 👋, at most
+   * once a minute per writer and channel. Either way it opens the window for them.
+   */
+  function greet(message: Message, where: Where): void {
+    const key = keyOf(message);
+    const at = now();
+    greeted.set(key, at);
+    const timer = setTimeout(() => {
+      greetings.delete(key);
+      if (at - (waved.get(key) ?? -Infinity) < WAVE_GAP_MS) return;
+      waved.set(key, at);
+      const run = message
+        .react("👋")
+        .then(() => log.info("chat waved", { where }))
+        .catch((error: unknown) => log.warn("could not react", { where, error }))
+        .finally(() => running.delete(run));
+      running.add(run);
+    }, greetingMs);
+    timer.unref();
+    greetings.set(key, { message, timer });
+  }
 
   /** Keeps a message from a chat channel or thread, the bot's own included, to follow the conversation. */
   function observe(message: Message, where: Where | undefined): void {
@@ -133,11 +169,10 @@ export function createChat(options: ChatOptions) {
   }
 
   /**
-   * A message in a chat channel that doesn't mention the bot or reply to it: weighed in code
-   * first (ADR 0007), and when it may be for the bot, answered or left once its writer has
-   * paused, unless the bot spoke meanwhile or the message is gone.
+   * A message in a chat channel that doesn't mention the bot or reply to it, weighed in code
+   * first (ADR 0007): why it may be for the bot, or undefined when it's let pass.
    */
-  function weighFollow(message: Message, where: Where): void {
+  function weighFollow(message: Message, where: Where): Followed | undefined {
     const at = now();
     const botId = message.client.user.id;
     const repliedTo = message.mentions.repliedUser?.id;
@@ -146,7 +181,7 @@ export function createChat(options: ChatOptions) {
     const weighing = weigh({
       text: cleanQuestion(message.content, botId),
       name: message.client.user.displayName.split(/\s+/)[0] ?? "",
-      botSpokeAt: buffer.recent(message.channelId, at - FOLLOW_WINDOW_MS).findLast((seen) => seen.self)?.at,
+      botSpokeAt: spokeTo(message, at - FOLLOW_WINDOW_MS),
       now: at,
       forOthers: [...message.mentions.users.keys()].some((id) => id !== botId) || (repliedTo !== undefined && repliedTo !== botId) || message.mentions.everyone || message.mentions.roles.size > 0,
       others: [...others].flatMap((id) => {
@@ -156,34 +191,26 @@ export function createChat(options: ChatOptions) {
     });
     if (!weighing.ok) {
       log.debug("chat let a message pass", { where, why: weighing.why });
-      return;
+      return undefined;
     }
-    const key = `${message.channelId}:${message.author.id}`;
-    clearTimeout(waiting.get(key));
-    const timer = setTimeout(() => {
-      waiting.delete(key);
-      const seen = buffer.recent(message.channelId, message.createdTimestamp);
-      if (!seen.some((other) => other.id === message.id) || seen.some((other) => other.self)) return;
-      const run = answer(message, where, weighing.why)
-        .catch((error: unknown) => log.error("chat failed", { where, followed: weighing.why, error }))
-        .finally(() => running.delete(run));
-      running.add(run);
-    }, settleMs);
-    timer.unref();
-    waiting.set(key, timer);
+    return weighing.why;
   }
 
-  async function answer(message: Message, where: Where, followed?: Followed): Promise<void> {
+  /** Answers a message, or weighs one without a mention; `greeting` is the bare greeting it follows. */
+  async function answer(message: Message, where: Where, followed?: Followed, greeting?: Message): Promise<void> {
     const startedAt = now();
     const name = message.client.user.displayName;
-    const question = cleanQuestion(message.content, message.client.user.id);
+    const asked = cleanQuestion(message.content, message.client.user.id);
+    const question = greeting ? [cleanQuestion(greeting.content, message.client.user.id), asked].filter(Boolean).join("\n") : asked;
 
     if (followed) {
       // Quietly: nobody asked, so nobody is told to slow down or that the bot rests.
       const requests = budget.status(startedAt).requests;
       // Talking on with the bot, rather than joining in: the bot's last answer there was theirs.
-      const answeredLast = store.chatTurns(message.channelId, startedAt - FOLLOW_WINDOW_MS, 1)[0]?.speaker === message.author.id;
-      const spokeAt = buffer.recent(message.channelId, startedAt - FOLLOW_WINDOW_MS).findLast((seen) => seen.self)?.at;
+      // A greeting counts as talking with the bot, as its last answer to them would.
+      const justGreeted = (greeted.get(keyOf(message)) ?? -Infinity) >= startedAt - FOLLOW_WINDOW_MS;
+      const answeredLast = justGreeted || store.chatTurns(message.channelId, startedAt - FOLLOW_WINDOW_MS, 1)[0]?.speaker === message.author.id;
+      const spokeAt = spokeTo(message, startedAt - FOLLOW_WINDOW_MS);
       if (!question || !follows.take(message.author.id, message.channelId, startedAt, requests, answeredLast)) {
         log.info("chat let a message pass", { where, why: "budget" });
         return;
@@ -193,7 +220,7 @@ export function createChat(options: ChatOptions) {
         log.info("chat let a message pass", { where, why: spend.reason });
         return;
       }
-      return ask(message, where, startedAt, question, { why: followed, answeredLast, spokeAt });
+      return ask(message, where, startedAt, question, { why: followed, answeredLast, spokeAt, greeted: justGreeted });
     }
 
     const allowance = limits.take(message.author.id, message.channelId, startedAt);
@@ -202,27 +229,25 @@ export function createChat(options: ChatOptions) {
       if (allowance.notify) await reply(message, allowance.scope === "person" ? CHAT_TEXT.slowDown : CHAT_TEXT.busy);
       return;
     }
-    if (!question) {
-      await reply(message, CHAT_TEXT.hello(name));
-      return;
-    }
+    // A bare greeting never gets here; nothing to ask is nothing to answer.
+    if (!question) return;
     const spend = budget.spend(startedAt);
     if (!spend.ok) {
       log.info("chat resting", { where, reason: spend.reason, until: new Date(spend.until).toISOString() });
-      await reply(message, spend.reason === "daily" ? CHAT_TEXT.restingToday(name, siteUrl) : CHAT_TEXT.resting(name, siteUrl));
+      await reply(message, spend.reason === "daily" ? CHAT_TEXT.restingToday(name) : CHAT_TEXT.resting(name));
       return;
     }
 
     if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
-    return ask(message, where, startedAt, question);
+    return ask(message, where, startedAt, question, undefined, greeting);
   }
 
-  async function ask(message: Message, where: Where, startedAt: number, question: string, following?: Following): Promise<void> {
+  async function ask(message: Message, where: Where, startedAt: number, question: string, following?: Following, greeting?: Message): Promise<void> {
     const followed = following?.why;
     const name = message.client.user.displayName;
     const conversation = message.channelId;
     // What the channel said lately, when the bot reads it; the stored exchanges from before that.
-    const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => other.id !== message.id);
+    const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => other.id !== message.id && other.id !== greeting?.id);
     const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
     const said = [...turns.map((turn) => turn.answer), ...seen.filter((other) => other.self).map((other) => other.text)];
     const [site, repliedTo, named] = await Promise.all([
@@ -243,7 +268,7 @@ export function createChat(options: ChatOptions) {
       if (error.kind === "quota") {
         const until = budget.rest(error, now());
         log.warn("chat resting after a quota error", { until: new Date(until).toISOString(), daily: error.daily });
-        if (!followed) await reply(message, error.daily ? CHAT_TEXT.restingToday(name, siteUrl) : CHAT_TEXT.resting(name, siteUrl));
+        if (!followed) await reply(message, error.daily ? CHAT_TEXT.restingToday(name) : CHAT_TEXT.resting(name));
       } else if (!followed) {
         await reply(message, error.kind === "blocked" ? CHAT_TEXT.blocked : CHAT_TEXT.failed);
       }
@@ -299,18 +324,29 @@ export function createChat(options: ChatOptions) {
       if (message.author.bot || message.system || message.webhookId) return;
       // Without the message content intent, a message that isn't for the bot arrives without text.
       if (!where || !message.content) return;
-      if (!isForBot(message, where)) {
-        if (reads && where !== "dm") weighFollow(message, where);
+      const name = message.client.user.displayName.split(/\s+/)[0] ?? "";
+      const text = cleanQuestion(message.content, message.client.user.id);
+      const forBot = isForBot(message, where);
+      // A bare greeting to the bot waits for what its writer says next.
+      const pending = greetings.get(keyOf(message));
+      if (pending) {
+        clearTimeout(pending.timer);
+        greetings.delete(keyOf(message));
+      }
+      const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+      if ((forBot || callsBy(words, name.toLowerCase())) && greetsOnly(text, name)) {
+        greet(message, where);
         return;
       }
-      // Asked outright: a message of theirs still waiting is part of this.
-      clearTimeout(waiting.get(`${message.channelId}:${message.author.id}`));
-      waiting.delete(`${message.channelId}:${message.author.id}`);
+      // Right after a greeting, the next message is for the bot, mention or not.
+      const followed = forBot || pending ? undefined : reads && where !== "dm" ? weighFollow(message, where) : undefined;
+      if (!forBot && !pending && !followed) return;
       try {
-        await answer(message, where);
+        await answer(message, where, followed, pending?.message);
       } catch (error) {
-        log.error("chat failed", { where, error });
-        await reply(message, CHAT_TEXT.failed).catch(() => undefined);
+        log.error("chat failed", { where, followed, error });
+        // Nobody asked a message without a mention, so nobody hears of its failure.
+        if (!followed) await reply(message, CHAT_TEXT.failed).catch(() => undefined);
       }
     },
 
@@ -341,18 +377,18 @@ export function createChat(options: ChatOptions) {
 
     status: (): ChatStatus => budget.status(now()),
 
-    /** Waits for the messages without a mention that are waiting or being answered; for tests and the eval. */
+    /** Waits for bare greetings to be followed up or waved at; for tests and the eval. */
     async settled(): Promise<void> {
-      while (waiting.size > 0 || running.size > 0) {
+      while (greetings.size > 0 || running.size > 0) {
         await Promise.all(running);
-        if (waiting.size > 0) await new Promise((resolve) => setTimeout(resolve, settleMs + 1));
+        if (greetings.size > 0) await new Promise((resolve) => setTimeout(resolve, greetingMs + 1));
       }
     },
 
-    /** Drops the messages still waiting, when the chat stops. */
+    /** Drops the greetings still waiting, when the chat stops. */
     stop(): void {
-      for (const timer of waiting.values()) clearTimeout(timer);
-      waiting.clear();
+      for (const { timer } of greetings.values()) clearTimeout(timer);
+      greetings.clear();
     },
   };
 }

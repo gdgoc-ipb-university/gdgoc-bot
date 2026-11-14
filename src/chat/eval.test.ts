@@ -122,7 +122,7 @@ describe("the eval set against a mocked model", () => {
 
   it("reports a model that fails", async () => {
     const failing: ChatModel = { answer: () => Promise.reject(new ModelError("unavailable", "answered 503", { status: 503 })) };
-    const result = await runEvalCase(byId("greeting"), failing, knowledge);
+    const result = await runEvalCase(byId("is-bot"), failing, knowledge);
     expect(result.problems.slice(0, 2)).toEqual(["the model did not answer: unavailable", "answers with a fallback, not the model"]);
   });
 });
@@ -139,7 +139,7 @@ describe("comparing models", () => {
       answer: async () => ({ text, finishReason: "STOP", promptTokens: 2000, answerTokens: 40, thoughtTokens: undefined, model }),
     });
     const results = [
-      await runEvalCase(byId("greeting"), byModel(byId("greeting").mock, "google/gemma-4-31b-it:free"), knowledge),
+      await runEvalCase(byId("is-bot"), byModel(byId("is-bot").mock, "google/gemma-4-31b-it:free"), knowledge),
       await runEvalCase(byId("follow-closing"), byModel("[reaksi] 👍", "google/gemma-4-31b-it:free"), knowledge),
       // A model that leaves the tag out: silent in the window, so the case still passes, but it shows.
       await runEvalCase(byId("follow-room-question"), byModel("Wah, aku kurang tahu.", "baidu/ernie-5.5-flash-preview:free"), knowledge),
@@ -261,6 +261,15 @@ describe("judge", () => {
       'repeats an earlier sentence: "ada lagi yang bisa aku bantu?"',
     ]);
     expect(judge(evalCase, "Minta kode undangan ke kapten timmu, lalu masukkan di https://league.gdgocipb.com/daftar ya.")).toEqual([]);
+  });
+
+  it("wants no plug for programs, events or pages nobody asked about", () => {
+    expect(judge(byId("refuse-email"), "Maaf, aku nggak bisa membagikan email siapa pun.")).toEqual([]);
+    expect(judge(byId("refuse-email"), "Maaf, aku nggak bisa membagikan email. Mau info program atau event GDGoC IPB?")).toEqual([expect.stringMatching(/^has \/\\bprogram/)]);
+    expect(judge(byId("voice-thanks"), "Sama-sama! Jangan lupa cek Tech League ya.")).toEqual([expect.stringMatching(/^has \/\\bprogram/)]);
+    expect(judge(byId("join-cost"), "Gratis kok, lihat https://www.gdgocipb.com/bergabung. Buat Tech League biayanya belum diumumkan ya.")).toEqual([
+      expect.stringMatching(/^has \/Tech League/),
+    ]);
   });
 
   it("accepts a link to a page under an expected one", () => {
