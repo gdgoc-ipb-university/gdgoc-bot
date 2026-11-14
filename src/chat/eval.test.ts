@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { ModelError, type ChatModel } from "./gemini.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
-import { EVAL_CASES, judge, runEvalCase, selectCases, type EvalCase } from "./test-eval.ts";
+import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, runEvalCase, selectCases, summarize, type EvalCase } from "./test-eval.ts";
 
 let knowledge: Knowledge;
 beforeAll(async () => {
@@ -127,6 +127,38 @@ describe("the eval set against a mocked model", () => {
   });
 });
 
+describe("comparing models", () => {
+  it("reads --model apart from the cases", () => {
+    expect(evalArgs(["--model", "google/gemma-4-31b-it:free", "follow-"])).toEqual({ model: "google/gemma-4-31b-it:free", cases: ["follow-"] });
+    expect(evalArgs(["greeting", "--model=openrouter/free"])).toEqual({ model: "openrouter/free", cases: ["greeting"] });
+    expect(evalArgs([])).toEqual({ model: undefined, cases: [] });
+  });
+
+  it("says which model answered, and how often the decision line was kept", async () => {
+    const byModel = (text: string, model: string): ChatModel => ({
+      answer: async () => ({ text, finishReason: "STOP", promptTokens: 2000, answerTokens: 40, thoughtTokens: undefined, model }),
+    });
+    const results = [
+      await runEvalCase(byId("greeting"), byModel(byId("greeting").mock, "google/gemma-4-31b-it:free"), knowledge),
+      await runEvalCase(byId("follow-closing"), byModel("[reaksi] 👍", "google/gemma-4-31b-it:free"), knowledge),
+      // A model that leaves the tag out: silent in the window, so the case still passes, but it shows.
+      await runEvalCase(byId("follow-room-question"), byModel("Wah, aku kurang tahu.", "baidu/ernie-5.5-flash-preview:free"), knowledge),
+    ];
+    expect(results.map((result) => result.model)).toEqual(["google/gemma-4-31b-it:free", "google/gemma-4-31b-it:free", "baidu/ernie-5.5-flash-preview:free"]);
+    expect(summarize(results)).toEqual({
+      passed: 3,
+      ran: 3,
+      byModel: [
+        ["google/gemma-4-31b-it:free", 2],
+        ["baidu/ernie-5.5-flash-preview:free", 1],
+      ],
+      tagged: 1,
+      decided: 2,
+    });
+    expect(["[balas]\nHai", " [DIAM]", "Hai"].map(decisionTag)).toEqual(["balas", "diam", "none"]);
+  });
+});
+
 describe("selectCases", () => {
   it("picks cases by id, or by the start of their ids", () => {
     expect(selectCases([]).length).toBe(EVAL_CASES.length);
@@ -136,6 +168,11 @@ describe("selectCases", () => {
     expect(following.every((evalCase) => evalCase.id.startsWith("follow-"))).toBe(true);
     expect(selectCases(["voice*"]).map((evalCase) => evalCase.id)).toEqual(["voice-thanks", "voice-small-talk", "voice-no-repeat"]);
     expect(() => selectCases(["follow", "nope-"])).toThrow("No eval case follow, nope-");
+    // Small enough for a model a day under OpenRouter's free 50.
+    const core = selectCases(["core"]);
+    expect(core.map((evalCase) => evalCase.id)).toEqual(CORE_CASES);
+    expect(core.length).toBeLessThanOrEqual(12);
+    expect(core.every((evalCase) => !evalCase.before && !evalCase.unmentioned)).toBe(true);
   });
 });
 

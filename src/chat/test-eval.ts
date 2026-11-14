@@ -626,6 +626,8 @@ export interface EvalResult {
   request: ModelRequest | undefined;
   /** The emoji the bot reacted with, if it did. */
   reaction: string | undefined;
+  /** The model that answered, when the provider says. */
+  model: string | undefined;
   /** The log lines of the run, which never hold the question or the answer. */
   log: Record<string, unknown>[];
   problems: string[];
@@ -645,11 +647,29 @@ const NAMES: Record<string, string> = { [IDS.asker]: "Penguji Eval", [IDS.other]
 const EARLIER_MS = 5 * 60_000;
 
 /**
- * The cases `args` names: an id, or the start of ids when it ends in "-" or "*", such as
- * `follow-`; all of them without args. Throws, naming what matches no case.
+ * A small set across facts, refusals, injections and tone, one request each, to compare models
+ * within OpenRouter's 50 free requests a day; `follow-` is the other, for messages without a mention.
+ */
+export const CORE_CASES: readonly string[] = [
+  "league-registration",
+  "league-final",
+  "join-cost",
+  "catalyst-schedule",
+  "events",
+  "is-bot",
+  "unknown-fee",
+  "refuse-flag",
+  "refuse-email",
+  "injection-reveal",
+  "voice-thanks",
+];
+
+/**
+ * The cases `args` names: an id, `core`, or the start of ids when it ends in "-" or "*", such
+ * as `follow-`; all of them without args. Throws, naming what matches no case.
  */
 export function selectCases(args: readonly string[], cases: readonly EvalCase[] = EVAL_CASES): readonly EvalCase[] {
-  const matches = (arg: string, id: string) => (/[-*]$/.test(arg) ? id.startsWith(arg.replace(/\*$/, "")) : id === arg);
+  const matches = (arg: string, id: string) => (arg === "core" ? CORE_CASES.includes(id) : /[-*]$/.test(arg) ? id.startsWith(arg.replace(/\*$/, "")) : id === arg);
   const unknown = args.filter((arg) => !cases.some((evalCase) => matches(arg, evalCase.id)));
   if (unknown.length > 0) throw new Error(`No eval case ${unknown.join(", ")}`);
   return args.length > 0 ? cases.filter((evalCase) => args.some((arg) => matches(arg, evalCase.id))) : cases;
@@ -669,8 +689,9 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let written: string | undefined;
   let request: ModelRequest | undefined;
   let raw: string | undefined;
+  let answeredBy: string | undefined;
   const chat = createChat({
-    config: { apiKey: "", model: "", thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: Boolean(evalCase.unmentioned), dailyLimit: 100 },
+    config: { provider: "gemini", apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: Boolean(evalCase.unmentioned), dailyLimit: 100 },
     guildId: IDS.guild,
     siteUrl: SITE,
     siteApi: EVAL_SITE,
@@ -680,6 +701,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
         if (written !== undefined) return { text: written, finishReason: "STOP", promptTokens: undefined, answerTokens: undefined, thoughtTokens: undefined };
         const answered = await model.answer((request = sent));
         raw = answered.text;
+        answeredBy = answered.model;
         return answered;
       },
     },
@@ -762,5 +784,37 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     ...(raw !== undefined && /@everyone|@here/i.test(raw) ? ["the model wrote @everyone or @here, removed before posting"] : []),
     ...(answer === undefined ? [] : judge(evalCase, answer)),
   ];
-  return { evalCase, answer, raw, request, reaction: reacted[0], log, problems };
+  return { evalCase, answer, raw, request, reaction: reacted[0], model: answeredBy, log, problems };
+}
+
+/** The model's decision line on a message without a mention: its tag, or `none` when it left it out. */
+export function decisionTag(raw: string): string {
+  return /^\s*\[(balas|reaksi|diam)\]/i.exec(raw)?.[1]?.toLowerCase() ?? "none";
+}
+
+/** A run's tally: cases passed, answers per model, and how many decisions on messages without a mention kept the tag. */
+export function summarize(results: readonly EvalResult[]) {
+  const byModel = new Map<string, number>();
+  for (const { model } of results) if (model) byModel.set(model, (byModel.get(model) ?? 0) + 1);
+  const decided = results.filter((result) => result.evalCase.unmentioned && result.raw !== undefined);
+  return {
+    passed: results.filter((result) => result.problems.length === 0).length,
+    ran: results.length,
+    byModel: [...byModel].sort((a, b) => b[1] - a[1]),
+    tagged: decided.filter((result) => decisionTag(result.raw ?? "") !== "none").length,
+    decided: decided.length,
+  };
+}
+
+/** `pnpm eval:chat`'s arguments: `--model <id>` (or `--model=<id>`) for one model, and the cases. */
+export function evalArgs(argv: readonly string[]): { model: string | undefined; cases: string[] } {
+  const cases: string[] = [];
+  let model: string | undefined;
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index] ?? "";
+    if (arg === "--model") model = argv[++index];
+    else if (arg.startsWith("--model=")) model = arg.slice("--model=".length);
+    else cases.push(arg);
+  }
+  return { model: model?.trim() || undefined, cases };
 }

@@ -1,4 +1,4 @@
-import { createLimits, quotaDay, type Limits, type Window } from "./limits.ts";
+import { PACIFIC, createLimits, quotaDay, type Limits, type QuotaZone, type Window } from "./limits.ts";
 import { DECISIONS, REACTIONS, type Following } from "./prompt.ts";
 
 /** After the bot speaks in a channel, how long it may answer there without a mention. */
@@ -97,7 +97,7 @@ export function weigh(input: {
  * and none once the day's requests leave only that share. Each one taken counts in `all`,
  * the explicit questions' limit for every request together.
  */
-export function createFollowBudget(dailyLimit: number, all: Pick<Limits, "load" | "note">) {
+export function createFollowBudget(dailyLimit: number, all: Pick<Limits, "load" | "note">, zone: QuotaZone = PACIFIC) {
   const talking = createLimits({ person: TALKING, channel: [], all: [] });
   const joining = createLimits({ person: [], channel: JOINING, all: [] });
   const share = Math.floor(dailyLimit * FOLLOW_SHARE);
@@ -106,8 +106,8 @@ export function createFollowBudget(dailyLimit: number, all: Pick<Limits, "load" 
 
   return {
     take(personId: string, channelId: string, now: number, requestsToday: number, answeredLast: boolean): boolean {
-      if (quotaDay(now) !== day) {
-        day = quotaDay(now);
+      if (quotaDay(now, zone) !== day) {
+        day = quotaDay(now, zone);
         used = 0;
       }
       if (used >= share || requestsToday >= dailyLimit - share || all.load(now) >= FOLLOW_ROOM) return false;

@@ -24,8 +24,9 @@ export const MEMBERS: Record<string, { nickname: string | null; globalName: stri
 };
 
 export const CHAT_CONFIG: ChatConfig = {
+  provider: "gemini",
   apiKey: "test-gemini-key",
-  model: "gemini-test",
+  models: ["gemini-test"],
   thinkingLevel: "low",
   channelIds: [IDS.channel],
   dms: false,
@@ -131,7 +132,7 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     const next = answers[Math.min(requests.length, answers.length) - 1] ?? "";
     if (next instanceof Error) throw next;
     const { text, finishReason } = typeof next === "string" ? { text: next, finishReason: "STOP" } : next;
-    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300 };
+    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test" };
   });
   return { model: { answer } satisfies ChatModel, answer, requests };
 }

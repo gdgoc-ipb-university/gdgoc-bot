@@ -28,3 +28,4 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0005](0005-chat-on-gemini-free-tier.md) | The chat runs on Gemini 3.5 Flash-Lite, on AI Studio's free tier | 2026-11-12 |
 | [0006](0006-chat-thinks-at-a-low-level.md) | The chat thinks at Gemini's low level before it answers | 2026-11-13 |
 | [0007](0007-chat-names-people-and-reads-its-channels.md) | The chat names people by display name, and reads its chat channels | 2026-11-13 |
+| [0008](0008-chat-on-openrouter-free-models.md) | The chat answers through OpenRouter's free models | 2026-11-13 |

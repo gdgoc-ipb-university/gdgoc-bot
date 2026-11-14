@@ -1,6 +1,6 @@
 # 0005. The chat runs on Gemini 3.5 Flash-Lite, on AI Studio's free tier
 
-- Status: Accepted; superseded in part by [0007](0007-chat-names-people-and-reads-its-channels.md) (display names, and reading the chat channels)
+- Status: Accepted; superseded in part by [0007](0007-chat-names-people-and-reads-its-channels.md) (display names, and reading the chat channels) and [0008](0008-chat-on-openrouter-free-models.md) (the provider, the model and the budget)
 - Date: 2026-11-12
 - Links: #6 (comments of 12 November 2026), decided by Aldio (Web Tech); E12 (#1); `/privasi` in gdgoc-ipb-university/gdgoc-web#260
 
