@@ -81,6 +81,7 @@ The bot writes one JSON object per line to stdout, which journald keeps on the V
 | `/ping` | Everyone | Answers only the caller with the gateway latency and the round trip of the reply |
 | `/umumkan` | Staff: Manage Server or a role in `STAFF_ROLE_IDS` | Posts a message as the bot in a chosen channel, after a private preview |
 | `/jeda` | Staff | Pauses the automatic announcements and reminders in a channel or in every channel, or ends the pause |
+| `/status` | Staff | Answers only the caller with how the bot is doing: uptime, the chat's day, what is paused and the last errors |
 | `/event` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Shows the next three events from the site, to the whole channel once the switch is on |
 | `/tugas` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with the open tasks and their deadlines |
 | `/profil` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with a link to Profil on the site, and how to connect Discord there for a caller without the Member role |
@@ -128,6 +129,17 @@ Every staff action is logged: who did what, and where. The bot's log has it as i
 - **Every channel.** A channel stays paused while every channel is, also once its own pause ends; the answer says so.
 - **Kept.** Pauses live in the [store](#store), so they outlast a restart or a release. While announcements and reminders are off, there is nothing to pause, and the command says so.
 - **Log.** Starting and ending a pause go to the [staff log](#staff-commands): `announcements paused` and `announcements resumed` with the staff member's id and the channel (`scope`, `all` for every channel), and in the channel "@staff menjeda pengumuman dan pengingat di #channel".
+
+### `/status`
+
+`/status` answers only the caller with how the bot is doing, read at that moment ([`src/commands/status.ts`](src/commands/status.ts)):
+
+- **Bot.** How long it has been running, and the gateway ping.
+- **Chat.** The provider; today's requests against `CHAT_DAILY_LIMIT`, in the provider's quota day; quota errors today; whether it is resting, and until when; and the model that answered last since the start. The chat runs on free models ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)), so there is no spend to show.
+- **Announcements and reminders.** Whether each is on, and what is [paused](#jeda), since when and by whom.
+- **Errors.** The last five error events since the start, the newest first: the time, the log event and the error's class. They're kept in memory only, and never hold a message, a value or a URL; the bot's log has the details.
+
+It only reads, so it isn't posted to the staff log; the bot's log has it as `command answered`, as every command.
 
 ## Posts
 
