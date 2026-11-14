@@ -6,6 +6,7 @@ import { createJeda } from "./jeda.ts";
 import { ping } from "./ping.ts";
 import { createProfil } from "./profil.ts";
 import { createStaffLog } from "./staff.ts";
+import { createStatus, type BotStatus } from "./status.ts";
 import { createTugas } from "./tugas.ts";
 import type { Command } from "./types.ts";
 import { createUmumkan } from "./umumkan.ts";
@@ -18,6 +19,8 @@ export interface StaffContext {
   store?: Store | undefined;
   /** Polls the site now, so posts held for a pause that ended go out. */
   wakeAnnouncements?: () => void;
+  /** How the bot is doing, for /status; the bot always gives it. */
+  status?: () => BotStatus;
 }
 
 /**
@@ -35,6 +38,7 @@ export function createCommands(
     ping,
     createUmumkan(staff),
     createJeda({ ...staff, store: context.store, wake: context.wakeAnnouncements }),
+    ...(context.status ? [createStatus({ read: context.status, staffRoleIds: config.staffRoleIds })] : []),
     createProfil({ ...member, memberRoleId: config.memberRoleId }),
     ...(siteApi ? [createEvent({ ...member, siteApi }), createTugas({ ...member, siteApi })] : []),
   ];
