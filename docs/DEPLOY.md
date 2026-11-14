@@ -91,7 +91,7 @@ Then fill in `~/credentials/gdgoc-bot/env` with an editor, one `NAME=value` per 
 - `RULES_CHANNEL_ID=1570045531567300641`: `#「📰」rules`, for the rules post.
 - `WELCOME_CHANNEL_ID=1570108793042378853`: `#「📢」announcements`, for the welcome post.
 - `PERKENALAN_CHANNEL_ID=1570366885113892884`: `#「👋」perkenalan`, for the introduction template. The pinned template already there was posted as the bot, so the first start finds it by its first title, edits it in place and uploads the banner once more; it stays pinned.
-- `STAFF_LOG_CHANNEL_ID`: optional, a staff-only channel where `/umumkan` sends are logged too. Leave it out to keep them in the journal only.
+- `STAFF_LOG_CHANNEL_ID`: `#moderation-announcements` in Orang Dalam, where AutoMod alerts already go (decided on #7, 14 November 2026), so every staff action is logged there too. Leave it out to keep them in the journal only.
 - `STAFF_ROLE_IDS`: the Core Team role's id, so organizers can use the staff commands without Manage Server (decided on #7, 14 November 2026). Add BoD's role, comma-separated, once the site syncs it (gdgoc-ipb-university/gdgoc-web#243), and restart. Leave it out to keep the staff commands for Manage Server only.
 - `MEMBER_COMMANDS_PUBLIC`: leave it out, or `false`, while `SITE_API_URL` is the development deployment's, so `/event`, `/tugas` and `/profil` stay with Manage Server and staging data never reaches the whole server. Set `true` once the bot reads production.
 - `MEMBER_ROLE_ID=1570125291073048617`: "Member Team", the role the site manages, for `/profil`.
