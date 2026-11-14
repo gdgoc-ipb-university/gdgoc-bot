@@ -7,7 +7,7 @@ import { createLogger } from "../log.ts";
 import { COLORS } from "../posts/render.ts";
 import { SiteApiError, type SiteTask } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
-import { openStore, type Store } from "../store/store.ts";
+import { EVERY_CHANNEL, openStore, type Store } from "../store/store.ts";
 import { HOUR_MS as HOUR, sendDueReminders, syncReminders, timeLeft, type RemindTargets } from "./reminders.ts";
 
 const TASKS = "300000000000000002";
@@ -229,6 +229,40 @@ describe("reminders", () => {
     await tick();
     expect(channel(TASKS).send).toHaveBeenCalledTimes(2);
     expect(logged("reminder sent")).toHaveLength(1);
+  });
+
+  it("skips a reminder that comes due while its channel is paused, and sends the next once the pause ends", async () => {
+    const { siteApi, tick, at, channel, store, logged } = setup({ tasks: [task(), task({ id: "task-2", cohort: CATALYST })] });
+    siteApi.cohorts.mockResolvedValue({ cohorts: [{ ...EXAMPLE.cohort, discordChannelId: COHORT }], serverTime: SERVER_TIME });
+    const pause = (scope: string) => store.pause({ scope, pausedBy: "200000000000000001", pausedAt: DUE - 25 * HOUR });
+    await tick();
+    pause(TASKS);
+    at(DUE - 24 * HOUR);
+    await tick();
+    expect(channel(TASKS).send).not.toHaveBeenCalled();
+    expect(channel(COHORT).send).toHaveBeenCalledOnce();
+    expect(store.reminder(EXAMPLE.task.id, 24, DUE)?.state).toBe("skipped");
+    expect(logged("reminder skipped: its channel is paused")).toEqual([expect.objectContaining({ taskId: EXAMPLE.task.id, hoursBefore: 24, channelId: TASKS })]);
+
+    // Not sent late once the pause ends.
+    store.endPauses(TASKS);
+    await tick();
+    expect(channel(TASKS).send).not.toHaveBeenCalled();
+    at(DUE - 2 * HOUR);
+    await tick();
+    expect(channel(TASKS).send).toHaveBeenCalledOnce();
+  });
+
+  it("skips every channel's reminders while every channel is paused", async () => {
+    const { siteApi, tick, at, channel, store } = setup({ tasks: [task(), task({ id: "task-2", cohort: CATALYST })] });
+    siteApi.cohorts.mockResolvedValue({ cohorts: [{ ...EXAMPLE.cohort, discordChannelId: COHORT }], serverTime: SERVER_TIME });
+    await tick();
+    store.pause({ scope: EVERY_CHANNEL, pausedBy: "200000000000000001", pausedAt: DUE - 25 * HOUR });
+    at(DUE - 24 * HOUR);
+    await tick();
+    expect(channel(TASKS).send).not.toHaveBeenCalled();
+    expect(channel(COHORT).send).not.toHaveBeenCalled();
+    expect(store.pendingReminders().map((reminder) => reminder.hoursBefore)).toEqual([2, 2]);
   });
 
   it("leaves the schedule as it was when the site fails", async () => {
