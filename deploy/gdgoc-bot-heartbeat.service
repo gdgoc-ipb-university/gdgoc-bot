@@ -1,0 +1,14 @@
+# Pushes the bot's health to an Uptime Kuma push monitor; started by gdgoc-bot-heartbeat.timer.
+# Copied to ~/.config/systemd/user/; setup: docs/DEPLOY.md.
+[Unit]
+Description=Push the GDGoC IPB Discord bot's health to Uptime Kuma
+Documentation=https://github.com/gdgoc-ipb-university/gdgoc-bot/blob/main/docs/DEPLOY.md
+
+[Service]
+Type=oneshot
+# The push URL is a secret, kept in its own 0600 file, not in this unit or the bot's
+# environment file. Without the file, each run logs one line and pushes nothing.
+Environment=HEARTBEAT_URL_FILE=%h/credentials/gdgoc-bot/heartbeat
+ExecStart=%h/gdgoc-bot/deploy/heartbeat.sh
+TimeoutStartSec=30s
+NoNewPrivileges=yes
