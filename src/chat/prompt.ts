@@ -147,6 +147,8 @@ export function buildRequest(input: PromptInput): ModelRequest {
   const replied = input.repliedTo ? `${fence("dibalas", input.repliedTo, input.repliedFrom ? { dari: input.repliedFrom } : {})}\n` : "";
   waiting.push(replied + fence("pesan", input.question, { dari: input.asker, sekarang: "ya" }));
   // The last thing the model reads before it decides, so the tag isn't forgotten.
+  // In otomatis, the last thing it reads before it answers, so a lasting fact isn't missed (#100).
+  if (input.memory?.mode === "otomatis") waiting.push("(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru.)");
   if (input.decides) waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply}, ${DECISIONS.react}, atau ${DECISIONS.silent}.)`);
   turns.push({ role: "user", text: waiting.join("\n") });
   const stable = stableInstructions(input);
@@ -275,7 +277,7 @@ const MEMORY_MODES: Record<NoteMode, string> = {
   mati: 'mati. Jangan pakai update_note, kecuali dia sendiri jelas memintamu mengingat sesuatu tentang dirinya, misalnya "ingat ya, aku …": itu tanda dia setuju.',
   manual: "manual. Pakai update_note hanya kalau dia memintamu mengingat atau melupakan sesuatu.",
   otomatis:
-    "otomatis. Pakai update_note juga tanpa diminta, kalau dia menceritakan hal tentang dirinya yang bertahan lama dan berguna untuk menjawabnya nanti, atau kalau isi catatannya sudah tidak benar. Jangan mencatat obrolan sesaat atau pertanyaan biasa.",
+    "otomatis. Dia sudah setuju kamu mencatat sendiri. Setiap kali dia menceritakan hal tentang dirinya yang bertahan lama, misalnya track-nya, proyek yang sedang dia kerjakan dan teknologinya, timnya, atau gaya jawaban yang dia mau, pakai update_note di jawaban ini juga, tanpa menunggu diminta, dan tambahkan ke catatan yang ada. Juga kalau isi catatannya sudah tidak benar. Jangan mencatat pertanyaan biasa atau obrolan sesaat.",
 };
 
 /** The asker's mode and note, fenced as data. */

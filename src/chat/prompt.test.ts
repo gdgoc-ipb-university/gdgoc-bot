@@ -211,11 +211,13 @@ describe("buildRequest", () => {
     expect(stable).toContain("baris berawalan [DM] boleh kamu pakai untuk memahami pertanyaannya, tapi jangan sebutkan isinya");
     expect(stable).not.toContain("Track Web");
     expect(stable).toContain("kamu menyimpan satu catatan singkat tentang dirinya sampai 90 hari setelah dia terakhir ngobrol denganmu");
-    expect(current).toContain("Memori orang yang bertanya: mode otomatis. Pakai update_note juga tanpa diminta");
+    expect(current).toContain("Memori orang yang bertanya: mode otomatis. Dia sudah setuju kamu mencatat sendiri.");
     expect(current).toContain("Percakapan ini di channel umum.\n<catatan>\nTrack Web.\n[DM] Lagi bikin portofolio.\n</catatan>");
     const off = buildRequest({ ...INPUT, memory: { mode: "mati", note: undefined, dm: true } }).system;
     expect(off).toContain('mode mati. Jangan pakai update_note, kecuali dia sendiri jelas memintamu mengingat sesuatu tentang dirinya');
     expect(off).toContain("Percakapan ini DM.\nBelum ada catatan.");
+    expect(request.turns.at(-1)?.text).toMatch(/\(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru\.\)$/);
+    expect(buildRequest({ ...INPUT, memory: { mode: "manual", note: undefined, dm: false } }).turns.at(-1)?.text).not.toContain("Memori otomatis");
     expect(buildRequest(INPUT).noteTool).toBeUndefined();
     expect(buildRequest(INPUT).system).not.toContain("update_note");
   });
