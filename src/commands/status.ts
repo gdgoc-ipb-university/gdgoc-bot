@@ -25,7 +25,7 @@ export interface BotStatus {
   errors: readonly ErrorEvent[];
 }
 
-const PROVIDERS: Record<ChatProvider, string> = { openrouter: "OpenRouter", gemini: "Gemini" };
+const PROVIDERS: Record<ChatProvider, string> = { anthropic: "Anthropic", openrouter: "OpenRouter", gemini: "Gemini" };
 const onOff = (on: boolean) => (on ? "nyala" : "mati");
 
 export const STATUS_TEXT = {

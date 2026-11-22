@@ -83,9 +83,50 @@ export function createLimits(limits: Record<LimitScope, readonly Window[]> = LIM
 
 export type Limits = ReturnType<typeof createLimits>;
 
-/** Where a provider's daily quota resets at midnight: Google's in Pacific time, OpenRouter's in UTC. */
-export type QuotaZone = "America/Los_Angeles" | "UTC";
+/**
+ * Requests per person per quota day, `CHAT_USER_DAILY_LIMIT`, with a mention or without. In
+ * memory only, like the windows: a restart forgets it, and `CHAT_DAILY_LIMIT` still holds.
+ */
+export function createPersonDaily(max: number, zone: QuotaZone = PACIFIC) {
+  let day = "";
+  const counts = new Map<string, number>();
+  const told = new Set<string>();
+  const roll = (now: number) => {
+    const today = quotaDay(now, zone);
+    if (today === day) return;
+    day = today;
+    counts.clear();
+    told.clear();
+  };
+
+  return {
+    /** Whether this person may still cause a request today. */
+    allows(personId: string, now: number): boolean {
+      roll(now);
+      return (counts.get(personId) ?? 0) < max;
+    },
+    /** True once a day per person: whether to tell them they've had today's. */
+    tell(personId: string, now: number): boolean {
+      roll(now);
+      if (told.has(personId)) return false;
+      told.add(personId);
+      return true;
+    },
+    /** Counts a request that was sent for them. */
+    count(personId: string, now: number): void {
+      roll(now);
+      counts.set(personId, (counts.get(personId) ?? 0) + 1);
+    },
+  };
+}
+
+/**
+ * Where a provider's daily quota resets at midnight: Google's in Pacific time, OpenRouter's in
+ * UTC. Anthropic has none, so the chat's own cap counts the day in WIB, the members' day.
+ */
+export type QuotaZone = "America/Los_Angeles" | "UTC" | "Asia/Jakarta";
 export const PACIFIC: QuotaZone = "America/Los_Angeles";
+export const WIB: QuotaZone = "Asia/Jakarta";
 
 const DAYS = new Map<QuotaZone, Intl.DateTimeFormat>();
 
@@ -98,7 +139,7 @@ export function quotaDay(now: number, zone: QuotaZone = PACIFIC): string {
 
 const HOUR = 60 * 60_000;
 
-/** When the next quota day starts. Midnight in both zones is always on the hour, also across daylight saving time. */
+/** When the next quota day starts. Midnight in every zone is always on the hour, also across daylight saving time. */
 export function nextQuotaDay(now: number, zone: QuotaZone = PACIFIC): number {
   const today = quotaDay(now, zone);
   let at = Math.ceil((now + 1) / HOUR) * HOUR;

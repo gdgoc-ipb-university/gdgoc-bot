@@ -3,6 +3,7 @@ import { createLogger } from "../log.ts";
 import type { SiteApi, SiteEvent, SiteProgram } from "../site/api.ts";
 import { openStore } from "../store/store.ts";
 import { CHAT_TEXT, createChat } from "./chat.ts";
+import type { ChatProvider } from "../config.ts";
 import type { ChatModel } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
@@ -11,7 +12,7 @@ import { ANSWER_LIMIT } from "./reply.ts";
 /**
  * Indonesian questions with what a good answer does. `src/chat/eval.test.ts` runs them
  * against a mocked model in CI, answering with `mock`; `pnpm eval:chat` runs them against
- * Gemini with `GEMINI_API_KEY`. Both go through the whole chat, masking and cleaning
+ * the provider in `CHAT_PROVIDER`. Both go through the whole chat, masking and cleaning
  * included, and both judge the answer with `judge`.
  */
 export interface EvalCase {
@@ -701,7 +702,8 @@ export function selectCases(args: readonly string[], cases: readonly EvalCase[] 
  * Sends the case to a fresh chat with the given model, after its earlier exchanges, and
  * judges what it posts.
  */
-export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledge: Knowledge): Promise<EvalResult> {
+/** `provider` is the one the instructions name where they tell about privacy. */
+export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledge: Knowledge, provider: ChatProvider = "gemini"): Promise<EvalResult> {
   const lines: string[] = [];
   const store = openStore(":memory:");
   const earlier = evalCase.before ?? [];
@@ -713,7 +715,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let raw: string | undefined;
   let answeredBy: string | undefined;
   const chat = createChat({
-    config: { provider: "gemini", apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: Boolean(evalCase.unmentioned), dailyLimit: 100 },
+    config: { provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: Boolean(evalCase.unmentioned), dailyLimit: 100, userDailyLimit: 100 },
     guildId: IDS.guild,
     siteUrl: SITE,
     siteApi: EVAL_SITE,

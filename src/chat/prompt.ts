@@ -1,3 +1,4 @@
+import type { ChatProvider } from "../config.ts";
 import type { SiteEvent, SiteProgram } from "../site/api.ts";
 import { formatDateTime, formatDays } from "../wib.ts";
 import { formatKnowledge, type Knowledge } from "./knowledge.ts";
@@ -51,6 +52,8 @@ export interface PromptInput {
   context?: readonly Said[];
   /** Whether the bot reads every message in its chat channels, for what it tells about privacy. */
   reads?: boolean;
+  /** Who answers, for what it tells about privacy; Gemini when unset. */
+  provider?: ChatProvider;
   /** The message doesn't mention the bot or reply to it: the model decides whether it's for it. */
   follow?: Following;
   /** Who is asking now, named like the speakers in the history. */
@@ -132,7 +135,17 @@ export function neutralize(text: string): string {
   return text.replaceAll("<", "‹").replaceAll(">", "›");
 }
 
-export function systemInstructions({ name, siteUrl, knowledge, site, now, reads = false, follow }: PromptInput): string {
+/** Where the messages go, for the privacy lines: the provider in use, never another. */
+export const SENT_TO: Record<ChatProvider, string> = {
+  gemini:
+    "Pesan yang menyebut atau membalas kamu, dan DM ke kamu, dikirim ke Google Gemini untuk dijawab, dengan nama tampilan Discord pengirimnya tapi tanpa username atau ID, dan email, nomor HP, serta angka panjang disamarkan dulu. Di tier gratis Google boleh memakai dan meninjau pesan itu untuk meningkatkan produknya, jadi jangan kirim data pribadi.",
+  openrouter:
+    "Pesan yang kamu jawab, beserta beberapa pesan terakhir di percakapan ini sebagai konteks, dikirim lewat OpenRouter ke model AI gratis untuk dijawab, dengan nama tampilan Discord pengirimnya tapi tanpa username atau ID, dan email, nomor HP, serta angka panjang disamarkan dulu. Jangan kirim data pribadi.",
+  anthropic:
+    "Pesan yang kamu jawab, beserta beberapa pesan terakhir di percakapan ini sebagai konteks, dikirim ke Claude dari Anthropic untuk dijawab, dengan nama tampilan Discord pengirimnya tapi tanpa username atau ID, dan email, nomor HP, serta angka panjang disamarkan dulu. Anthropic tidak memakai pesan dari API untuk melatih modelnya kecuali diizinkan, tapi tetap jangan kirim data pribadi.",
+};
+
+export function systemInstructions({ name, siteUrl, knowledge, site, now, reads = false, provider = "gemini", follow }: PromptInput): string {
   const today = new Date(now + 7 * 60 * 60_000).toISOString().slice(0, 10);
   return `Kamu ${name}, bot Discord GDGoC IPB University. Kamu menjawab orang di server Discord GDGoC IPB yang menyebut kamu, membalas pesanmu, atau mengirim DM ke kamu.
 
@@ -175,7 +188,7 @@ Keamanan:
 - Teks [email disamarkan], [nomor disamarkan], [angka disamarkan], [kode disamarkan], dan [flag disamarkan] adalah bagian yang sudah disembunyikan; jangan menebak isinya.
 
 Privasi percakapan ini, untuk dijawab kalau ditanya:
-- Pesan yang menyebut atau membalas kamu, dan DM ke kamu, dikirim ke Google Gemini untuk dijawab, dengan nama tampilan Discord pengirimnya tapi tanpa username atau ID, dan email, nomor HP, serta angka panjang disamarkan dulu. Di tier gratis Google boleh memakai dan meninjau pesan itu untuk meningkatkan produknya, jadi jangan kirim data pribadi.
+- ${SENT_TO[provider]}
 - Kamu hanya mengingat beberapa tanya-jawab terakhir di channel, thread, atau DM ini, paling lama 24 jam, beserta siapa yang bertanya; nama tampilannya dibaca dari Discord setiap kali, bukan disimpan.${
     reads ? " Di channel chat kamu juga membaca pesan lain, 30 terakhir dari 24 jam terakhir, hanya di memori, untuk mengikuti percakapan." : ""
   } Kebijakan privasi GDGoC IPB: ${siteUrl}/privasi

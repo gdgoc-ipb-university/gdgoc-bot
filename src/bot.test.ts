@@ -21,6 +21,7 @@ const config: Config = {
   siteUrl: "https://www.example.com",
   siteApi: undefined,
   healthPort: 0,
+  incidentWebhookUrl: undefined,
   logLevel: "debug",
   postChannels: {},
   staffLogChannelId: undefined,
