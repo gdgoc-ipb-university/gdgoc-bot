@@ -41,8 +41,8 @@ function message(extra: Partial<Anthropic.Message>): Anthropic.Message {
 }
 
 /** The SDK's own error for a status, as it throws one: the subclass, the body and the headers. */
-function apiError(status: number, type: string, headers: Record<string, string> = {}, details?: Record<string, unknown>) {
-  const body = { type: "error", error: { type, message: "Your message 'Kapan final Tech League?' could not be processed", ...(details ? { details } : {}) } };
+function apiError(status: number, type: string, headers: Record<string, string> = {}, details?: Record<string, unknown>, message = "Your message 'Kapan final Tech League?' could not be processed") {
+  const body = { type: "error", error: { type, message, ...(details ? { details } : {}) } };
   return Anthropic.APIError.generate(status, body, undefined, new Headers(headers));
 }
 
@@ -150,6 +150,15 @@ describe("createAnthropic", () => {
     expect(await failure(setup(apiError(403, "permission_error")).model.answer(REQUEST))).toMatchObject({ kind: "unauthorized" });
     expect(await failure(setup(apiError(404, "not_found_error")).model.answer(REQUEST))).toMatchObject({ kind: "request", status: 404 });
     expect(await failure(setup(apiError(400, "invalid_request_error")).model.answer(REQUEST))).toMatchObject({ kind: "request" });
+  });
+
+  it("rests for the day at a spend limit the chapter set, which Anthropic answers with a 400", async () => {
+    const own = apiError(400, "invalid_request_error", {}, undefined, "You have reached your specified API usage limits. You will regain access on 2026-12-01 at 00:00 UTC.");
+    expect(await failure(setup(own).model.answer(REQUEST))).toMatchObject({ kind: "quota", daily: true, status: 400 });
+    const workspace = apiError(400, "invalid_request_error", {}, undefined, "You have reached your specified workspace API usage limits. You will regain access on 2026-12-01 at 00:00 UTC.");
+    expect(await failure(setup(workspace).model.answer(REQUEST))).toMatchObject({ kind: "quota", daily: true });
+    const credits = apiError(400, "invalid_request_error", {}, undefined, "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.");
+    expect(await failure(setup(credits).model.answer(REQUEST))).toMatchObject({ kind: "quota", daily: true });
   });
 
   it("lets a bug that isn't the SDK's error through as it is", async () => {

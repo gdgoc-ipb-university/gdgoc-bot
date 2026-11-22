@@ -81,18 +81,44 @@ export function failure(error: InstanceType<typeof Anthropic.AnthropicError>): M
   const answered = { ...extra, status: typeof status === "number" ? status : undefined };
   const detail = `answered ${answered.status ?? "an error"}${type}`;
 
+  // Out of credits or over a spend limit: nothing answers until someone acts, so rest for the day rather than ask again and again.
+  if (isBilling(error)) return new ModelError("quota", detail, { ...answered, daily: true });
   if (error instanceof Anthropic.RateLimitError) {
-    // A monthly spend limit doesn't pass in a minute: rest for the day rather than ask again and again.
-    if (errorCode(error.error) === "enforced_spend_limit_reached") return new ModelError("quota", detail, { ...answered, daily: true });
     const seconds = Number(error.headers.get("retry-after"));
     return new ModelError("quota", detail, { ...answered, retryAfterMs: seconds > 0 ? seconds * 1000 : undefined });
   }
-  // Out of credits: nothing answers until someone adds more.
-  if (error instanceof Anthropic.PaymentRequiredError) return new ModelError("quota", detail, { ...answered, daily: true });
   if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) return new ModelError("unauthorized", detail, answered);
   if (error instanceof Anthropic.RequestTimeoutError || error instanceof Anthropic.GatewayTimeoutError) return new ModelError("timeout", detail, answered);
   if (error instanceof Anthropic.InternalServerError) return new ModelError("unavailable", detail, answered);
   return new ModelError("request", detail, answered);
+}
+
+/** Spend limits whose 429 carries no `retry-after` and fails until someone acts ([rate limits](https://platform.claude.com/docs/en/api/rate-limits)). */
+const SPEND_LIMIT_CODES = new Set(["enforced_spend_limit_reached", "contract_spend_limit_reached"]);
+
+/**
+ * Whether Anthropic won't bill the request ([errors](https://platform.claude.com/docs/en/api/errors)):
+ * a 402 `billing_error`; a 429 for the tier's or the contract's spend limit, told apart by
+ * `error.details.error_code`; or a 400 `invalid_request_error` for a spend limit the chapter
+ * set itself, which Anthropic's docs tell apart only by the message's start, "You have
+ * reached your specified (workspace) API usage limits". An account out of prepaid credits
+ * is told "Your credit balance is too low to access the Anthropic API"; the docs don't give
+ * its status, so it is matched on the message alone. Nothing else is read from the message.
+ */
+function isBilling(error: InstanceType<typeof Anthropic.AnthropicError>): boolean {
+  if (!(error instanceof Anthropic.APIError)) return false;
+  if (error instanceof Anthropic.PaymentRequiredError) return true;
+  const code = errorCode(error.error);
+  if (code && SPEND_LIMIT_CODES.has(code)) return true;
+  const message = errorMessage(error.error) ?? "";
+  if (error instanceof Anthropic.BadRequestError && message.startsWith("You have reached your specified")) return true;
+  return message.startsWith("Your credit balance is too low");
+}
+
+/** `error.message` of Anthropic's error body, `{ type: "error", error: { type, message, details } }`. */
+function errorMessage(body: unknown): string | undefined {
+  const inner = isRecord(body) && isRecord(body.error) ? body.error : undefined;
+  return inner && typeof inner.message === "string" ? inner.message : undefined;
 }
 
 /** `error.details.error_code` of Anthropic's error body, `{ type: "error", error: { type, message, details } }`. */
