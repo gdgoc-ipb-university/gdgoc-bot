@@ -132,7 +132,7 @@ export function createChat(options: ChatOptions) {
     if (!reads || !where || where === "dm" || message.system || message.webhookId) return false;
     const self = message.author.id === message.client.user.id;
     if (message.author.bot && !self) return false;
-    const text = cleanQuestion(message.content, message.client.user.id);
+    const text = textOf(message);
     if (!text) return false;
     buffer.add(message.channelId, {
       id: message.id,
@@ -189,6 +189,13 @@ export function createChat(options: ChatOptions) {
     return channel.isThread() && channel.parentId && config.channelIds.includes(channel.parentId) ? "thread" : undefined;
   }
 
+  /** The message as the model may see it, without the bot's own role: mentioning it is mentioning the bot. */
+  function textOf(message: Message): string {
+    const roles = [...message.mentions.roles.values()].filter((role) => role.tags?.botId === message.client.user.id);
+    const content = roles.reduce((text, role) => text.replaceAll(`<@&${role.id}>`, " "), message.content);
+    return cleanQuestion(content, message.client.user.id);
+  }
+
   /** Whether the message mentions the bot's own managed role, which Discord offers when someone types its name. */
   function mentionsBotRole(message: Message): boolean {
     const botId = message.client.user.id;
@@ -201,8 +208,13 @@ export function createChat(options: ChatOptions) {
     return where === "dm" || message.mentions.users.has(botId) || message.mentions.repliedUser?.id === botId || mentionsBotRole(message);
   }
 
+  /** Posts a reply. In a channel it reads, the reply joins what it remembers at once, rather than when Discord sends it back. */
   async function reply(message: Message, content: string): Promise<void> {
-    await message.reply({ content, allowedMentions: { parse: [], repliedUser: false }, flags: MessageFlags.SuppressEmbeds, failIfNotExists: false });
+    const posted: unknown = await message.reply({ content, allowedMentions: { parse: [], repliedUser: false }, flags: MessageFlags.SuppressEmbeds, failIfNotExists: false });
+    const id = typeof posted === "object" && posted !== null && "id" in posted && typeof posted.id === "string" ? posted.id : undefined;
+    if (!reads || !id || message.channel.type === ChannelType.DM) return;
+    const text = cleanQuestion(content, message.client.user.id);
+    if (text) buffer.add(message.channelId, { id, author: message.client.user.id, self: true, at: now(), replyTo: message.id, text });
   }
 
   async function readSite(): Promise<SiteData | undefined> {
@@ -337,11 +349,16 @@ export function createChat(options: ChatOptions) {
     return true;
   }
 
-  /** The writer's burst that a new message may join: one being posted is waited for first, and one at `BURST_LIMIT` is full. */
+  /**
+   * The writer's burst that a new message may join. One being posted, or full at
+   * `BURST_LIMIT`, is waited for first, so the next starts only once it has answered and its
+   * exchange is kept.
+   */
   async function joinable(key: string): Promise<Burst | undefined> {
     for (;;) {
       const burst = bursts.get(key);
-      if (!burst?.posting) return burst && !burst.superseded && burst.questions.length < BURST_LIMIT ? burst : undefined;
+      if (!burst || burst.superseded) return undefined;
+      if (!burst.posting && burst.questions.length < BURST_LIMIT) return burst;
       await burst.done;
     }
   }
@@ -548,7 +565,7 @@ export function createChat(options: ChatOptions) {
   async function admit(message: Message, where: Where, key: string, forBot: boolean): Promise<Burst | undefined> {
     const startedAt = now();
     // A mention alone still asks something: what they wrote before, or just hello.
-    const question = cleanQuestion(message.content, message.client.user.id) || BARE_MENTION;
+    const question = textOf(message) || BARE_MENTION;
     if (!forBot) {
       const decision = await triage(message, where, startedAt, question, (await joinable(key)) !== undefined);
       if (!decision) return undefined;
@@ -561,6 +578,11 @@ export function createChat(options: ChatOptions) {
     const before = await joinable(key);
     const addressed = forBot || (before?.addressed ?? false);
     if (!before && !(await pay(message, where, addressed, startedAt, question))) return undefined;
+    // A redraft is a new request: it counts in the day's, and none while resting or at the day's cap, where the draft stands.
+    if (before && !budget.spend(startedAt).ok) {
+      log.info("chat let a message pass", { where, why: "redraft" });
+      return undefined;
+    }
     if (before) supersede(before);
     let done = () => {};
     const burst: Burst = {
