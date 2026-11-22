@@ -71,6 +71,8 @@ export interface FakeMessageOptions {
   earlier?: Message[] | Error | Promise<Message[]>;
   /** The author may manage the server, as staff do. */
   staff?: boolean;
+  /** The id Discord gives the bot's reply to it; none by default, as before replies joined the buffer. */
+  replyId?: string;
   /** Roles it mentions, such as the bot's own managed role. */
   roles?: { id: string; tags?: { botId?: string } }[];
 }
@@ -136,7 +138,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     }),
     reply: vi.fn(async (reply: MessageReplyOptions) => {
       replies.push(reply);
-      return {};
+      return options.replyId ? { id: options.replyId } : {};
     }),
     client: { user: { id: IDS.bot, displayName: "Gogo" } },
   };
