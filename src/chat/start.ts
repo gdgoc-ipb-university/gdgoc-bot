@@ -84,7 +84,6 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     status: () => chat.status(),
     stop() {
       clearInterval(timer);
-      chat.stop();
       client.off(Events.MessageCreate, listener);
       client.off(Events.MessageUpdate, edited);
       client.off(Events.MessageDelete, deleted);

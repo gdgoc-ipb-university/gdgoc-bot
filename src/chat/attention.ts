@@ -3,16 +3,9 @@ import { DECISIONS, REACTIONS, type Following } from "./prompt.ts";
 
 /** After the bot speaks in a channel, how long it may answer there without a mention. */
 export const FOLLOW_WINDOW_MS = 10 * 60_000;
-/** How long a bare greeting waits for its writer's next message before the bot waves back. */
-export const GREETING_WAIT_MS = 2_000;
-/** The bot waves back at one person in one channel at most this often. */
-export const WAVE_GAP_MS = 60_000;
 /** The share of `CHAT_DAILY_LIMIT` that messages without a mention may use; explicit questions keep the rest. */
 export const FOLLOW_SHARE = 0.25;
-/**
- * From the person the bot just answered in that channel or thread, talking on: a message every
- * 12 seconds or so, the 2-second pause having made each burst one.
- */
+/** From the person the bot just answered in that channel or thread, talking on: a message every 12 seconds or so. */
 export const TALKING: readonly Window[] = [
   { max: 5, windowMs: 60_000 },
   { max: 15, windowMs: 60 * 60_000 },
@@ -47,18 +40,6 @@ export function elsewhere(input: { authorId: string; botId: string; mentioned: r
 /** Words that close a turn or greet the room rather than open a conversation. */
 const ACKNOWLEDGEMENT =
   /^(?:ok\w*|sip\w*|siap\w*|noted|y[ao]?|ya+h?|iy\w*|oh+|o+|hm+|nah|wk\w*|(?:ha)+\w*|(?:he)+\w*|mantap\w*|nice|gas+|makasih\w*|thanks?|thx|ty|hi+|hai+|hal+o+|pagi|siang|sore|malam|semua|guys|gai?e?s|all|te?m[ae]n\w*|kawan\w*|everyone)$/i;
-/** Greetings, which alone ask the bot nothing. */
-const GREETING = /^(?:hai+|halo+|hallo|helo|hi+|hello|hey+|hei+|yo|oi+|woi+|p|permisi|pagi|siang|sore|malam|selamat|met|assalamualaikum|assalamu|alaikum|salam)$/i;
-
-/**
- * Whether a message to the bot is only a greeting: its words are greetings and the bot's
- * name, or there are none, as in a mention alone. "halo gogo, kapan final?" is a question.
- */
-export function greetsOnly(text: string, name: string): boolean {
-  const words: string[] = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  return words.every((word) => GREETING.test(word) || word === name.toLowerCase());
-}
-
 /** Words before its name that still make a call: "eh gogo, …", "halo gogo". */
 const BEFORE_A_CALL = new Set(["eh", "hai", "halo", "hallo", "hi", "hey", "hei", "oi", "woi", "yo", "pagi", "siang", "sore", "malam", "permisi", "p"]);
 /** Words after its name that still end a call: "… kan, gogo ya?". */
@@ -189,18 +170,18 @@ export type Decision =
 const TAGS = /\[(?:balas|reaksi|diam)\]/gi;
 
 /**
- * The model's decision on a message without a mention, from the tag on its first line: a
- * reply, an emoji from `REACTIONS`, or silence. Untagged text answers a call by name, which
- * mustn't lose its answer to a forgotten tag; anything else counts as silence, since nobody asked.
+ * The model's decision on a message in a channel, from the tag on its first line: a reply, an
+ * emoji from `REACTIONS`, or silence. Untagged text answers a mention or a call by name, which
+ * mustn't lose its answer to a forgotten tag; in the window it counts as silence, since nobody asked.
  */
-export function decide(answer: string, why: Following["why"]): Decision {
+export function decide(answer: string, why: Following["why"] | "addressed"): Decision {
   const tag = /^\s*(\[(?:balas|reaksi|diam)\])/i.exec(answer)?.[1]?.toLowerCase();
   const rest = answer.replace(/^\s*\[[a-z]+\]/i, "");
   if (tag === DECISIONS.reply) {
     const text = rest.replaceAll(TAGS, "").trim();
     return text ? { kind: "reply", text } : { kind: "silent", why: "empty" };
   }
-  if (tag === undefined && why === "name") {
+  if (tag === undefined && why !== "window") {
     const text = answer.replaceAll(TAGS, "").trim();
     return text ? { kind: "reply", text, untagged: true } : { kind: "silent", why: "empty" };
   }

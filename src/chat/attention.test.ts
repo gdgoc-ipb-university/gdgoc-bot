@@ -159,8 +159,9 @@ describe("decide", () => {
     ["[balas]\nIya, daring kok.", { kind: "reply", text: "Iya, daring kok." }],
     ["[diam]", { kind: "silent", why: "chosen" }],
     ["[reaksi] 👋", { kind: "react", emoji: "👋" }],
-  ])("reads %j for a call by name, keeping an untagged answer", (answer, decision) => {
+  ])("reads %j for a call by name or a mention, keeping an untagged answer", (answer, decision) => {
     expect(decide(answer, "name")).toEqual(decision);
+    expect(decide(answer, "addressed")).toEqual(decision);
   });
 });
 
