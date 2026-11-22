@@ -173,7 +173,7 @@ describe("buildRequest", () => {
     expect(request.system).toContain("Sekarang tugasmu hanya memutuskan apakah pesan sekarang=\"ya\" perlu kamu tanggapi.");
     expect(request.system).toContain("Jangan menyela obrolan antar member.");
     expect(request.system).not.toContain("PENGETAHUAN");
-    expect(request.system.length).toBeLessThan(2_000);
+    expect(request.system.length).toBeLessThan(2_500);
     expect(request.turns).toHaveLength(1);
     const text = request.turns[0]?.text ?? "";
     expect(text).toContain('<pesan dari="Rina" jam="');

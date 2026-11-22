@@ -9,7 +9,7 @@ import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
-import { BARE_MENTION, buildRequest, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, OWN_MESSAGE, buildRequest, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -204,9 +204,9 @@ export function createChat(options: ChatOptions) {
       asker: named(message.author.id),
       question,
       at: startedAt,
-      replyTo: replyTo && (replyTo.self ? "kamu" : named(replyTo.author)),
+      replyTo: replyTo && (replyTo.self ? "kamu" : replyTo.author === message.author.id ? OWN_MESSAGE : named(replyTo.author)),
       // Already among the messages it sees, it needn't come twice.
-      ...(replied && !replyTo ? { repliedTo: replied.text, repliedFrom: replied.own ? named(message.author.id) : undefined } : {}),
+      ...(replied && !replyTo ? { repliedTo: replied.text, repliedFrom: replied.own ? OWN_MESSAGE : undefined } : {}),
     });
     let result: ModelAnswer;
     try {
