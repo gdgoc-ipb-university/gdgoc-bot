@@ -7,6 +7,8 @@ import { formatKnowledge, type Knowledge } from "./knowledge.ts";
 export interface ModelRequest {
   system: string;
   turns: readonly Turn[];
+  /** A triage request (#92): a one-line decision, so no thinking and only a few output tokens where the provider allows. */
+  brief?: boolean;
 }
 
 export interface Turn {

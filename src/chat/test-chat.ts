@@ -33,6 +33,7 @@ export const CHAT_CONFIG: ChatConfig = {
   follow: true,
   dailyLimit: 100,
   userDailyLimit: 100,
+  triageDailyLimit: 100,
 };
 
 export const KNOWLEDGE: Knowledge = {
@@ -60,9 +61,10 @@ export interface FakeMessageOptions {
   /** Its id, and when it was sent; unique and 0 by default. */
   id?: string;
   at?: number;
-  /** A reply to someone else's message, by its id, and who wrote it (the default author). */
+  /** A reply to someone else's message, or to their own, by its id, who wrote it (the default author), and its text. */
   replyToId?: string;
   replyToAuthor?: string;
+  replyToText?: string;
   /** Users it mentions, when it doesn't mention the bot. */
   mentions?: string[];
 }
@@ -111,7 +113,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
       repliedUser: replyTo !== undefined ? { id: IDS.bot } : options.replyToId ? { id: options.replyToAuthor ?? IDS.author } : null,
     },
     reference: replyTo !== undefined ? { messageId: "888888888888888888" } : options.replyToId ? { messageId: options.replyToId } : null,
-    fetchReference: vi.fn(async () => ({ content: replyTo ?? "" })),
+    fetchReference: vi.fn(async () => ({ content: replyTo ?? options.replyToText ?? "" })),
     react: vi.fn(async (emoji: string) => {
       reactions.push(emoji);
       return {};
@@ -127,15 +129,20 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
 
 export type FakeAnswer = string | Error | { text: string; finishReason: string };
 
-/** A model that answers with the next text, or the last one again, or fails with an error. */
-export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 Januari 2027. https://league.example.com/"]) {
+/**
+ * A model that answers with the next text, or the last one again, or fails with an error.
+ * Triage requests (`brief`) take theirs from `triage`, and are kept apart in `triages`.
+ */
+export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 Januari 2027. https://league.example.com/"], triage: FakeAnswer[] = ["[balas]"]) {
   const requests: ModelRequest[] = [];
+  const triages: ModelRequest[] = [];
   const answer = vi.fn(async (request: ModelRequest): Promise<ModelAnswer> => {
-    requests.push(request);
-    const next = answers[Math.min(requests.length, answers.length) - 1] ?? "";
+    const [sent, script] = request.brief ? [triages, triage] : [requests, answers];
+    sent.push(request);
+    const next = script[Math.min(sent.length, script.length) - 1] ?? "";
     if (next instanceof Error) throw next;
     const { text, finishReason } = typeof next === "string" ? { text: next, finishReason: "STOP" } : next;
     return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test" };
   });
-  return { model: { answer } satisfies ChatModel, answer, requests };
+  return { model: { answer } satisfies ChatModel, answer, requests, triages };
 }

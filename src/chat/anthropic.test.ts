@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it, vi } from "vitest";
-import { ANTHROPIC_TIMEOUT_MS, createAnthropic, incidentOf, type AnthropicClient, type AnthropicOptions, type AnthropicWatch } from "./anthropic.ts";
+import { ANTHROPIC_TIMEOUT_MS, BRIEF_MAX_TOKENS, createAnthropic, incidentOf, type AnthropicClient, type AnthropicOptions, type AnthropicWatch } from "./anthropic.ts";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
 
@@ -90,6 +90,12 @@ describe("createAnthropic", () => {
     const body = unset.create.mock.calls[0]?.[0];
     expect(body).not.toHaveProperty("thinking");
     expect(body).not.toHaveProperty("output_config");
+  });
+
+  it("decides a triage request in a few tokens, without thinking", async () => {
+    const { model, create } = setup({});
+    await model.answer({ ...REQUEST, brief: true });
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ max_tokens: BRIEF_MAX_TOKENS, thinking: { type: "disabled" }, output_config: { effort: "low" } });
   });
 
   it("answers with the text blocks only, the stop reason, the model and the tokens", async () => {

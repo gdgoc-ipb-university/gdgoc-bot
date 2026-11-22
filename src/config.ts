@@ -98,6 +98,11 @@ export interface ChatConfig {
   dailyLimit: number;
   /** Requests one person may cause per quota day, with a mention or without, so no one spends the day's for everyone. */
   userDailyLimit: number;
+  /**
+   * Triage requests per quota day, deciding on messages without a mention (#92), apart from
+   * `dailyLimit`. 0 answers only mentions, replies and DMs.
+   */
+  triageDailyLimit: number;
 }
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
@@ -129,6 +134,11 @@ export const DEFAULT_ANTHROPIC_MODEL = "claude-haiku-5-5";
 export const DEFAULT_ANTHROPIC_DAILY_LIMIT = 300;
 /** Above the 15 an hour a person gets anyway: a long conversation, but not the whole day's. */
 export const DEFAULT_CHAT_USER_DAILY_LIMIT = 20;
+/**
+ * Triage requests a day on Anthropic, about a thousand tokens each: at most about 10 US cents
+ * a day (#92). On the free providers each would spend the free quota, so none by default.
+ */
+export const DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT = 1_000;
 
 /**
  * Whether OpenRouter answers it free of charge: a `:free` model, or the router to them. A
@@ -307,6 +317,11 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (!Number.isInteger(userDailyLimit) || userDailyLimit < 1 || userDailyLimit > 1_000) {
     problems.push("CHAT_USER_DAILY_LIMIT is not a whole number from 1 to 1000");
   }
+  const triageLimit = optional("CHAT_TRIAGE_DAILY_LIMIT");
+  const triageDailyLimit = triageLimit !== undefined ? Number(triageLimit) : provider === "anthropic" ? DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT : 0;
+  if (!Number.isInteger(triageDailyLimit) || triageDailyLimit < 0 || triageDailyLimit > 10_000) {
+    problems.push("CHAT_TRIAGE_DAILY_LIMIT is not a whole number from 0 to 10000");
+  }
   const chatWanted = chatChannelIds.length > 0 || dmSwitch === "true";
   const { key: apiKey, name: keyName } = {
     openrouter: { key: openRouterApiKey, name: "OPENROUTER_API_KEY" },
@@ -345,6 +360,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             follow: followSwitch === "true",
             dailyLimit,
             userDailyLimit,
+            triageDailyLimit,
           }
         : undefined,
   };
