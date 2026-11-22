@@ -61,6 +61,13 @@ describe("createFollowBudget", () => {
     expect(follows.take("b", "c8", at + 61_000, 0)).toBe(true);
   });
 
+  it("says whether the day and the minute have room, taking nothing", () => {
+    const follows = createFollowBudget(8, createLimits());
+    expect(follows.room(at, 5)).toBe(true);
+    expect(follows.room(at, 6)).toBe(false);
+    expect(follows.take("a", "c1", at, 5)).toBe(true);
+  });
+
   it("uses at most its share of the day, none once the day leaves only that share, and starts again the next day", () => {
     const follows = createFollowBudget(8, createLimits());
     expect(follows.take("a", "c1", at, 6)).toBe(false);
@@ -74,7 +81,9 @@ describe("createFollowBudget", () => {
 describe("createTriageBudget", () => {
   const at = Date.parse("2026-11-23T19:24:00Z");
 
-  it("triages up to its daily limit, and starts again the next day", () => {
+  it("triages up to its daily limit, a tenth of it per person, and starts again the next day", () => {
+    const mine = createTriageBudget(20);
+    expect([mine.take("p", "c1", at), mine.take("p", "c2", at + 60_000), mine.take("p", "c3", at + 120_000)]).toEqual([true, true, false]);
     const triages = createTriageBudget(3);
     for (let i = 0; i < 3; i++) expect(triages.take(`p${i}`, `c${i}`, at + i * 60_000)).toBe(true);
     expect(triages.take("p9", "c9", at + 10 * 60_000)).toBe(false);
@@ -83,7 +92,7 @@ describe("createTriageBudget", () => {
   });
 
   it("lets a flood wait: six a minute per person, twelve per channel, thirty in all", () => {
-    const triages = createTriageBudget(1_000);
+    const triages = createTriageBudget(10_000);
     for (let i = 0; i < 6; i++) expect(triages.take("a", "c1", at + i)).toBe(true);
     expect(triages.take("a", "c2", at + 10)).toBe(false);
     for (let i = 0; i < 6; i++) expect(triages.take(`b${i}`, "c1", at + 20 + i)).toBe(true);

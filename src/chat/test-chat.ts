@@ -1,7 +1,7 @@
 import { ChannelType, type Message, type MessageReplyOptions } from "discord.js";
 import { vi } from "vitest";
 import type { ChatConfig } from "../config.ts";
-import type { ChatModel, ModelAnswer } from "./gemini.ts";
+import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
 
@@ -67,8 +67,10 @@ export interface FakeMessageOptions {
   replyToText?: string;
   /** Users it mentions, when it doesn't mention the bot. */
   mentions?: string[];
-  /** The channel's messages before it, as Discord fetches them, newest first; or the error fetching them throws. */
-  earlier?: Message[] | Error;
+  /** The channel's messages before it, as Discord fetches them, newest first, maybe later; or the error fetching them throws. */
+  earlier?: Message[] | Error | Promise<Message[]>;
+  /** Roles it mentions, such as the bot's own managed role. */
+  roles?: { id: string; tags?: { botId?: string } }[];
 }
 
 let lastId = 0;
@@ -89,7 +91,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
           messages: {
             fetch: vi.fn(async () => {
               if (options.earlier instanceof Error) throw options.earlier;
-              return new Map((options.earlier ?? []).map((earlier) => [earlier.id, earlier]));
+              return new Map(((await options.earlier) ?? []).map((earlier) => [earlier.id, earlier]));
             }),
           },
         }
@@ -120,7 +122,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
       // A reply that pings the bot also lists it here; one that doesn't only has it as the replied user.
       users: new Map(mention ? [[IDS.bot, {}]] : options.mentions?.map((id) => [id, {}])),
       everyone: false,
-      roles: new Map(),
+      roles: new Map((options.roles ?? []).map((role) => [role.id, role])),
       // A reply to someone else's message names them as the replied user, as Discord does.
       repliedUser: replyTo !== undefined ? { id: IDS.bot } : options.replyToId ? { id: options.replyToAuthor ?? IDS.author } : null,
     },
@@ -148,13 +150,35 @@ export type FakeAnswer = string | Error | { text: string; finishReason?: string;
 export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 Januari 2027. https://league.example.com/"], triage: FakeAnswer[] = ["[balas]"]) {
   const requests: ModelRequest[] = [];
   const triages: ModelRequest[] = [];
-  const answer = vi.fn(async (request: ModelRequest): Promise<ModelAnswer> => {
+  /** While set, requests wait for it, and one whose signal aborts meanwhile fails, as the SDK's does. */
+  let gate: Promise<void> | undefined;
+  const cancelled = { count: 0 };
+  const answer = vi.fn(async (request: ModelRequest, options?: { signal?: AbortSignal }): Promise<ModelAnswer> => {
     const [sent, script] = request.brief ? [triages, triage] : [requests, answers];
     sent.push(request);
+    const waiting = gate;
+    if (waiting) {
+      await new Promise<void>((resolve, reject) => {
+        void waiting.then(resolve);
+        options?.signal?.addEventListener("abort", () => reject(new ModelError("request", "cancelled")), { once: true });
+      }).catch((error: unknown) => {
+        cancelled.count++;
+        throw error;
+      });
+    }
     const next = script[Math.min(sent.length, script.length) - 1] ?? "";
     if (next instanceof Error) throw next;
     const { text, finishReason = "STOP", note } = typeof next === "string" ? { text: next } : next;
     return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test", ...(note === undefined ? {} : { note }) };
   });
-  return { model: { answer } satisfies ChatModel, answer, requests, triages };
+  /** Holds every request until the returned function is called. */
+  const pause = () => {
+    let release = () => {};
+    gate = new Promise<void>((resolve) => (release = resolve));
+    return () => {
+      gate = undefined;
+      release();
+    };
+  };
+  return { model: { answer } satisfies ChatModel, answer, requests, triages, pause, cancelled };
 }
