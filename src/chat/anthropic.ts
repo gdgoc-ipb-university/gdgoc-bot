@@ -22,8 +22,28 @@ export interface AnthropicOptions {
   model: string;
   /** Sent as `output_config.effort`; `minimal` turns thinking off. Unset, the model's own default. */
   thinkingLevel?: ThinkingLevel;
+  /** Told of failures a person must fix and of every answer, for the incident alerts. */
+  watch?: AnthropicWatch;
   /** Replaced in tests. */
   client?: AnthropicClient;
+}
+
+/** A failure someone has to look at: the key, the billing, a rate limit or overload that lasts, or the connection. */
+export type IncidentKind = "key" | "billing" | "busy" | "connection";
+
+export interface Incident {
+  kind: IncidentKind;
+  /** Anthropic's HTTP status, if it answered. */
+  status: number | undefined;
+  /** Anthropic's error type, such as `authentication_error`; for a connection, `timeout` or `connection`. */
+  type: string | undefined;
+}
+
+/** Called without waiting; whatever it does, the member's reply goes out as before. */
+export interface AnthropicWatch {
+  failed(incident: Incident): void;
+  /** Anthropic answered, a refusal included. */
+  answered(): void;
 }
 
 /** Anthropic's stop reasons, as the chat reads Gemini's finish reasons. */
@@ -44,8 +64,17 @@ function thinkingOf(level: ThinkingLevel | undefined): Pick<Anthropic.MessageCre
   return { thinking: { type: "adaptive" }, output_config: { effort: level } };
 }
 
-export function createAnthropic({ apiKey, model, thinkingLevel, client }: AnthropicOptions): ChatModel {
+export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }: AnthropicOptions): ChatModel {
   const sdk: AnthropicClient = client ?? new Anthropic({ apiKey, timeout: ANTHROPIC_TIMEOUT_MS, maxRetries: ANTHROPIC_MAX_RETRIES });
+  // A watcher that throws is a bug in the alerts, never a reason to fail the reply.
+  const tell = (call: (watch: AnthropicWatch) => void) => {
+    if (!watch) return;
+    try {
+      call(watch);
+    } catch {
+      // The alerts log their own failures.
+    }
+  };
 
   return {
     async answer({ system, turns }) {
@@ -60,8 +89,12 @@ export function createAnthropic({ apiKey, model, thinkingLevel, client }: Anthro
         });
       } catch (error) {
         // Anything but the SDK's own error is a bug here, and stays one.
-        throw error instanceof Anthropic.AnthropicError ? failure(error) : error;
+        if (!(error instanceof Anthropic.AnthropicError)) throw error;
+        const incident = incidentOf(error);
+        if (incident) tell((watch) => watch.failed(incident));
+        throw failure(error);
       }
+      tell((watch) => watch.answered());
       return read(message);
     },
   };
@@ -81,18 +114,62 @@ export function failure(error: InstanceType<typeof Anthropic.AnthropicError>): M
   const answered = { ...extra, status: typeof status === "number" ? status : undefined };
   const detail = `answered ${answered.status ?? "an error"}${type}`;
 
+  // Out of credits or over a spend limit: nothing answers until someone acts, so rest for the day rather than ask again and again.
+  if (isBilling(error)) return new ModelError("quota", detail, { ...answered, daily: true });
   if (error instanceof Anthropic.RateLimitError) {
-    // A monthly spend limit doesn't pass in a minute: rest for the day rather than ask again and again.
-    if (errorCode(error.error) === "enforced_spend_limit_reached") return new ModelError("quota", detail, { ...answered, daily: true });
     const seconds = Number(error.headers.get("retry-after"));
     return new ModelError("quota", detail, { ...answered, retryAfterMs: seconds > 0 ? seconds * 1000 : undefined });
   }
-  // Out of credits: nothing answers until someone adds more.
-  if (error instanceof Anthropic.PaymentRequiredError) return new ModelError("quota", detail, { ...answered, daily: true });
   if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) return new ModelError("unauthorized", detail, answered);
   if (error instanceof Anthropic.RequestTimeoutError || error instanceof Anthropic.GatewayTimeoutError) return new ModelError("timeout", detail, answered);
   if (error instanceof Anthropic.InternalServerError) return new ModelError("unavailable", detail, answered);
   return new ModelError("request", detail, answered);
+}
+
+/**
+ * The failures the incident alerts report, or none for one that is the request's own,
+ * such as a 400 for a prompt Anthropic won't take. Most specific first, as in `failure`.
+ */
+export function incidentOf(error: InstanceType<typeof Anthropic.AnthropicError>): Incident | undefined {
+  if (error instanceof Anthropic.APIConnectionTimeoutError) return { kind: "connection", status: undefined, type: "timeout" };
+  if (error instanceof Anthropic.APIConnectionError) return { kind: "connection", status: undefined, type: "connection" };
+  if (!(error instanceof Anthropic.APIError)) return undefined;
+  const status: unknown = error.status;
+  const kind: unknown = error.type;
+  const answered = { status: typeof status === "number" ? status : undefined, type: typeof kind === "string" ? kind : undefined };
+  if (isBilling(error)) return { kind: "billing", ...answered };
+  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) return { kind: "key", ...answered };
+  if (error instanceof Anthropic.RequestTimeoutError || error instanceof Anthropic.GatewayTimeoutError) return { kind: "connection", ...answered };
+  if (error instanceof Anthropic.RateLimitError || error instanceof Anthropic.InternalServerError) return { kind: "busy", ...answered };
+  return undefined;
+}
+
+/** Spend limits whose 429 carries no `retry-after` and fails until someone acts ([rate limits](https://platform.claude.com/docs/en/api/rate-limits)). */
+const SPEND_LIMIT_CODES = new Set(["enforced_spend_limit_reached", "contract_spend_limit_reached"]);
+
+/**
+ * Whether Anthropic won't bill the request ([errors](https://platform.claude.com/docs/en/api/errors)):
+ * a 402 `billing_error`; a 429 for the tier's or the contract's spend limit, told apart by
+ * `error.details.error_code`; or a 400 `invalid_request_error` for a spend limit the chapter
+ * set itself, which Anthropic's docs tell apart only by the message's start, "You have
+ * reached your specified (workspace) API usage limits". An account out of prepaid credits
+ * is told "Your credit balance is too low to access the Anthropic API"; the docs don't give
+ * its status, so it is matched on the message alone. Nothing else is read from the message.
+ */
+function isBilling(error: InstanceType<typeof Anthropic.AnthropicError>): boolean {
+  if (!(error instanceof Anthropic.APIError)) return false;
+  if (error instanceof Anthropic.PaymentRequiredError) return true;
+  const code = errorCode(error.error);
+  if (code && SPEND_LIMIT_CODES.has(code)) return true;
+  const message = errorMessage(error.error) ?? "";
+  if (error instanceof Anthropic.BadRequestError && message.startsWith("You have reached your specified")) return true;
+  return message.startsWith("Your credit balance is too low");
+}
+
+/** `error.message` of Anthropic's error body, `{ type: "error", error: { type, message, details } }`. */
+function errorMessage(body: unknown): string | undefined {
+  const inner = isRecord(body) && isRecord(body.error) ? body.error : undefined;
+  return inner && typeof inner.message === "string" ? inner.message : undefined;
 }
 
 /** `error.details.error_code` of Anthropic's error body, `{ type: "error", error: { type, message, details } }`. */

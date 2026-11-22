@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it, vi } from "vitest";
-import { ANTHROPIC_TIMEOUT_MS, createAnthropic, type AnthropicClient, type AnthropicOptions } from "./anthropic.ts";
+import { ANTHROPIC_TIMEOUT_MS, createAnthropic, incidentOf, type AnthropicClient, type AnthropicOptions, type AnthropicWatch } from "./anthropic.ts";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
 
@@ -41,8 +41,8 @@ function message(extra: Partial<Anthropic.Message>): Anthropic.Message {
 }
 
 /** The SDK's own error for a status, as it throws one: the subclass, the body and the headers. */
-function apiError(status: number, type: string, headers: Record<string, string> = {}, details?: Record<string, unknown>) {
-  const body = { type: "error", error: { type, message: "Your message 'Kapan final Tech League?' could not be processed", ...(details ? { details } : {}) } };
+function apiError(status: number, type: string, headers: Record<string, string> = {}, details?: Record<string, unknown>, message = "Your message 'Kapan final Tech League?' could not be processed") {
+  const body = { type: "error", error: { type, message, ...(details ? { details } : {}) } };
   return Anthropic.APIError.generate(status, body, undefined, new Headers(headers));
 }
 
@@ -152,8 +152,63 @@ describe("createAnthropic", () => {
     expect(await failure(setup(apiError(400, "invalid_request_error")).model.answer(REQUEST))).toMatchObject({ kind: "request" });
   });
 
+  it("rests for the day at a spend limit the chapter set, which Anthropic answers with a 400", async () => {
+    const own = apiError(400, "invalid_request_error", {}, undefined, "You have reached your specified API usage limits. You will regain access on 2026-12-01 at 00:00 UTC.");
+    expect(await failure(setup(own).model.answer(REQUEST))).toMatchObject({ kind: "quota", daily: true, status: 400 });
+    const workspace = apiError(400, "invalid_request_error", {}, undefined, "You have reached your specified workspace API usage limits. You will regain access on 2026-12-01 at 00:00 UTC.");
+    expect(await failure(setup(workspace).model.answer(REQUEST))).toMatchObject({ kind: "quota", daily: true });
+    const credits = apiError(400, "invalid_request_error", {}, undefined, "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.");
+    expect(await failure(setup(credits).model.answer(REQUEST))).toMatchObject({ kind: "quota", daily: true });
+  });
+
+  it("tells the watcher of failures a person must fix and of every answer, without holding up the reply", async () => {
+    const watch = { failed: vi.fn<AnthropicWatch["failed"]>(), answered: vi.fn<AnthropicWatch["answered"]>() };
+    await failure(setup(apiError(401, "authentication_error"), { watch }).model.answer(REQUEST));
+    await failure(setup(apiError(400, "invalid_request_error"), { watch }).model.answer(REQUEST));
+    await failure(setup({ stop_reason: "refusal", content: [] }, { watch }).model.answer(REQUEST));
+    await setup({}, { watch }).model.answer(REQUEST);
+    expect(watch.failed.mock.calls).toEqual([[{ kind: "key", status: 401, type: "authentication_error" }]]);
+    expect(watch.answered).toHaveBeenCalledTimes(2);
+
+    const throwing: AnthropicWatch = {
+      failed: () => {
+        throw new Error("alerts broke");
+      },
+      answered: () => {
+        throw new Error("alerts broke");
+      },
+    };
+    expect(await failure(setup(apiError(529, "overloaded_error"), { watch: throwing }).model.answer(REQUEST))).toMatchObject({ kind: "unavailable" });
+    expect((await setup({}, { watch: throwing }).model.answer(REQUEST)).text).toBe("Final daring 17 Januari 2027.");
+  });
+
   it("lets a bug that isn't the SDK's error through as it is", async () => {
     const bug = new TypeError("boom");
     await expect(setup(bug).model.answer(REQUEST)).rejects.toBe(bug);
+  });
+});
+
+describe("incidentOf", () => {
+  const spend = (message: string) => apiError(400, "invalid_request_error", {}, undefined, message);
+
+  it("names the key, the billing, a rate limit or overload, and the connection", () => {
+    expect(incidentOf(apiError(401, "authentication_error"))).toEqual({ kind: "key", status: 401, type: "authentication_error" });
+    expect(incidentOf(apiError(403, "permission_error"))).toEqual({ kind: "key", status: 403, type: "permission_error" });
+    expect(incidentOf(apiError(402, "billing_error"))).toEqual({ kind: "billing", status: 402, type: "billing_error" });
+    expect(incidentOf(apiError(429, "rate_limit_error", {}, { error_code: "enforced_spend_limit_reached" }))).toMatchObject({ kind: "billing", status: 429 });
+    expect(incidentOf(spend("You have reached your specified API usage limits."))).toEqual({ kind: "billing", status: 400, type: "invalid_request_error" });
+    expect(incidentOf(spend("Your credit balance is too low to access the Anthropic API."))).toMatchObject({ kind: "billing" });
+    expect(incidentOf(apiError(429, "rate_limit_error", { "retry-after": "20" }))).toEqual({ kind: "busy", status: 429, type: "rate_limit_error" });
+    expect(incidentOf(apiError(529, "overloaded_error"))).toEqual({ kind: "busy", status: 529, type: "overloaded_error" });
+    expect(incidentOf(apiError(500, "api_error"))).toMatchObject({ kind: "busy", status: 500 });
+    expect(incidentOf(apiError(504, "timeout_error"))).toEqual({ kind: "connection", status: 504, type: "timeout_error" });
+    expect(incidentOf(new Anthropic.APIConnectionTimeoutError())).toEqual({ kind: "connection", status: undefined, type: "timeout" });
+    expect(incidentOf(new Anthropic.APIConnectionError({ message: "fetch failed" }))).toEqual({ kind: "connection", status: undefined, type: "connection" });
+  });
+
+  it("leaves out what is the request's own", () => {
+    expect(incidentOf(apiError(400, "invalid_request_error"))).toBeUndefined();
+    expect(incidentOf(apiError(404, "not_found_error"))).toBeUndefined();
+    expect(incidentOf(apiError(413, "request_too_large"))).toBeUndefined();
   });
 });
