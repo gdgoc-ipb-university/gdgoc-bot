@@ -30,3 +30,4 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0007](0007-chat-names-people-and-reads-its-channels.md) | The chat names people by display name, and reads its chat channels | 2026-11-13 |
 | [0008](0008-chat-on-openrouter-free-models.md) | The chat answers through OpenRouter's free models | 2026-11-13 |
 | [0009](0009-bot-runs-release-on-evergarden.md) | The bot runs `release` on Evergarden, the chapter's production host | 2026-11-13 |
+| [0010](0010-chat-on-claude-haiku.md) | The chat answers through Claude Haiku on Anthropic's API (proposed) | 2026-11-22 |
