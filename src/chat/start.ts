@@ -1,7 +1,8 @@
 import { Events, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
-import { DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
+import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
+import { createAnthropic } from "./anthropic.ts";
 import { createGemini, type ChatModel } from "./gemini.ts";
 import { createOpenRouter } from "./openrouter.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
@@ -12,7 +13,7 @@ export const PURGE_INTERVAL_MS = 10 * 60_000;
 export interface StartChatOptions extends Omit<ChatOptions, "store" | "model" | "knowledge"> {
   client: Client;
   storeFile?: string;
-  /** Replaced in tests; Gemini otherwise. */
+  /** Replaced in tests; the configured provider's otherwise. */
   model?: ChatModel;
 }
 
@@ -83,9 +84,10 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   };
 }
 
-/** The configured provider's client: OpenRouter's free models in order, or Gemini's one model. */
+/** The configured provider's client: Anthropic's one model, OpenRouter's free models in order, or Gemini's one model. */
 export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" | "models" | "thinkingLevel">): ChatModel {
   const { apiKey, models, thinkingLevel } = config;
+  if (config.provider === "anthropic") return createAnthropic({ apiKey, model: models[0] ?? DEFAULT_ANTHROPIC_MODEL, thinkingLevel });
   return config.provider === "openrouter"
     ? createOpenRouter({ apiKey, models, thinkingLevel })
     : createGemini({ apiKey, model: models[0] ?? DEFAULT_GEMINI_MODEL, thinkingLevel });
