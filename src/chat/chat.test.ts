@@ -7,7 +7,7 @@ import { openStore } from "../store/store.ts";
 import { FOLLOW_WINDOW_MS } from "./attention.ts";
 import { CHAT_TEXT, HISTORY_TURNS, MEMORY_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
-import { nextQuotaDay } from "./limits.ts";
+import { WIB, nextQuotaDay } from "./limits.ts";
 import { WITHHELD } from "./reply.ts";
 import { CHAT_CONFIG, IDS, KNOWLEDGE, fakeMessage, fakeModel, type FakeAnswer, type FakeMessageOptions } from "./test-chat.ts";
 
@@ -472,6 +472,12 @@ describe("answering without a mention", () => {
     expect(failed.replies).toEqual([]);
     expect(entries().find((entry) => entry.msg === "the model did not answer")).toMatchObject({ followed: "window" });
 
+    const capped = await talking(["Tidak dipakai."], { userDailyLimit: 1 });
+    const unasked = await capped.send({ content: "online kan?", mention: false });
+    await capped.chat.settled();
+    expect(unasked.replies).toEqual([]);
+    expect(capped.entries().find((entry) => entry.msg === "chat let a message pass")).toMatchObject({ why: "person" });
+
     const spent = await talking(["Tidak dipakai."], { dailyLimit: 3 });
     const quiet = await spent.send({ content: "online kan?", mention: false });
     await spent.chat.settled();
@@ -504,6 +510,30 @@ describe("limits", () => {
     expect(chat.status()).toMatchObject({ requests: 1, limit: 1, quotaErrors: 0, restingUntil: undefined, lastModel: "gemini-test" });
     // The next quota day starts afresh.
     advance(nextQuotaDay(now()) - now());
+    expect(said(await send({ author: { id: "999999999999999992" } }))).toHaveLength(1);
+    expect(answer).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers a person up to their daily cap, says so once, and starts afresh the next day", async () => {
+    const { send, answer, advance, now } = setup({ config: { userDailyLimit: 2 } });
+    await send();
+    advance(60 * 60_000);
+    await send();
+    advance(60 * 60_000);
+    expect(said(await send())).toEqual([CHAT_TEXT.enoughToday("Gogo")]);
+    expect(said(await send())).toEqual([]);
+    // Someone else still gets answers.
+    expect(said(await send({ author: { id: "999999999999999991" } }))).toHaveLength(1);
+    expect(answer).toHaveBeenCalledTimes(3);
+    advance(nextQuotaDay(now()) - now());
+    expect(said(await send())).toHaveLength(1);
+  });
+
+  it("counts Anthropic's cap per day in WIB", async () => {
+    const { send, answer, now, advance } = setup({ config: { provider: "anthropic", dailyLimit: 1 } });
+    await send();
+    expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo")]);
+    advance(nextQuotaDay(now(), WIB) - now());
     expect(said(await send({ author: { id: "999999999999999992" } }))).toHaveLength(1);
     expect(answer).toHaveBeenCalledTimes(2);
   });

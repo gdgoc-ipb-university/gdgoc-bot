@@ -32,6 +32,7 @@ export const CHAT_CONFIG: ChatConfig = {
   dms: false,
   follow: true,
   dailyLimit: 100,
+  userDailyLimit: 100,
 };
 
 export const KNOWLEDGE: Knowledge = {

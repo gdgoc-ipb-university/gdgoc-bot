@@ -3,6 +3,7 @@ import {
   ConfigError,
   DEFAULT_ANNOUNCE_INTERVAL_MINUTES,
   DEFAULT_CHAT_DAILY_LIMIT,
+  DEFAULT_CHAT_USER_DAILY_LIMIT,
   DEFAULT_ANTHROPIC_DAILY_LIMIT,
   DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_OPENROUTER_DAILY_LIMIT,
@@ -182,6 +183,7 @@ describe("loadConfig", () => {
       CHAT_DMS: "on",
       CHAT_FOLLOW: "maybe",
       CHAT_DAILY_LIMIT: "0",
+      CHAT_USER_DAILY_LIMIT: "lots",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -216,6 +218,7 @@ describe("loadConfig", () => {
       "CHAT_DMS is not true or false",
       "CHAT_FOLLOW is not true or false",
       "CHAT_DAILY_LIMIT is not a whole number from 1 to 10000",
+      "CHAT_USER_DAILY_LIMIT is not a whole number from 1 to 1000",
     ]);
     expect(problems.join(" ")).not.toMatch(/secret.looking|test-token-value/);
   });
@@ -245,6 +248,7 @@ describe("loadConfig", () => {
         dms: false,
         follow: true,
         dailyLimit: DEFAULT_CHAT_DAILY_LIMIT,
+        userDailyLimit: DEFAULT_CHAT_USER_DAILY_LIMIT,
       });
     });
 
@@ -258,6 +262,8 @@ describe("loadConfig", () => {
       const env = { ...valid, CHAT_PROVIDER: "Anthropic", ANTHROPIC_API_KEY: "sk-ant-test", CHAT_CHANNEL_IDS: channel };
       expect(loadConfig(env).chat).toMatchObject({ provider: "anthropic", apiKey: "sk-ant-test", models: [DEFAULT_ANTHROPIC_MODEL], dailyLimit: DEFAULT_ANTHROPIC_DAILY_LIMIT });
       expect(DEFAULT_ANTHROPIC_MODEL).toBe("claude-haiku-5-5");
+      expect(loadConfig(env).chat?.userDailyLimit).toBe(DEFAULT_CHAT_USER_DAILY_LIMIT);
+      expect(loadConfig({ ...env, CHAT_USER_DAILY_LIMIT: "5" }).chat?.userDailyLimit).toBe(5);
       expect(loadConfig({ ...env, ANTHROPIC_MODEL: "claude-sonnet-5-5", CHAT_DAILY_LIMIT: "100" }).chat).toMatchObject({ models: ["claude-sonnet-5-5"], dailyLimit: 100 });
       // Another provider's key doesn't answer through Anthropic.
       expect(problemsOf({ ...valid, CHAT_PROVIDER: "anthropic", OPENROUTER_API_KEY: "or-key", CHAT_CHANNEL_IDS: channel })).toEqual([
