@@ -97,6 +97,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
       let message: Anthropic.Message;
       let first: Anthropic.Message | undefined;
       let note: string | undefined;
+      let retried = false;
       const signal = options?.signal ? { signal: options.signal } : undefined;
       const messages: Anthropic.MessageParam[] = turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text }));
       const body: Anthropic.MessageCreateParamsNonStreaming = {
@@ -111,6 +112,11 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
       };
       try {
         message = await sdk.messages.create(body, signal);
+        // An answer that ended with neither words nor a tool call is asked once more, counted as a request.
+        if (!brief && message.stop_reason !== "tool_use" && message.stop_reason !== "refusal" && !textOf(message)) {
+          retried = true;
+          message = await sdk.messages.create(body, signal);
+        }
         // One round: the note is written, then the answer, with no more tools.
         const calls = message.stop_reason === "tool_use" ? message.content.filter((block): block is Anthropic.ToolUseBlock => block.type === "tool_use") : [];
         if (calls.length > 0) {
@@ -137,11 +143,11 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
         throw failure(error);
       }
       tell((watch) => watch.answered());
-      if (!first) return read(message);
+      if (!first) return retried ? { ...read(message), requests: 2 } : read(message);
       // After the note, the answer may come back empty: the first response's words, or none, rather than a failure.
       const spoken = [message, first].find((each) => textOf(each));
       const answer = read(spoken ?? message, true);
-      return { ...addUsage(answer, first), note, requests: 2 };
+      return { ...addUsage(answer, first), note, requests: retried ? 3 : 2 };
     },
   };
 }

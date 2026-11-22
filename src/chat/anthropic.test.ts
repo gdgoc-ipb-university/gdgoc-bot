@@ -166,6 +166,15 @@ describe("createAnthropic", () => {
     expect(closed.create.mock.calls[0]?.[0]).toMatchObject({ tools: [NOTE_TOOL], tool_choice: { type: "none" } });
   });
 
+  it("asks once more when the answer ends with neither words nor a tool call, and counts it", async () => {
+    const empty = message({ content: [] });
+    const answered = message({ content: [{ type: "text", text: "Hai!", citations: null }] });
+    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, create.mock.calls.length === 1 ? empty : answered));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    expect(await model.answer(REQUEST)).toMatchObject({ text: "Hai!", requests: 2 });
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
   it("answers with the text blocks only, the stop reason, the model and the tokens", async () => {
     const { model } = setup({
       content: [
