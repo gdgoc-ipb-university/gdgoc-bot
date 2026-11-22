@@ -113,7 +113,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
       try {
         message = await sdk.messages.create(body, signal);
         // An answer that ended with neither words nor a tool call is asked once more, counted as a request.
-        if (!brief && message.stop_reason !== "tool_use" && message.stop_reason !== "refusal" && !textOf(message)) {
+        if (!brief && message.stop_reason === "end_turn" && !textOf(message)) {
           retried = true;
           message = await sdk.messages.create(body, signal);
         }

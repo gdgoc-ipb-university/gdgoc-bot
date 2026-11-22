@@ -216,7 +216,10 @@ describe("buildRequest", () => {
     expect(current).toContain("Percakapan ini di channel umum.\n<catatan>\nTrack Web.\n[DM] Lagi bikin portofolio.\n</catatan>");
     const off = buildRequest({ ...INPUT, memory: { mode: "mati", note: undefined, dm: true, tool: false } }).system;
     expect(off).toContain('mode mati. Jangan pakai update_note, kecuali dia sendiri jelas memintamu mengingat sesuatu tentang dirinya');
-    expect(off).toContain("Percakapan ini DM.\nBelum ada catatan.");
+    expect(off).toContain('Percakapan ini DM. Di pesan ini kamu tidak bisa mengubah catatan: jangan bilang sudah mencatat atau melupakan apa pun. Kalau dia mau kamu mengingat sesuatu, dia bisa menulis "ingat ya, …" atau memakai /memori.\nBelum ada catatan.');
+    expect(off).toContain("Tanpa memakainya, jangan pernah bilang sudah mencatat, mengingat, atau melupakan sesuatu.");
+    // Open, nothing about it being closed.
+    expect(request.system).not.toContain("tidak bisa mengubah catatan");
     expect(request.turns.at(-1)?.text).toMatch(/\(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru\.\)$/);
     expect(buildRequest({ ...INPUT, memory: { mode: "manual", note: undefined, dm: false, tool: false } }).turns.at(-1)?.text).not.toContain("Memori otomatis");
     expect(buildRequest(INPUT).noteTool).toBeUndefined();

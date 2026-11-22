@@ -7,17 +7,29 @@ import { DM_MARK, NOTE_LIMIT } from "./prompt.ts";
  * channel may see.
  */
 
-/** "ingat nggak …", "ingatkah …", "masih ingat …": a question about memory, not an instruction. */
-const ASKS = /\b(?:ingat|inget)(?:in)?\s+(?:nggak|ngga|nggak|gak|ga|enggak|tidak|ndak|kah)\b|\b(?:ingat|inget)kah\b|\bmasih\s+(?:ingat|inget)\b|\bapa(?:kah)?\s+(?:kamu\s+)?(?:ingat|inget)\b/i;
-const REMEMBER = /\b(?:tolong\s+)?(?:ingat|inget|catat|simpan)(?:in|kan|lah)?\b/i;
-const FORGET = /\b(?:lupakan|lupain|hapus|buang)\b/i;
+const REMEMBER_WORD = String.raw`(?:ingat|inget|catat|catet|simpan|simpen)(?:in|kan|lah)?|remember`;
+const FORGET_WORD = String.raw`lupa(?:kan|in)(?:lah)?|hapus(?:in|kan)?(?:lah)?|buang(?:in)?|forget`;
+/** A request to remember, said first, perhaps after the bot's name or "tolong": it wins over a "hapus" later in the message. */
+const STARTS_REMEMBERING = (name: string) => new RegExp(String.raw`^[\s\W]*(?:(?:${name}|eh|hai|halo)[\s,]+)?(?:(?:tolong|please)\s+)?(?:${REMEMBER_WORD})\b`, "iu");
+const REMEMBER = new RegExp(String.raw`\b(?:${REMEMBER_WORD})\b`, "i");
+const FORGET = new RegExp(String.raw`\b(?:${FORGET_WORD})\b`, "i");
+const FORGET_ALL = new RegExp(String.raw`\b(?:${FORGET_WORD})\s+(?:semua(?:nya)?|everything|all)\b`, "i");
+/** A word that makes a request of it, not a question: "ingat ya", "catetin dong". */
+const ASKING = /\b(?:ya|yah|yaa|dong|tolong|please|deh)\b/i;
 
-export type NoteInstruction = "remember" | "forget" | undefined;
+export type NoteInstruction = "remember" | "forget" | "forget-all" | undefined;
 
-/** Whether the member tells Gogo to remember or to forget something; a question about what it remembers is neither. */
-export function noteInstruction(text: string): NoteInstruction {
+/**
+ * Whether the member tells Gogo to remember or to forget something. A question about what
+ * it remembers ("kamu inget apa aja?", "ingat nggak …") or about saving something else
+ * ("gimana cara simpan data?") is neither: a question mark without "ya", "dong" or "tolong".
+ */
+export function noteInstruction(text: string, name = "gogo"): NoteInstruction {
+  const question = text.includes("?") && !ASKING.test(text);
+  if (!question && STARTS_REMEMBERING(name.toLowerCase()).test(text)) return "remember";
+  if (FORGET_ALL.test(text)) return "forget-all";
   if (FORGET.test(text)) return "forget";
-  if (ASKS.test(text)) return undefined;
+  if (question) return undefined;
   return REMEMBER.test(text) ? "remember" : undefined;
 }
 
@@ -34,29 +46,40 @@ export function mayWrite(mode: NoteMode, instruction: NoteInstruction): boolean 
 
 const isDm = (line: string) => line.startsWith(DM_MARK);
 const linesOf = (note: string | undefined) => (note ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+const joined = (lines: readonly string[]) => lines.join("\n");
+/** The first lines that fit in `budget` characters. */
+const fit = (lines: readonly string[], budget: number) => {
+  const kept: string[] = [];
+  for (const line of lines) {
+    if (joined([...kept, line]).length > budget) break;
+    kept.push(line);
+  }
+  return kept;
+};
 
 /** The note as a public channel may see it: without the lines told only in a DM. */
 export function publicNote(note: string | undefined): string | undefined {
   const lines = linesOf(note).filter((line) => !isDm(line));
-  return lines.length > 0 ? lines.join("\n") : undefined;
+  return lines.length > 0 ? joined(lines) : undefined;
 }
 
 /**
  * The note to keep from what the model wrote. In a channel it never saw the DM lines, so
- * they're kept after its lines, as many as fit in `NOTE_LIMIT`. In a DM, every line that
+ * they're kept, also when it wrote nothing, unless the member asked to forget everything;
+ * when both don't fit in `NOTE_LIMIT`, each gets at least half. In a DM, every line that
  * isn't already among the note's public lines is marked as told in a DM.
  */
-export function mergeNote(written: string, previous: string | undefined, dm: boolean): string {
+export function mergeNote(written: string, previous: string | undefined, dm: boolean, forgetAll = false): string {
   const lines = linesOf(written);
   if (dm) {
     const shared = new Set(linesOf(previous).filter((line) => !isDm(line)));
-    return lines.map((line) => (isDm(line) || shared.has(line) ? line : `${DM_MARK} ${line}`)).join("\n");
+    return joined(lines.map((line) => (isDm(line) || shared.has(line) ? line : `${DM_MARK} ${line}`)));
   }
-  if (lines.length === 0) return "";
-  const kept = [...lines];
-  for (const line of linesOf(previous).filter(isDm)) {
-    if ([...kept, line].join("\n").length > NOTE_LIMIT) break;
-    kept.push(line);
-  }
-  return kept.join("\n");
+  if (forgetAll) return joined(lines);
+  const told = linesOf(previous).filter(isDm);
+  if (joined([...lines, ...told]).length <= NOTE_LIMIT) return joined([...lines, ...told]);
+  const half = Math.floor(NOTE_LIMIT / 2);
+  const shown = fit(lines, Math.max(NOTE_LIMIT - joined(told).length - 1, half));
+  const kept = fit(told, NOTE_LIMIT - joined(shown).length - (shown.length > 0 ? 1 : 0));
+  return joined([...shown, ...kept]);
 }

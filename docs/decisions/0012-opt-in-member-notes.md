@@ -20,7 +20,7 @@ Gogo forgets everyone after 24 hours ([ADR 0007](0007-chat-names-people-and-read
 - **How it's written.** Answer requests to Anthropic carry an `update_note` tool that takes the whole new note; triage never gets it.
   - Code decides when it's open, not the prompt alone. In `otomatis`, always. In `manual`, only when the message tells Gogo to remember or forget ("ingat", "inget", "catat", "simpan", "lupakan", "hapus"…, but not a question such as "ingat nggak …", "ingatkah", "masih ingat"). In `mati`, only on "remember". Otherwise the tool is present but closed, and anything written anyway is dropped.
   - A note written by a request that `/memori` overtook (`mati`, `hapus` or a new mode) is dropped.
-  - Lines told in a DM are marked `[DM]` in code. A public channel's request never carries them, and a rewrite there keeps them.
+  - Lines told in a DM are marked `[DM]` in code. A public channel's request never carries them, and a rewrite there keeps them, even one that empties the rest, unless the member asks to forget everything; when both don't fit in 600 characters, each side gets at least half.
   - The instructions say when each mode may use it, and what a note never holds: contact details or location; health, religion, politics or finances; grades, task answers, flags or codes; anything about other people or said by them.
   - One tool round, then the answer.
   - The chat masks the note as it masks messages, drops any line where something was masked, and cuts it to 600 characters.

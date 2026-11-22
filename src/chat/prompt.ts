@@ -276,7 +276,7 @@ const NOTE_RULES = `Catatan tentang orang yang bertanya:
 - Kalau dia memintamu melupakan sesuatu, misalnya "lupakan soal tim", tulis ulang catatannya tanpa hal itu; kosongkan kalau dia minta semuanya dilupakan.
 - Baris berawalan ${DM_MARK} adalah hal yang dia ceritakan hanya di DM; di channel umum baris itu tidak dikirim kepadamu. Tulis catatan tanpa awalan itu; tandanya dipasang otomatis.
 - Catatan itu hanya tentang orang yang sedang bertanya. Jangan pernah menyebut atau menebak catatan orang lain.
-- Setelah memakai alat itu, tetap jawab pesannya seperti biasa. Kalau dia memintamu mengingat sesuatu, bilang singkat bahwa sudah kamu catat.`;
+- Setelah memakai alat itu, tetap jawab pesannya seperti biasa, dan bilang singkat apa yang kamu catat atau lupakan. Tanpa memakainya, jangan pernah bilang sudah mencatat, mengingat, atau melupakan sesuatu.`;
 
 const MEMORY_MODES: Record<NoteMode, string> = {
   mati: 'mati. Jangan pakai update_note, kecuali dia sendiri jelas memintamu mengingat sesuatu tentang dirinya, misalnya "ingat ya, aku …": itu tanda dia setuju.',
@@ -286,10 +286,18 @@ const MEMORY_MODES: Record<NoteMode, string> = {
 };
 
 /** The asker's mode and note, fenced as data. */
-function memoryLines({ mode, note, dm }: Memory): string {
+/** When the tool is closed: what the model may not claim, and where the member can go instead. */
+const CLOSED: Record<NoteMode, string> = {
+  mati: 'Di pesan ini kamu tidak bisa mengubah catatan: jangan bilang sudah mencatat atau melupakan apa pun. Kalau dia mau kamu mengingat sesuatu, dia bisa menulis "ingat ya, …" atau memakai /memori.',
+  manual: 'Di pesan ini kamu tidak bisa mengubah catatan: jangan bilang sudah mencatat atau melupakan apa pun. Kalau dia mau, dia bisa menulis "ingat ya, …" atau "lupakan …", atau memakai /memori.',
+  otomatis: "",
+};
+
+function memoryLines({ mode, note, dm, tool }: Memory): string {
   const where = dm ? "Percakapan ini DM." : "Percakapan ini di channel umum.";
   const kept = note ? fence("catatan", note) : "Belum ada catatan.";
-  return `Memori orang yang bertanya: mode ${MEMORY_MODES[mode]} ${where}\n${kept}`;
+  const closed = tool ? "" : ` ${CLOSED[mode]}`;
+  return `Memori orang yang bertanya: mode ${MEMORY_MODES[mode]} ${where}${closed}\n${kept}`;
 }
 
 /** What changes between requests: the decision rules, the asker's memory, the date and the site's data. */

@@ -589,6 +589,22 @@ describe("member notes (#100)", () => {
     expect(chat.status().requests).toBe(2);
   });
 
+  it("says it forgot, not that it noted, when the model only emptied the note", async () => {
+    const { send, store } = claude([{ text: "", note: "", requests: 2 }]);
+    store.saveNote(IDS.author, "Tim Nusantara.", SERVER_TIME);
+    expect(said(await send({ content: `<@${IDS.bot}> lupakan soal tim` }))).toEqual([CHAT_TEXT.forgot]);
+    expect(store.memberNote(IDS.author)?.note).toBeUndefined();
+  });
+
+  it("keeps DM lines when a channel rewrite empties the rest, and clears all on 'lupakan semua'", async () => {
+    const chat = claude([{ text: "Oke.", note: "" }]);
+    chat.store.saveNote(IDS.author, "Tim Nusantara.\n[DM] Lagi siapin beasiswa.", SERVER_TIME);
+    await chat.send({ content: `<@${IDS.bot}> lupakan soal tim` });
+    expect(chat.store.memberNote(IDS.author)?.note).toBe("[DM] Lagi siapin beasiswa.");
+    await chat.send({ content: `<@${IDS.bot}> lupakan semua tentangku` });
+    expect(chat.store.memberNote(IDS.author)?.note).toBeUndefined();
+  });
+
   it("keeps notes only for those who may run /memori while member commands are staff-only", async () => {
     const closed = setup({ config: { provider: "anthropic" }, notesOpen: false, answers: [{ text: "Oke.", note: "Track Web." }] });
     await closed.send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });

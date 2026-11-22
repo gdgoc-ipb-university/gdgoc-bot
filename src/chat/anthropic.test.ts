@@ -175,6 +175,12 @@ describe("createAnthropic", () => {
     expect(create).toHaveBeenCalledTimes(2);
   });
 
+  it("doesn't ask again when the answer was cut by the token limit", async () => {
+    const { model, create } = setup({ content: [], stop_reason: "max_tokens" });
+    await expect(model.answer(REQUEST)).rejects.toMatchObject({ kind: "invalid" });
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it("answers with the text blocks only, the stop reason, the model and the tokens", async () => {
     const { model } = setup({
       content: [

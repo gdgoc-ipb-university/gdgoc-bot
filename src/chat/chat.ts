@@ -52,6 +52,7 @@ export const CHAT_TEXT = {
   enoughToday: (name: string) => `Kamu udah banyak ngobrol sama ${name} hari ini, lanjut besok ya!`,
   /** After a note when the model wrote nothing else. */
   noted: "Oke, sudah kucatat.",
+  forgot: "Oke, sudah kulupakan.",
   /** After a first note for someone whose memory was off: they asked, so it's on now (#100). */
   notedFirst: "(Aku simpan di catatan memori. Lihat dengan /memori lihat, matikan dengan /memori mati. Kalau kamu di bawah 18 tahun, minta izin orang tua dulu ya.)",
   overloaded: "Maaf, aku lagi kewalahan nih. Coba tanya lagi sebentar lagi ya.",
@@ -410,7 +411,7 @@ export function createChat(options: ChatOptions) {
    * it when nothing is left. Not when /memori changed their memory since `startedAt`. True
    * when a note was saved: for someone with no row, their "ingat …" turned memory on, as `manual`.
    */
-  function keepNote(message: Message, where: Where, written: string | undefined, previous: string | undefined, hadRow: boolean, startedAt: number): boolean {
+  function keepNote(message: Message, where: Where, written: string | undefined, previous: string | undefined, hadRow: boolean, startedAt: number, forgetAll: boolean): boolean {
     if (written === undefined) return false;
     if ((notesChangedAt.get(message.author.id) ?? -Infinity) >= startedAt) {
       log.info("member note dropped", { where, why: "changed meanwhile" });
@@ -418,7 +419,7 @@ export function createChat(options: ChatOptions) {
     }
     const at = now();
     try {
-      const note = cleanNote(mergeNote(written, previous, where === "dm"), message.client.user.id);
+      const note = cleanNote(mergeNote(written, previous, where === "dm", forgetAll), message.client.user.id);
       if (!note) {
         if (hadRow) store.clearNote(message.author.id);
         log.info("member note cleared", { where });
@@ -461,7 +462,8 @@ export function createChat(options: ChatOptions) {
     const notes = mayHaveNote(message);
     const kept = notes ? store.memberNote(message.author.id) : undefined;
     const mode: NoteMode = kept?.mode ?? "mati";
-    const writable = notes && mayWrite(mode, noteInstruction(question));
+    const instruction = noteInstruction(question, name.split(/\s+/)[0]);
+    const writable = notes && mayWrite(mode, instruction);
     // What the channel said lately, when the bot reads it, but the burst it answers; the stored exchanges from before that.
     const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => !burst.ids.includes(other.id));
     const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
@@ -517,7 +519,9 @@ export function createChat(options: ChatOptions) {
     for (let extra = (result.requests ?? 1) - 1; extra > 0; extra--) budget.note(startedAt);
     // In a channel the model decided first: a reply, an emoji, or silence, which is never posted.
     const usage = { model: result.model, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
-    const spoken = result.text || (result.note !== undefined && writable ? CHAT_TEXT.noted : "");
+    // Only the model's words, or a line that says what was done with the note.
+    const forgetting = instruction === "forget" || instruction === "forget-all" || result.note === "";
+    const spoken = result.text || (result.note !== undefined && writable ? (forgetting ? CHAT_TEXT.forgot : CHAT_TEXT.noted) : "");
     const decision = deciding ? decide(spoken) : { kind: "reply" as const, text: spoken };
     if (burst.superseded) return;
     // An emoji goes at once; words wait until the writer has finished.
@@ -535,7 +539,7 @@ export function createChat(options: ChatOptions) {
       log.info("chat dropped a draft", { where, followed, why: "next message" });
       return;
     }
-    const noted = writable ? keepNote(message, where, result.note, kept?.note, kept !== undefined, startedAt) : false;
+    const noted = writable ? keepNote(message, where, result.note, kept?.note, kept !== undefined, startedAt, instruction === "forget-all") : false;
     await reply(message, noted && !kept ? `${text}\n\n${CHAT_TEXT.notedFirst}` : text);
     try {
       store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
