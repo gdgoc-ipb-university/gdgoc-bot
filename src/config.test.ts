@@ -41,6 +41,7 @@ describe("loadConfig", () => {
       siteUrl: "https://www.example.com",
       siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
+      incidentWebhookUrl: undefined,
       logLevel: "info",
       postChannels: { rules: undefined, welcome: undefined, perkenalan: undefined },
       staffLogChannelId: undefined,
@@ -91,6 +92,7 @@ describe("loadConfig", () => {
     expect(config).toMatchObject({
       siteApi: { url: "https://example-deployment.convex.site", key: "read-key" },
       healthPort: 3999,
+      incidentWebhookUrl: undefined,
       logLevel: "debug",
       postChannels: { rules: "333333333333333333", welcome: "444444444444444444", perkenalan: "888888888888888888" },
       staffLogChannelId: "555555555555555555",
@@ -135,6 +137,7 @@ describe("loadConfig", () => {
       staffRoleIds: [],
       siteApi: undefined,
       healthPort: DEFAULT_HEALTH_PORT,
+      incidentWebhookUrl: undefined,
       logLevel: "info",
       postChannels: { rules: undefined, perkenalan: undefined },
     });
@@ -155,6 +158,7 @@ describe("loadConfig", () => {
       DISCORD_CLIENT_ID: "secret-looking-1",
       DISCORD_GUILD_ID: "12",
       SITE_URL: "ftp://secret-looking-2",
+      INCIDENT_WEBHOOK_URL: "https://secret-looking-14.example/api/webhooks/1/secret-looking-15",
       HEALTH_PORT: "70000",
       LOG_LEVEL: "loud",
       RULES_CHANNEL_ID: "#rules",
@@ -190,6 +194,7 @@ describe("loadConfig", () => {
       "DISCORD_CLIENT_ID is not a Discord id",
       "DISCORD_GUILD_ID is not a Discord id",
       "SITE_URL is not an http(s) URL",
+      "INCIDENT_WEBHOOK_URL is not a Discord webhook URL",
       "HEALTH_PORT is not a port number",
       "LOG_LEVEL is not one of debug, info, warn, error",
       "RULES_CHANNEL_ID is not a Discord id",
@@ -221,6 +226,15 @@ describe("loadConfig", () => {
       "CHAT_USER_DAILY_LIMIT is not a whole number from 1 to 1000",
     ]);
     expect(problems.join(" ")).not.toMatch(/secret.looking|test-token-value/);
+  });
+
+  it("reads the incident webhook, a Discord webhook URL only", () => {
+    const webhook = "https://discord.com/api/webhooks/123456789012345678/abc-DEF_123";
+    expect(loadConfig({ ...valid, INCIDENT_WEBHOOK_URL: webhook }).incidentWebhookUrl).toBe(webhook);
+    expect(loadConfig({ ...valid, INCIDENT_WEBHOOK_URL: " " }).incidentWebhookUrl).toBeUndefined();
+    for (const wrong of ["http://discord.com/api/webhooks/1/abc", "https://discord.com/channels/1/2", "https://discord.com.example/api/webhooks/1/abc", "not a url"]) {
+      expect(problemsOf({ ...valid, INCIDENT_WEBHOOK_URL: wrong })).toEqual(["INCIDENT_WEBHOOK_URL is not a Discord webhook URL"]);
+    }
   });
 
   it("wants the site API's URL and key together", () => {
