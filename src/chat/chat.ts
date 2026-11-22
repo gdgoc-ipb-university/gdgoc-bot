@@ -31,6 +31,7 @@ export const CHAT_TEXT = {
   resting: (name: string) => `${name} lagi istirahat dulu, coba tanya lagi nanti ya.`,
   restingToday: (name: string) => `${name} udah banyak ngobrol hari ini dan lagi istirahat dulu. Coba lagi besok ya!`,
   enoughToday: (name: string) => `Kamu udah banyak ngobrol sama ${name} hari ini, lanjut besok ya!`,
+  overloaded: "Maaf, aku lagi kewalahan nih. Coba tanya lagi sebentar lagi ya.",
   blocked: "Maaf, yang itu aku nggak bisa bantu.",
   failed: "Maaf, aku lagi error. Coba lagi sebentar lagi, atau tanya pengurus lewat Instagram @gdgoc.ipb.",
 };
@@ -306,7 +307,9 @@ export function createChat(options: ChatOptions) {
         log.warn("chat resting after a quota error", { until: new Date(until).toISOString(), daily: error.daily });
         if (!followed) await reply(message, error.daily ? CHAT_TEXT.restingToday(name) : CHAT_TEXT.resting(name));
       } else if (!followed) {
-        await reply(message, error.kind === "blocked" ? CHAT_TEXT.blocked : CHAT_TEXT.failed);
+        // Overload and slowness pass in a minute or two; say so rather than that something broke.
+        const text = error.kind === "blocked" ? CHAT_TEXT.blocked : error.kind === "unavailable" || error.kind === "timeout" ? CHAT_TEXT.overloaded : CHAT_TEXT.failed;
+        await reply(message, text);
       }
       return;
     }

@@ -584,9 +584,11 @@ describe("limits", () => {
 describe("failures", () => {
   it.each([
     ["blocked", CHAT_TEXT.blocked],
-    ["unavailable", CHAT_TEXT.failed],
+    ["unavailable", CHAT_TEXT.overloaded],
     ["unauthorized", CHAT_TEXT.failed],
-    ["timeout", CHAT_TEXT.failed],
+    ["timeout", CHAT_TEXT.overloaded],
+    ["network", CHAT_TEXT.failed],
+    ["request", CHAT_TEXT.failed],
   ] as const)("answers a %s model with a short apology", async (kind, text) => {
     const { send, entries } = setup({ answers: [new ModelError(kind, "failed")] });
     expect(said(await send())).toEqual([text]);
