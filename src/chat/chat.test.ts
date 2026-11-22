@@ -467,6 +467,50 @@ describe("answering without a mention", () => {
   });
 });
 
+describe("member notes (#100)", () => {
+  const claude = (answers: FakeAnswer[]) => setup({ config: { provider: "anthropic" }, answers });
+
+  it("saves the note an 'ingat' asks for while memory is off, turns it on as manual, and says how to see or stop it", async () => {
+    const { send, store, requests, entries } = claude([{ text: "Oke, sudah kucatat kamu di track Web.", note: "Track Web." }]);
+    const fake = await send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });
+    expect(said(fake)).toEqual([`Oke, sudah kucatat kamu di track Web.\n\n${CHAT_TEXT.notedFirst}`]);
+    expect(store.memberNote(IDS.author)).toMatchObject({ mode: "manual", note: "Track Web." });
+    expect(requests[0]?.noteTool).toBe(true);
+    expect(requests[0]?.system).toContain("mode mati. Jangan pakai update_note");
+    expect(JSON.stringify(entries())).not.toContain("Track Web");
+  });
+
+  it("sends only the asker's own note, never another member's, and keeps a cleaned rewrite", async () => {
+    const { send, store, requests } = claude([{ text: "Siap, soal tim sudah kulupakan.", note: "Track Web.\nEmail budi@example.com" }]);
+    store.saveNote(IDS.author, "Track Web.\nTim Nusantara.", SERVER_TIME);
+    store.saveNote(IDS.other, "Track Mobile, tim Garuda.", SERVER_TIME);
+    const fake = await send({ content: `<@${IDS.bot}> lupakan soal tim ya` });
+    expect(said(fake)).toEqual(["Siap, soal tim sudah kulupakan."]);
+    const sent = JSON.stringify(requests[0]);
+    expect(sent).toContain("Tim Nusantara");
+    expect(sent).not.toMatch(/Garuda|Track Mobile/);
+    expect(store.memberNote(IDS.author)).toMatchObject({ note: "Track Web." });
+  });
+
+  it("forgets the note when the model empties it, and a plain answer keeps it another 90 days", async () => {
+    const { send, store, advance, now } = claude(["Final 17 Januari.", { text: "Oke, semua kulupakan.", note: "" }]);
+    store.setNoteMode(IDS.author, "otomatis", SERVER_TIME);
+    store.saveNote(IDS.author, "Track Web.", SERVER_TIME);
+    advance(60_000);
+    await send();
+    expect(store.memberNote(IDS.author)?.lastChatAt).toBe(now());
+    await send({ content: `<@${IDS.bot}> lupakan semua tentangku` });
+    expect(store.memberNote(IDS.author)).toMatchObject({ mode: "otomatis", note: undefined });
+  });
+
+  it("keeps no notes and offers no tool on another provider", async () => {
+    const { send, store, requests } = setup({ answers: [{ text: "Oke.", note: "Track Web." }] });
+    await send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });
+    expect(requests[0]?.noteTool).toBeUndefined();
+    expect(store.memberNote(IDS.author)).toBeUndefined();
+  });
+});
+
 describe("waiting for the writer to finish typing", () => {
   beforeEach(() => void vi.useFakeTimers({ now: SERVER_TIME }));
   afterEach(() => void vi.useRealTimers());

@@ -139,7 +139,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
   return { message: message as unknown as Message, raw: message, replies, reactions, channel };
 }
 
-export type FakeAnswer = string | Error | { text: string; finishReason: string };
+export type FakeAnswer = string | Error | { text: string; finishReason?: string; note?: string };
 
 /**
  * A model that answers with the next text, or the last one again, or fails with an error.
@@ -153,8 +153,8 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     sent.push(request);
     const next = script[Math.min(sent.length, script.length) - 1] ?? "";
     if (next instanceof Error) throw next;
-    const { text, finishReason } = typeof next === "string" ? { text: next, finishReason: "STOP" } : next;
-    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test" };
+    const { text, finishReason = "STOP", note } = typeof next === "string" ? { text: next } : next;
+    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test", ...(note === undefined ? {} : { note }) };
   });
   return { model: { answer } satisfies ChatModel, answer, requests, triages };
 }

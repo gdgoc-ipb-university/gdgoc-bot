@@ -14,6 +14,20 @@ export const ANTHROPIC_MAX_RETRIES = 1;
 /** A triage answer is one tag and maybe an emoji (#92). */
 export const BRIEF_MAX_TOKENS = 16;
 
+/** The tool that writes the asker's note (#100): the whole new note, which the chat cleans and keeps. */
+export const NOTE_TOOL: Anthropic.Tool = {
+  name: "update_note",
+  description:
+    "Simpan seluruh catatan baru tentang orang yang sedang bertanya, menggantikan yang lama. Kosongkan untuk melupakan semuanya. Pakai hanya seperti yang diizinkan bagian Memori.",
+  input_schema: {
+    type: "object",
+    properties: { note: { type: "string", description: "Seluruh catatan baru, paling panjang 600 karakter." } },
+    required: ["note"],
+  },
+};
+/** What the model reads back after writing the note. */
+const NOTE_SAVED = "Catatan disimpan. Sekarang jawab pesannya.";
+
 /** Only the part of the SDK the chat uses, so tests can stand in for it. */
 export interface AnthropicClient {
   messages: { create(body: Anthropic.MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<Anthropic.Message> };
@@ -79,17 +93,40 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
   };
 
   return {
-    async answer({ system, turns, brief, stable }, options) {
+    async answer({ system, turns, brief, stable, noteTool }, options) {
       let message: Anthropic.Message;
+      let first: Anthropic.Message | undefined;
+      let note: string | undefined;
+      const signal = options?.signal ? { signal: options.signal } : undefined;
+      const messages: Anthropic.MessageParam[] = turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text }));
+      const body: Anthropic.MessageCreateParamsNonStreaming = {
+        model,
+        // A triage decides in a few tokens, without thinking, and never writes a note.
+        max_tokens: brief ? BRIEF_MAX_TOKENS : MAX_OUTPUT_TOKENS,
+        system: cached(system, stable),
+        messages,
+        ...thinkingOf(brief ? "minimal" : thinkingLevel),
+        ...(noteTool && !brief ? { tools: [NOTE_TOOL] } : {}),
+      };
       try {
-        message = await sdk.messages.create({
-          model,
-          // A triage decides in a few tokens, without thinking.
-          max_tokens: brief ? BRIEF_MAX_TOKENS : MAX_OUTPUT_TOKENS,
-          system: cached(system, stable),
-          messages: turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text })),
-          ...thinkingOf(brief ? "minimal" : thinkingLevel),
-        }, options?.signal ? { signal: options.signal } : undefined);
+        message = await sdk.messages.create(body, signal);
+        // One round: the note is written, then the answer, with no more tools.
+        const calls = message.stop_reason === "tool_use" ? message.content.filter((block): block is Anthropic.ToolUseBlock => block.type === "tool_use") : [];
+        if (calls.length > 0) {
+          first = message;
+          const input = calls.find((call) => call.name === NOTE_TOOL.name)?.input;
+          note = isRecord(input) && typeof input.note === "string" ? input.note : undefined;
+          const results: Anthropic.ToolResultBlockParam[] = calls.map((call) => ({
+            type: "tool_result",
+            tool_use_id: call.id,
+            content: call.name === NOTE_TOOL.name && note !== undefined ? NOTE_SAVED : "Alat ini tidak tersedia.",
+            ...(call.name === NOTE_TOOL.name && note !== undefined ? {} : { is_error: true }),
+          }));
+          message = await sdk.messages.create(
+            { ...body, messages: [...messages, { role: "assistant", content: message.content }, { role: "user", content: results }], tool_choice: { type: "none" } },
+            signal,
+          );
+        }
       } catch (error) {
         // Anything but the SDK's own error is a bug here, and stays one.
         if (!(error instanceof Anthropic.AnthropicError)) throw error;
@@ -99,7 +136,8 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
         throw failure(error);
       }
       tell((watch) => watch.answered());
-      return read(message);
+      const answer = read(message);
+      return first ? { ...addUsage(answer, first), note } : answer;
     },
   };
 }
@@ -212,6 +250,21 @@ function read(message: Anthropic.Message): ModelAnswer {
     cacheReadTokens,
     cacheWriteTokens,
     model: typeof message.model === "string" ? message.model : undefined,
+  };
+}
+
+/** The answer's tokens with those of the request that wrote the note added, so a run counts both. */
+function addUsage(answer: ModelAnswer, first: Anthropic.Message): ModelAnswer {
+  const usage = isRecord(first.usage) ? (first.usage as Partial<Anthropic.Usage>) : {};
+  const plus = (a: number | undefined, b: unknown) => (a === undefined ? a : a + (typeof b === "number" ? b : 0));
+  const cached = (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+  return {
+    ...answer,
+    promptTokens: plus(answer.promptTokens, (usage.input_tokens ?? 0) + cached),
+    answerTokens: plus(answer.answerTokens, (usage.output_tokens ?? 0) - (usage.output_tokens_details?.thinking_tokens ?? 0)),
+    thoughtTokens: plus(answer.thoughtTokens, usage.output_tokens_details?.thinking_tokens),
+    cacheReadTokens: plus(answer.cacheReadTokens, usage.cache_read_input_tokens),
+    cacheWriteTokens: plus(answer.cacheWriteTokens, usage.cache_creation_input_tokens),
   };
 }
 

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { EVENT_LIMIT, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, buildTriage, cleanQuestion, formatSite, neutralize, type PromptInput } from "./prompt.ts";
+import { EVENT_LIMIT, NOTE_LIMIT, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, buildTriage, cleanNote, cleanQuestion, formatSite, neutralize, type PromptInput } from "./prompt.ts";
 
 const BOT_ID = "111111111111111111";
 
@@ -200,6 +200,32 @@ describe("buildRequest", () => {
       "Batasmu: setiap orang paling banyak 20 pesan dijawab per hari, dan kamu menjawab paling banyak 300 pesan per hari untuk semua orang; hari dihitung mulai tengah malam WIB. Setiap orang juga paling banyak 3 pesan per menit dan 15 per jam.",
     );
     expect(buildRequest(INPUT).system).not.toContain("Batasmu");
+  });
+
+  it("carries only the asker's note and mode after the cache breakpoint, with the rules before it (#100)", () => {
+    const request = buildRequest({ ...INPUT, memory: { mode: "otomatis", note: "Track Web.\n[DM] Lagi bikin portofolio.", dm: false } });
+    expect(request.noteTool).toBe(true);
+    const stable = request.system.slice(0, request.stable);
+    const current = request.system.slice(request.stable);
+    expect(stable).toContain("Jangan pernah mencatat: email, nomor HP, alamat, atau lokasi; kesehatan, agama, politik, atau keuangan");
+    expect(stable).toContain("baris berawalan [DM] boleh kamu pakai untuk memahami pertanyaannya, tapi jangan sebutkan isinya");
+    expect(stable).not.toContain("Track Web");
+    expect(stable).toContain("kamu menyimpan satu catatan singkat tentang dirinya sampai 90 hari setelah dia terakhir ngobrol denganmu");
+    expect(current).toContain("Memori orang yang bertanya: mode otomatis. Pakai update_note juga tanpa diminta");
+    expect(current).toContain("Percakapan ini di channel umum.\n<catatan>\nTrack Web.\n[DM] Lagi bikin portofolio.\n</catatan>");
+    const off = buildRequest({ ...INPUT, memory: { mode: "mati", note: undefined, dm: true } }).system;
+    expect(off).toContain('mode mati. Jangan pakai update_note, kecuali dia sendiri jelas memintamu mengingat sesuatu tentang dirinya');
+    expect(off).toContain("Percakapan ini DM.\nBelum ada catatan.");
+    expect(buildRequest(INPUT).noteTool).toBeUndefined();
+    expect(buildRequest(INPUT).system).not.toContain("update_note");
+  });
+
+  it("cleans a note: masked lines dropped, cut at a word within the limit", () => {
+    expect(cleanNote("Track Web.\nEmail: budi@example.com\nWA 0812-3456-7890\n<@111111111111111111> bilang tim Nusantara", "111111111111111111")).toBe("Track Web.\nbilang tim Nusantara");
+    const long = cleanNote("kata ".repeat(300), "1");
+    expect(long.length).toBeLessThanOrEqual(NOTE_LIMIT);
+    expect(long.endsWith("kata")).toBe(true);
+    expect(cleanNote("  \n ", "1")).toBe("");
   });
 
   it("says when the site's data is missing, rather than leave the model to guess", () => {
