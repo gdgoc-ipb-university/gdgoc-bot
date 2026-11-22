@@ -3,6 +3,8 @@ import {
   ConfigError,
   DEFAULT_ANNOUNCE_INTERVAL_MINUTES,
   DEFAULT_CHAT_DAILY_LIMIT,
+  DEFAULT_ANTHROPIC_DAILY_LIMIT,
+  DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_OPENROUTER_DAILY_LIMIT,
   DEFAULT_OPENROUTER_MODELS,
   isFreeModel,
@@ -173,6 +175,8 @@ describe("loadConfig", () => {
       CHAT_PROVIDER: "secret-looking-9",
       OPENROUTER_API_KEY: "secret looking 10",
       OPENROUTER_MODELS: "google/gemma-4-31b-it:free, secret-looking/paid-11",
+      ANTHROPIC_API_KEY: "secret looking 12",
+      ANTHROPIC_MODEL: "secret-looking-13",
       GEMINI_THINKING_LEVEL: "secret-looking-7",
       CHAT_CHANNEL_IDS: "888888888888888881,#bot-testing",
       CHAT_DMS: "on",
@@ -200,10 +204,12 @@ describe("loadConfig", () => {
       "REMIND_PING_ROLE_ID is not a Discord id",
       "SITE_API_URL is not an http(s) URL",
       "SITE_API_KEY contains a space",
-      "CHAT_PROVIDER is not one of gemini, openrouter",
+      "CHAT_PROVIDER is not one of gemini, openrouter, anthropic",
       "GEMINI_API_KEY contains a space",
       "OPENROUTER_API_KEY contains a space",
       "OPENROUTER_MODELS is not a comma-separated list of free models (ending in :free, or openrouter/free)",
+      "ANTHROPIC_API_KEY contains a space",
+      "ANTHROPIC_MODEL is not a model name such as claude-haiku-5-5",
       "GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite",
       "GEMINI_THINKING_LEVEL is not one of minimal, low, medium, high",
       "CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids",
@@ -246,6 +252,17 @@ describe("loadConfig", () => {
       expect(DEFAULT_GEMINI_THINKING_LEVEL).toBe("low");
       expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "" }).chat?.thinkingLevel).toBe("low");
       expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "minimal" }).chat?.thinkingLevel).toBe("minimal");
+    });
+
+    it("answers through Claude Haiku on Anthropic's API, under its own daily cap", () => {
+      const env = { ...valid, CHAT_PROVIDER: "Anthropic", ANTHROPIC_API_KEY: "sk-ant-test", CHAT_CHANNEL_IDS: channel };
+      expect(loadConfig(env).chat).toMatchObject({ provider: "anthropic", apiKey: "sk-ant-test", models: [DEFAULT_ANTHROPIC_MODEL], dailyLimit: DEFAULT_ANTHROPIC_DAILY_LIMIT });
+      expect(DEFAULT_ANTHROPIC_MODEL).toBe("claude-haiku-5-5");
+      expect(loadConfig({ ...env, ANTHROPIC_MODEL: "claude-sonnet-5-5", CHAT_DAILY_LIMIT: "100" }).chat).toMatchObject({ models: ["claude-sonnet-5-5"], dailyLimit: 100 });
+      // Another provider's key doesn't answer through Anthropic.
+      expect(problemsOf({ ...valid, CHAT_PROVIDER: "anthropic", OPENROUTER_API_KEY: "or-key", CHAT_CHANNEL_IDS: channel })).toEqual([
+        "CHAT_CHANNEL_IDS or CHAT_DMS is set without ANTHROPIC_API_KEY",
+      ]);
     });
 
     it("answers through OpenRouter's free models, in order, under its free daily limit", () => {

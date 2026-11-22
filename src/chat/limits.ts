@@ -83,9 +83,13 @@ export function createLimits(limits: Record<LimitScope, readonly Window[]> = LIM
 
 export type Limits = ReturnType<typeof createLimits>;
 
-/** Where a provider's daily quota resets at midnight: Google's in Pacific time, OpenRouter's in UTC. */
-export type QuotaZone = "America/Los_Angeles" | "UTC";
+/**
+ * Where a provider's daily quota resets at midnight: Google's in Pacific time, OpenRouter's in
+ * UTC. Anthropic has none, so the chat's own cap counts the day in WIB, the members' day.
+ */
+export type QuotaZone = "America/Los_Angeles" | "UTC" | "Asia/Jakarta";
 export const PACIFIC: QuotaZone = "America/Los_Angeles";
+export const WIB: QuotaZone = "Asia/Jakarta";
 
 const DAYS = new Map<QuotaZone, Intl.DateTimeFormat>();
 
@@ -98,7 +102,7 @@ export function quotaDay(now: number, zone: QuotaZone = PACIFIC): string {
 
 const HOUR = 60 * 60_000;
 
-/** When the next quota day starts. Midnight in both zones is always on the hour, also across daylight saving time. */
+/** When the next quota day starts. Midnight in every zone is always on the hour, also across daylight saving time. */
 export function nextQuotaDay(now: number, zone: QuotaZone = PACIFIC): number {
   const today = quotaDay(now, zone);
   let at = Math.ceil((now + 1) / HOUR) * HOUR;

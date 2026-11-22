@@ -7,7 +7,7 @@ import { FOLLOW_WINDOW_MS, GREETING_WAIT_MS, WAVE_GAP_MS, callsBy, createFollowB
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { PACIFIC, createBudget, createLimits, type ChatStatus, type QuotaZone } from "./limits.ts";
+import { PACIFIC, WIB, createBudget, createLimits, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { displayName, nameSpeakers } from "./names.ts";
 import { buildRequest, cleanQuestion, type Following, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
@@ -64,8 +64,8 @@ type Followed = "window" | "name";
 export function createChat(options: ChatOptions) {
   const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, greetingMs = GREETING_WAIT_MS } = options;
   const limits = createLimits();
-  // Each provider's free day starts at its own midnight.
-  const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : PACIFIC;
+  // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
+  const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
   const budget = createBudget(store, config.dailyLimit, zone);
   const buffer = createBuffer();
   const follows = createFollowBudget(config.dailyLimit, limits, zone);
@@ -264,7 +264,21 @@ export function createChat(options: ChatOptions) {
     ]);
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
     const context = seen.map((other) => sayIt(other, seen, named));
-    const request = buildRequest({ name, siteUrl, knowledge, site, now: startedAt, history, context, reads, follow: following, asker: named(message.author.id), question, repliedTo });
+    const request = buildRequest({
+      name,
+      siteUrl,
+      knowledge,
+      site,
+      now: startedAt,
+      history,
+      context,
+      reads,
+      provider: config.provider,
+      follow: following,
+      asker: named(message.author.id),
+      question,
+      repliedTo,
+    });
 
     let result: ModelAnswer;
     try {
