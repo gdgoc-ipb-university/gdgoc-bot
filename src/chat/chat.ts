@@ -7,7 +7,7 @@ import { FOLLOW_WINDOW_MS, GREETING_WAIT_MS, WAVE_GAP_MS, callsBy, createFollowB
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { PACIFIC, WIB, createBudget, createLimits, type ChatStatus, type QuotaZone } from "./limits.ts";
+import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { displayName, nameSpeakers } from "./names.ts";
 import { buildRequest, cleanQuestion, type Following, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
@@ -30,6 +30,8 @@ export const CHAT_TEXT = {
   busy: "Lagi rame nih, aku jawab yang lain dulu. Coba lagi sebentar lagi ya.",
   resting: (name: string) => `${name} lagi istirahat dulu, coba tanya lagi nanti ya.`,
   restingToday: (name: string) => `${name} udah banyak ngobrol hari ini dan lagi istirahat dulu. Coba lagi besok ya!`,
+  enoughToday: (name: string) => `Kamu udah banyak ngobrol sama ${name} hari ini, lanjut besok ya!`,
+  overloaded: "Maaf, aku lagi kewalahan nih. Coba tanya lagi sebentar lagi ya.",
   blocked: "Maaf, yang itu aku nggak bisa bantu.",
   failed: "Maaf, aku lagi error. Coba lagi sebentar lagi, atau tanya pengurus lewat Instagram @gdgoc.ipb.",
 };
@@ -69,6 +71,7 @@ export function createChat(options: ChatOptions) {
   const budget = createBudget(store, config.dailyLimit, zone);
   const buffer = createBuffer();
   const follows = createFollowBudget(config.dailyLimit, limits, zone);
+  const perPerson = createPersonDaily(config.userDailyLimit, zone);
   /** Bare greetings waiting for their writer's next message, by channel and writer. */
   const greetings = new Map<string, { message: Message; timer: NodeJS.Timeout }>();
   /** When each writer last greeted the bot in a channel, which opens the window for them as an answer would; and when it last waved back. */
@@ -218,6 +221,10 @@ export function createChat(options: ChatOptions) {
       const justGreeted = (greeted.get(keyOf(message)) ?? -Infinity) >= startedAt - FOLLOW_WINDOW_MS;
       const answeredLast = justGreeted || store.chatTurns(message.channelId, startedAt - FOLLOW_WINDOW_MS, 1)[0]?.speaker === message.author.id;
       const spokeAt = spokeTo(message, startedAt - FOLLOW_WINDOW_MS);
+      if (!perPerson.allows(message.author.id, startedAt)) {
+        log.info("chat let a message pass", { where, why: "person" });
+        return;
+      }
       if (!question || !follows.take(message.author.id, message.channelId, startedAt, requests, answeredLast)) {
         log.info("chat let a message pass", { where, why: "budget" });
         return;
@@ -227,6 +234,7 @@ export function createChat(options: ChatOptions) {
         log.info("chat let a message pass", { where, why: spend.reason });
         return;
       }
+      perPerson.count(message.author.id, startedAt);
       return ask(message, where, startedAt, question, { why: followed, answeredLast, spokeAt, greeted: justGreeted });
     }
 
@@ -238,6 +246,12 @@ export function createChat(options: ChatOptions) {
     }
     // A bare greeting never gets here; nothing to ask is nothing to answer.
     if (!question) return;
+    if (!perPerson.allows(message.author.id, startedAt)) {
+      const notify = perPerson.tell(message.author.id, startedAt);
+      log.info("chat limited", { where, scope: "day", notified: notify });
+      if (notify) await reply(message, CHAT_TEXT.enoughToday(name));
+      return;
+    }
     const spend = budget.spend(startedAt);
     if (!spend.ok) {
       log.info("chat resting", { where, reason: spend.reason, until: new Date(spend.until).toISOString() });
@@ -245,6 +259,7 @@ export function createChat(options: ChatOptions) {
       return;
     }
 
+    perPerson.count(message.author.id, startedAt);
     if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
     return ask(message, where, startedAt, question, undefined, greeting);
   }
@@ -292,7 +307,9 @@ export function createChat(options: ChatOptions) {
         log.warn("chat resting after a quota error", { until: new Date(until).toISOString(), daily: error.daily });
         if (!followed) await reply(message, error.daily ? CHAT_TEXT.restingToday(name) : CHAT_TEXT.resting(name));
       } else if (!followed) {
-        await reply(message, error.kind === "blocked" ? CHAT_TEXT.blocked : CHAT_TEXT.failed);
+        // Overload and slowness pass in a minute or two; say so rather than that something broke.
+        const text = error.kind === "blocked" ? CHAT_TEXT.blocked : error.kind === "unavailable" || error.kind === "timeout" ? CHAT_TEXT.overloaded : CHAT_TEXT.failed;
+        await reply(message, text);
       }
       return;
     }

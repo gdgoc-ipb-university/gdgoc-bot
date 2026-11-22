@@ -91,6 +91,8 @@ export interface ChatConfig {
   follow: boolean;
   /** Requests to the model per quota day: under a free tier's daily quota, or a cost cap with Anthropic. */
   dailyLimit: number;
+  /** Requests one person may cause per quota day, with a mention or without, so no one spends the day's for everyone. */
+  userDailyLimit: number;
 }
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
@@ -120,6 +122,8 @@ export const DEFAULT_ANTHROPIC_MODEL = "claude-haiku-5-5";
  * OpenRouter. At Haiku's price it stays a few dollars a month (#86).
  */
 export const DEFAULT_ANTHROPIC_DAILY_LIMIT = 300;
+/** Above the 15 an hour a person gets anyway: a long conversation, but not the whole day's. */
+export const DEFAULT_CHAT_USER_DAILY_LIMIT = 20;
 
 /**
  * Whether OpenRouter answers it free of charge: a `:free` model, or the router to them. A
@@ -281,6 +285,11 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 10_000) {
     problems.push("CHAT_DAILY_LIMIT is not a whole number from 1 to 10000");
   }
+  const userLimit = optional("CHAT_USER_DAILY_LIMIT");
+  const userDailyLimit = userLimit !== undefined ? Number(userLimit) : DEFAULT_CHAT_USER_DAILY_LIMIT;
+  if (!Number.isInteger(userDailyLimit) || userDailyLimit < 1 || userDailyLimit > 1_000) {
+    problems.push("CHAT_USER_DAILY_LIMIT is not a whole number from 1 to 1000");
+  }
   const chatWanted = chatChannelIds.length > 0 || dmSwitch === "true";
   const { key: apiKey, name: keyName } = {
     openrouter: { key: openRouterApiKey, name: "OPENROUTER_API_KEY" },
@@ -317,6 +326,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             dms: dmSwitch === "true",
             follow: followSwitch === "true",
             dailyLimit,
+            userDailyLimit,
           }
         : undefined,
   };
