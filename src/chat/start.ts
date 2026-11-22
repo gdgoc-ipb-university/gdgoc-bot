@@ -59,7 +59,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   client.on(Events.MessageCreate, listener);
   // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
   const typing = ({ channel, user, startedTimestamp }: ClientEvents[Events.TypingStart][0]) => {
-    if (user.bot || !(channel.isDMBased() || options.config.channelIds.includes(channel.id) || (channel.isThread() && options.config.channelIds.includes(channel.parentId ?? "")))) return;
+    const place = channel.isDMBased() ? options.config.dms : options.config.channelIds.includes(channel.id) || (channel.isThread() && options.config.channelIds.includes(channel.parentId ?? ""));
+    if (user.bot || !place) return;
     chat.typing(channel.id, user.id, startedTimestamp);
   };
   client.on(Events.TypingStart, typing);
@@ -89,6 +90,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   return {
     status: () => chat.status(),
     stop() {
+      chat.stop();
       clearInterval(timer);
       client.off(Events.MessageCreate, listener);
       client.off(Events.TypingStart, typing);
