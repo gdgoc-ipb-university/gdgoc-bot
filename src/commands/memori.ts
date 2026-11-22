@@ -6,7 +6,7 @@ import type { Command } from "./types.ts";
 /** What `/memori` uses of the chat's notes; unset while the chat can't keep them. */
 export type MemberNotes = Pick<Store, "memberNote" | "setNoteMode" | "clearNote">;
 
-const AFTER = "Lihat catatannya dengan /memori lihat, hapus dengan /memori hapus, atau matikan dengan /memori mati. Catatan dihapus 90 hari setelah kamu terakhir ngobrol dengan Gogo, atau saat kamu keluar dari server.";
+const AFTER = "Lihat catatannya dengan /memori lihat, hapus dengan /memori hapus, atau matikan dengan /memori mati. Catatan dihapus 90 hari setelah kamu terakhir ngobrol dengan Gogo, atau paling lambat sehari setelah kamu keluar dari server.";
 /** For the server's SMA and SMK students; Aldio to confirm the wording (#100). */
 const MINORS = "Kalau kamu di bawah 18 tahun, minta izin orang tua dulu ya.";
 
@@ -30,6 +30,8 @@ export const MEMORI_TEXT = {
 
 export interface MemoriOptions extends MemberCommandOptions {
   notes: MemberNotes | undefined;
+  /** Whether the chat writes new notes; without it, a member can still see, delete or turn off theirs. */
+  canKeep?: boolean;
   now?: () => number;
 }
 
@@ -38,7 +40,7 @@ export interface MemoriOptions extends MemberCommandOptions {
  * exactly as stored, and deletes it. Every answer is only for them, and no other command,
  * staff's included, reads a note.
  */
-export function createMemori({ notes, isPublic, now = Date.now }: MemoriOptions): Command {
+export function createMemori({ notes, isPublic, canKeep = true, now = Date.now }: MemoriOptions): Command {
   return {
     data: memberCommand("memori", MEMORI_TEXT.description, isPublic)
       .addSubcommand((sub) => sub.setName("mati").setDescription(MEMORI_TEXT.off))
@@ -64,6 +66,7 @@ export function createMemori({ notes, isPublic, now = Date.now }: MemoriOptions)
         return;
       }
       const mode = sub as NoteMode;
+      if (mode !== "mati" && !canKeep) return void (await say(MEMORI_TEXT.unavailable));
       notes.setNoteMode(userId, mode, now());
       await say(mode === "mati" ? MEMORI_TEXT.turnedOff(Boolean(current?.note)) : mode === "manual" ? MEMORI_TEXT.turnedManual : MEMORI_TEXT.turnedAuto);
     },

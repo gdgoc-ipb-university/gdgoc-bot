@@ -18,6 +18,7 @@ function base(
     triage?: FakeAnswer[];
     siteApi?: ReturnType<typeof fakeSiteApi> | null;
     reads?: boolean;
+    notesOpen?: boolean;
     /** The fake timers' clock, for waits that run on timers. */
     clock?: () => number;
   } = {},
@@ -39,6 +40,7 @@ function base(
     model,
     knowledge: KNOWLEDGE,
     reads: options.reads,
+    notesOpen: options.notesOpen,
     log,
     now: current,
   });
@@ -543,6 +545,65 @@ describe("member notes (#100)", () => {
     expect(store.memberNote(IDS.author)?.lastChatAt).toBe(now());
     await send({ content: `<@${IDS.bot}> lupakan semua tentangku` });
     expect(store.memberNote(IDS.author)).toMatchObject({ mode: "otomatis", note: undefined });
+  });
+
+  it("in mati, a question about memory offers no tool, and a note the model writes anyway is dropped", async () => {
+    const { send, store, requests } = claude([{ text: "Aku nggak lihat pesanmu kemarin.", note: "Suka nanya." }]);
+    await send({ content: `<@${IDS.bot}> gogo, ingat nggak aku kemarin nanya apa?` });
+    expect(requests[0]?.noteTool).toBe(false);
+    expect(store.memberNote(IDS.author)).toBeUndefined();
+  });
+
+  it("in manual, a project mentioned without 'ingat' isn't noted", async () => {
+    const { send, store, requests } = claude([{ text: "Keren!", note: "Track Web.\nBikin landing page." }]);
+    store.saveNote(IDS.author, "Track Web.", SERVER_TIME);
+    await send({ content: `<@${IDS.bot}> aku lagi bikin landing page pakai Next.js` });
+    expect(requests[0]?.noteTool).toBe(false);
+    expect(store.memberNote(IDS.author)?.note).toBe("Track Web.");
+  });
+
+  it("drops a note from a request that /memori overtook: mati or hapus wins", async () => {
+    const chat = claude([{ text: "Oke, kucatat.", note: "Track Web." }]);
+    const release = chat.pause();
+    const handled = chat.send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    chat.chat.notes.setNoteMode(IDS.author, "mati", chat.now());
+    release();
+    await handled;
+    expect(chat.store.memberNote(IDS.author)).toBeUndefined();
+  });
+
+  it("never sends DM lines to a public channel, keeps them on a rewrite there, and marks what's new in a DM", async () => {
+    const chat = claude([{ text: "Oke.", note: "Track Web.\nTim Nusantara." }, { text: "Siap.", note: "Track Web.\nTim Nusantara.\nIkut lomba UI/UX." }]);
+    chat.store.setNoteMode(IDS.author, "otomatis", SERVER_TIME);
+    chat.store.saveNote(IDS.author, "Track Web.\n[DM] Lagi siapin beasiswa.", SERVER_TIME);
+    chat.store.setNoteMode(IDS.author, "otomatis", SERVER_TIME);
+    await chat.send({ content: `<@${IDS.bot}> timku Nusantara` });
+    expect(JSON.stringify(chat.requests[0])).not.toContain("beasiswa");
+    expect(chat.store.memberNote(IDS.author)?.note).toBe("Track Web.\nTim Nusantara.\n[DM] Lagi siapin beasiswa.");
+  });
+
+  it("answers with a short line when the model only wrote the note, and counts both requests", async () => {
+    const { send, chat } = claude([{ text: "", note: "Track Web.", requests: 2 }]);
+    expect(said(await send({ content: `<@${IDS.bot}> ingat ya aku di track Web` }))).toEqual([`${CHAT_TEXT.noted}\n\n${CHAT_TEXT.notedFirst}`]);
+    expect(chat.status().requests).toBe(2);
+  });
+
+  it("keeps notes only for those who may run /memori while member commands are staff-only", async () => {
+    const closed = setup({ config: { provider: "anthropic" }, notesOpen: false, answers: [{ text: "Oke.", note: "Track Web." }] });
+    await closed.send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });
+    expect(closed.requests[0]?.noteTool).toBeUndefined();
+    expect(closed.store.memberNote(IDS.author)).toBeUndefined();
+    await closed.send({ content: `<@${IDS.bot}> ingat ya aku di track Web`, staff: true });
+    expect(closed.store.memberNote(IDS.author)?.note).toBe("Track Web.");
+  });
+
+  it("keeps the note another 90 days on any exchange, also one that posts nothing", async () => {
+    const { send, store, advance, now } = claude(["[diam]"]);
+    store.saveNote(IDS.author, "Track Web.", SERVER_TIME);
+    advance(60_000);
+    await send({ content: `<@${IDS.bot}> bodoh` });
+    expect(store.memberNote(IDS.author)?.lastChatAt).toBe(now());
   });
 
   it("keeps no notes and offers no tool on another provider", async () => {

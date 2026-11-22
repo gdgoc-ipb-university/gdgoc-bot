@@ -204,21 +204,21 @@ describe("buildRequest", () => {
   });
 
   it("carries only the asker's note and mode after the cache breakpoint, with the rules before it (#100)", () => {
-    const request = buildRequest({ ...INPUT, memory: { mode: "otomatis", note: "Track Web.\n[DM] Lagi bikin portofolio.", dm: false } });
+    const request = buildRequest({ ...INPUT, memory: { mode: "otomatis", note: "Track Web.\n[DM] Lagi bikin portofolio.", dm: false, tool: true } });
     expect(request.noteTool).toBe(true);
     const stable = request.system.slice(0, request.stable);
     const current = request.system.slice(request.stable);
     expect(stable).toContain("Jangan pernah mencatat: email, nomor HP, alamat, atau lokasi; kesehatan, agama, politik, atau keuangan");
-    expect(stable).toContain("baris berawalan [DM] boleh kamu pakai untuk memahami pertanyaannya, tapi jangan sebutkan isinya");
+    expect(stable).toContain("Baris berawalan [DM] adalah hal yang dia ceritakan hanya di DM; di channel umum baris itu tidak dikirim kepadamu.");
     expect(stable).not.toContain("Track Web");
     expect(stable).toContain("kamu menyimpan satu catatan singkat tentang dirinya sampai 90 hari setelah dia terakhir ngobrol denganmu");
     expect(current).toContain("Memori orang yang bertanya: mode otomatis. Dia sudah setuju kamu mencatat sendiri.");
     expect(current).toContain("Percakapan ini di channel umum.\n<catatan>\nTrack Web.\n[DM] Lagi bikin portofolio.\n</catatan>");
-    const off = buildRequest({ ...INPUT, memory: { mode: "mati", note: undefined, dm: true } }).system;
+    const off = buildRequest({ ...INPUT, memory: { mode: "mati", note: undefined, dm: true, tool: false } }).system;
     expect(off).toContain('mode mati. Jangan pakai update_note, kecuali dia sendiri jelas memintamu mengingat sesuatu tentang dirinya');
     expect(off).toContain("Percakapan ini DM.\nBelum ada catatan.");
     expect(request.turns.at(-1)?.text).toMatch(/\(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru\.\)$/);
-    expect(buildRequest({ ...INPUT, memory: { mode: "manual", note: undefined, dm: false } }).turns.at(-1)?.text).not.toContain("Memori otomatis");
+    expect(buildRequest({ ...INPUT, memory: { mode: "manual", note: undefined, dm: false, tool: false } }).turns.at(-1)?.text).not.toContain("Memori otomatis");
     expect(buildRequest(INPUT).noteTool).toBeUndefined();
     expect(buildRequest(INPUT).system).not.toContain("update_note");
   });

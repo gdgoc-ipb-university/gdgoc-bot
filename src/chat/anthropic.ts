@@ -106,7 +106,8 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
         system: cached(system, stable),
         messages,
         ...thinkingOf(brief ? "minimal" : thinkingLevel),
-        ...(noteTool && !brief ? { tools: [NOTE_TOOL] } : {}),
+        // Present whenever notes are on, so the cached prefix is the same; closed when the mode doesn't allow writing.
+        ...(noteTool !== undefined && !brief ? { tools: [NOTE_TOOL], ...(noteTool ? {} : { tool_choice: { type: "none" as const } }) } : {}),
       };
       try {
         message = await sdk.messages.create(body, signal);
@@ -136,8 +137,11 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
         throw failure(error);
       }
       tell((watch) => watch.answered());
-      const answer = read(message);
-      return first ? { ...addUsage(answer, first), note } : answer;
+      if (!first) return read(message);
+      // After the note, the answer may come back empty: the first response's words, or none, rather than a failure.
+      const spoken = [message, first].find((each) => textOf(each));
+      const answer = read(spoken ?? message, true);
+      return { ...addUsage(answer, first), note, requests: 2 };
     },
   };
 }
@@ -221,17 +225,22 @@ function errorCode(body: unknown): string | undefined {
   return details && typeof details.error_code === "string" ? details.error_code : undefined;
 }
 
-/** The answer's text blocks, without thinking, with the stop reason and the tokens. */
-function read(message: Anthropic.Message): ModelAnswer {
-  const extra = { provider: "anthropic", status: 200 };
-  const finishReason = message.stop_reason ? (FINISH[message.stop_reason] ?? message.stop_reason.toUpperCase()) : undefined;
-  if (message.stop_reason === "refusal") throw new ModelError("blocked", "refused to answer", extra);
-  const text = (Array.isArray(message.content) ? message.content : [])
+/** The message's text blocks, without thinking. */
+function textOf(message: Anthropic.Message): string {
+  return (Array.isArray(message.content) ? message.content : [])
     .filter((block): block is Anthropic.TextBlock => block.type === "text" && typeof block.text === "string")
     .map((block) => block.text)
     .join("")
     .trim();
-  if (!text) throw new ModelError("invalid", `answered without text${finishReason ? `: ${finishReason}` : ""}`, extra);
+}
+
+/** The answer's text blocks, without thinking, with the stop reason and the tokens; `empty` allows no text, after a note. */
+function read(message: Anthropic.Message, empty = false): ModelAnswer {
+  const extra = { provider: "anthropic", status: 200 };
+  const finishReason = message.stop_reason ? (FINISH[message.stop_reason] ?? message.stop_reason.toUpperCase()) : undefined;
+  if (message.stop_reason === "refusal") throw new ModelError("blocked", "refused to answer", extra);
+  const text = textOf(message);
+  if (!text && !empty) throw new ModelError("invalid", `answered without text${finishReason ? `: ${finishReason}` : ""}`, extra);
 
   const usage = isRecord(message.usage) ? (message.usage as Partial<Anthropic.Usage>) : {};
   const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);

@@ -14,7 +14,8 @@ describe("sweepLeavers (#100)", () => {
     const store = openStore(":memory:");
     for (const id of [STAYED, LEFT, UNSURE]) store.saveNote(id, "Track Web.", 0);
     const unknown = new DiscordAPIError({ code: RESTJSONErrorCodes.UnknownMember, message: "Unknown Member" }, RESTJSONErrorCodes.UnknownMember, 404, "GET", "/guilds/x/members/y", {});
-    const fetch = vi.fn(async (id: string) => {
+    const fetch = vi.fn(async ({ user: id, force }: { user: string; force: boolean }) => {
+      expect(force).toBe(true);
       if (id === LEFT) throw unknown;
       if (id === UNSURE) throw new Error("socket hang up");
       return {};
