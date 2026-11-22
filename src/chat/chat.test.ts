@@ -1,4 +1,4 @@
-import { MessageFlags } from "discord.js";
+import { MessageFlags, type Message } from "discord.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
 import { SiteApiError } from "../site/api.ts";
@@ -28,7 +28,7 @@ function base(
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
   const store = openStore(":memory:");
   // Triage lets the channel's chatter pass unless a test says otherwise.
-  const { model, answer, requests, triages } = fakeModel(options.answers, options.triage ?? ["[diam]"]);
+  const { model, answer, requests, triages, pause, cancelled } = fakeModel(options.answers, options.triage ?? ["[diam]"]);
   const siteApi = options.siteApi === null ? undefined : (options.siteApi ?? fakeSiteApi({ events: [EXAMPLE.event] }));
   const chat = createChat({
     config: { ...CHAT_CONFIG, ...options.config },
@@ -48,7 +48,7 @@ function base(
     return fake;
   };
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  return { chat, store, answer, requests, triages, send, lines, entries, advance: (ms: number) => (time += ms), now: current };
+  return { chat, store, answer, requests, triages, pause, cancelled, send, lines, entries, advance: (ms: number) => (time += ms), now: current };
 }
 
 const setup = base;
@@ -311,6 +311,23 @@ describe("reading its channels", () => {
     expect(second.channel.messages?.fetch).not.toHaveBeenCalled();
   });
 
+  it("keeps a deletion or an edit that comes while the channel's last messages are read", async () => {
+    const { chat, send, requests, now } = setup({ reads: true });
+    const deleted = fakeMessage({ content: "nomorku sekian", mention: false, at: now() - 2_000 }).message;
+    const edited = fakeMessage({ content: "finalnya kapan", mention: false, author: { id: IDS.other }, at: now() - 1_000 }).message;
+    let arrive: (messages: Message[]) => void = () => undefined;
+    const earlier = new Promise<Message[]>((resolve) => (arrive = resolve));
+    const asked = send({ content: `<@${IDS.bot}> ada yang tahu?`, earlier });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    chat.forget(IDS.channel, [deleted.id]);
+    chat.edit({ ...edited, content: "finalnya kapan? online?" } as never);
+    arrive([edited, deleted]);
+    await asked;
+    const sent = requests[0]?.turns.map((turn) => turn.text).join("\n") ?? "";
+    expect(sent).not.toContain("nomorku");
+    expect(sent).toContain("finalnya kapan? online?");
+  });
+
   it("goes on without the channel's last messages when Discord won't give them, and never reads a DM's", async () => {
     const { send, entries } = setup({ reads: true, config: { dms: true } });
     expect(said(await send({ earlier: new Error("Missing Access") }))).toHaveLength(1);
@@ -422,7 +439,7 @@ describe("answering without a mention", () => {
 
   it("triages within CHAT_TRIAGE_DAILY_LIMIT, apart from the day's answers and the person's", async () => {
     const { send, answer, chat, entries } = reading({ triage: ["[diam]"], config: { triageDailyLimit: 2, userDailyLimit: 1 } });
-    for (const text of ["satu", "dua", "tiga"]) await send({ content: text, mention: false });
+    for (const [text, id] of [["satu", IDS.author], ["dua", IDS.other], ["tiga", IDS.author]] as const) await send({ content: text, mention: false, author: { id } });
     expect(answer).toHaveBeenCalledTimes(2);
     expect(entries().find((entry) => entry.msg === "chat let a message pass")).toMatchObject({ why: "triage" });
     expect(chat.status().requests).toBe(0);
@@ -432,6 +449,31 @@ describe("answering without a mention", () => {
     const off = reading({ config: { triageDailyLimit: 0 } });
     await off.send({ content: "gogo, final kapan?", mention: false });
     expect(off.answer).not.toHaveBeenCalled();
+  });
+
+  it("keeps one person to a tenth of the triage cap, so one chatty member can't deafen the bot", async () => {
+    const { send, triages, entries } = reading({ triage: ["[diam]"], config: { triageDailyLimit: 20 } });
+    for (const text of ["satu", "dua", "tiga"]) await send({ content: text, mention: false });
+    expect(triages).toHaveLength(2);
+    expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["triage"]);
+  });
+
+  it("doesn't triage while the bot rests, nor once the person or the day can't pay for an answer", async () => {
+    const resting = reading({ answers: [new ModelError("quota", "answered 429", { retryAfterMs: 60_000 })] });
+    await resting.send();
+    await resting.send({ content: "gogo?", mention: false });
+    expect(resting.triages).toEqual([]);
+    expect(resting.entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["resting"]);
+
+    const spent = reading({ config: { userDailyLimit: 1 } });
+    await spent.send();
+    await spent.send({ content: "gogo?", mention: false });
+    expect(spent.triages).toEqual([]);
+  });
+
+  it("answers a mention of its own managed role as a mention of itself", async () => {
+    const { send } = reading({ triage: ["[diam]"] });
+    expect(said(await send({ content: "<@&999999999999999990> kapan final?", mention: false, roles: [{ id: "999999999999999990", tags: { botId: IDS.bot } }] }))).toHaveLength(1);
   });
 
   it("answers at most three messages without a mention a minute in a channel", async () => {
@@ -514,7 +556,7 @@ describe("waiting for the writer to finish typing", () => {
   });
 
   it("drops the draft when their next message comes, and answers both together, replying to the last", async () => {
-    const chat = setup({ reads: true, answers: ["[balas]\nHai! Finalnya 17 Januari 2027."] });
+    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[balas]\nHai! Finalnya 17 Januari 2027."] });
     typing(chat, 500);
     const greeting = fakeMessage({ content: `<@${IDS.bot}> halo gogo`, at: chat.now() });
     const first = chat.chat.handle(greeting.message);
@@ -523,12 +565,73 @@ describe("waiting for the writer to finish typing", () => {
     await first;
     expect(greeting.replies).toEqual([]);
     expect(said(question)).toEqual(["Hai! Finalnya 17 Januari 2027."]);
-    expect(chat.triages).toEqual([]);
+    // The message without a mention joined only once triage said it's for the bot.
+    expect(chat.triages).toHaveLength(1);
     const last = chat.requests.at(-1)?.turns.at(-1)?.text ?? "";
     expect(last).toContain('<pesan dari="Budi Santoso" sekarang="ya">\nhalo gogo\nkapan final tech league?\n</pesan>');
     expect(last.match(/halo gogo/g)).toHaveLength(1);
     expect(chat.entries().find((entry) => entry.msg === "chat dropped a draft")).toBeDefined();
     expect(chat.store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.question)).toEqual(["halo gogo\nkapan final tech league?"]);
+  });
+
+  it("charges a burst's limits once: four quick messages get one answer, no 'slow down', and count once", async () => {
+    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[balas]\nFinalnya daring, 17 Januari 2027."] });
+    typing(chat, 60_000);
+    const messages = [`<@${IDS.bot}> halo`, "mau tanya", "kapan final?", "online kan?"].map((content) => fakeMessage({ content, mention: content.startsWith("<@"), at: chat.now() }));
+    const handled = messages.map((fake) => chat.chat.handle(fake.message));
+    await later(chat, HOLD_CAP_MS);
+    await Promise.all(handled);
+    expect(messages.map((fake) => said(fake))).toEqual([[], [], [], ["Finalnya daring, 17 Januari 2027."]]);
+    expect(chat.chat.status().requests).toBe(1);
+    expect(chat.requests.at(-1)?.turns.at(-1)?.text).toContain("halo\nmau tanya\nkapan final?\nonline kan?");
+  });
+
+  it("lets a message without a mention that triage leaves alone pass, and posts the draft as it was", async () => {
+    const chat = setup({ reads: true, triage: ["[diam]"], answers: ["[balas]\nFinal 17 Januari 2027."] });
+    typing(chat, 500);
+    const asked = fakeMessage({ content: `<@${IDS.bot}> kapan final?`, at: chat.now() });
+    const first = chat.chat.handle(asked.message);
+    await later(chat, 2_000);
+    const aside = await chat.send({ content: "eh rin, nanti malam jadi?", mention: false });
+    await later(chat, TYPING_STALE_MS);
+    await first;
+    expect(said(asked)).toEqual(["Final 17 Januari 2027."]);
+    expect([aside.replies, aside.reactions]).toEqual([[], []]);
+    expect(chat.requests.at(-1)?.turns.at(-1)?.text).not.toContain("rin");
+  });
+
+  it("cancels a request mid-flight when the next message comes, and answers once", async () => {
+    const chat = setup({ answers: ["Satu jawaban untuk keduanya."] });
+    const release = chat.pause();
+    const first = fakeMessage({ content: `<@${IDS.bot}> halo`, at: chat.now() });
+    const handled = chat.chat.handle(first.message);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = chat.chat.handle(fakeMessage({ content: `<@${IDS.bot}> kapan final?`, at: chat.now() }).message);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.cancelled.count).toBe(1);
+    release();
+    await Promise.all([handled, second]);
+    expect(first.replies).toEqual([]);
+    expect(chat.entries().filter((entry) => entry.level === "error" || entry.msg === "the model did not answer")).toEqual([]);
+  });
+
+  it("cancels a triage mid-flight when the chat stops, saying nothing", async () => {
+    const chat = setup({ reads: true, triage: ["[balas]"] });
+    chat.pause();
+    const fake = fakeMessage({ content: "gogo?", mention: false, at: chat.now() });
+    const handled = chat.chat.handle(fake.message);
+    await vi.advanceTimersByTimeAsync(0);
+    chat.chat.stop();
+    await handled;
+    expect(chat.cancelled.count).toBe(1);
+    expect([fake.replies, chat.requests]).toEqual([[], []]);
+  });
+
+  it("forgets typing within half a minute", async () => {
+    const chat = setup();
+    typing(chat, 0);
+    await later(chat, 30_000);
+    expect(said(await chat.send())).toHaveLength(1);
   });
 
   it("reacts at once, typing or not", async () => {
