@@ -4,7 +4,7 @@ import { createLogger } from "../log.ts";
 import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
-import { CHAT_TEXT, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { WIB, nextQuotaDay } from "./limits.ts";
 import { BARE_MENTION } from "./prompt.ts";
@@ -570,6 +570,17 @@ describe("limits", () => {
     for (let i = 0; i < 3; i++) await send();
     const bare = await send({ content: `<@${IDS.bot}>` });
     expect([said(bare), bare.reactions]).toEqual([[], []]);
+  });
+
+  it("deletes a member's note 90 days after they last chatted (#100)", () => {
+    const { chat, store, advance } = setup();
+    store.saveNote(IDS.author, "Track Web.", SERVER_TIME);
+    advance(NOTE_RETENTION_MS - 1);
+    chat.purge();
+    expect(store.memberNote(IDS.author)).toBeDefined();
+    advance(2);
+    chat.purge();
+    expect(store.memberNote(IDS.author)).toBeUndefined();
   });
 
   it("tells /status which model answered last, none before the first answer", async () => {

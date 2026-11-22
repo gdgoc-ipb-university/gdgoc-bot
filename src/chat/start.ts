@@ -1,5 +1,6 @@
-import { Events, type Client, type ClientEvents, type Message } from "discord.js";
+import { DiscordAPIError, Events, RESTJSONErrorCodes, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
+import type { MemberNotes } from "../commands/memori.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
 import { createAnthropic, type AnthropicWatch } from "./anthropic.ts";
@@ -11,6 +12,8 @@ import { readKnowledge, type Knowledge } from "./knowledge.ts";
 
 /** How often exchanges older than a day are deleted from the store. */
 export const PURGE_INTERVAL_MS = 10 * 60_000;
+/** How often the owners of member notes are checked to still be in the server (#100). */
+export const MEMBER_SWEEP_MS = 24 * 60 * 60_000;
 
 export interface StartChatOptions extends Omit<ChatOptions, "store" | "model" | "knowledge"> {
   client: Client;
@@ -26,6 +29,8 @@ export interface StartChatOptions extends Omit<ChatOptions, "store" | "model" | 
 export interface RunningChat {
   /** The day's requests, quota errors, limit and rest, and the last model, for staff's /status (#7). */
   status(): ChatReport;
+  /** Members' notes, for /memori; only with Anthropic, whose tools write them (#100). */
+  notes: MemberNotes | undefined;
   stop(): void;
 }
 
@@ -75,6 +80,13 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   chat.purge();
   const timer = setInterval(() => chat.purge(), PURGE_INTERVAL_MS);
   timer.unref();
+  // A member who leaves the server takes their note with them: at once when Discord says so, and by a daily check.
+  const left = (member: ClientEvents[Events.GuildMemberRemove][0]) => {
+    if (member.guild.id === options.guildId) store.deleteMemberNote(member.id);
+  };
+  client.on(Events.GuildMemberRemove, left);
+  const sweep = setInterval(() => void sweepLeavers(client, options.guildId, store, log), MEMBER_SWEEP_MS);
+  sweep.unref();
   log.info("chat on", {
     provider: config.provider,
     models: config.models,
@@ -88,8 +100,11 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
 
   return {
     status: () => chat.status(),
+    notes: config.provider === "anthropic" ? store : undefined,
     stop() {
       clearInterval(timer);
+      clearInterval(sweep);
+      client.off(Events.GuildMemberRemove, left);
       client.off(Events.MessageCreate, listener);
       client.off(Events.TypingStart, typing);
       client.off(Events.MessageUpdate, edited);
@@ -107,4 +122,22 @@ export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" |
   return config.provider === "openrouter"
     ? createOpenRouter({ apiKey, models, thinkingLevel })
     : createGemini({ apiKey, model: models[0] ?? DEFAULT_GEMINI_MODEL, thinkingLevel });
+}
+
+/** Deletes the notes of members no longer in the server; a failure to ask leaves the note for the next day. */
+export async function sweepLeavers(client: Pick<Client, "guilds">, guildId: string, store: Pick<Store, "noteOwners" | "deleteMemberNote">, log: StartChatOptions["log"]): Promise<number> {
+  const guild = client.guilds.cache.get(guildId);
+  if (!guild) return 0;
+  let deleted = 0;
+  for (const userId of store.noteOwners()) {
+    try {
+      await guild.members.fetch(userId);
+    } catch (error) {
+      if (!(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember)) continue;
+      store.deleteMemberNote(userId);
+      deleted++;
+    }
+  }
+  if (deleted > 0) log.info("member notes deleted for members who left", { deleted });
+  return deleted;
 }

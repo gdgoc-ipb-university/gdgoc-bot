@@ -89,6 +89,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
       // /jeda keeps its pauses in the store, and ending one polls at once, once polling has started.
       store,
       wakeAnnouncements: () => announcements?.wake(),
+      notes: chat?.notes,
       status: () => ({
         health: readHealth(client, startedAt),
         chat: chat && config.chat && { provider: config.chat.provider, ...chat.status() },
