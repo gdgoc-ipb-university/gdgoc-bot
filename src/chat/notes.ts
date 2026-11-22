@@ -10,10 +10,22 @@ import { DM_MARK, NOTE_LIMIT } from "./prompt.ts";
 const REMEMBER_WORD = String.raw`(?:ingat|inget|catat|catet|simpan|simpen)(?:in|kan|lah)?|remember`;
 const FORGET_WORD = String.raw`lupa(?:kan|in)(?:lah)?|hapus(?:in|kan)?(?:lah)?|buang(?:in)?|forget`;
 /** A request to remember, said first, perhaps after the bot's name or "tolong": it wins over a "hapus" later in the message. */
-const STARTS_REMEMBERING = (name: string) => new RegExp(String.raw`^[\s\W]*(?:(?:${name}|eh|hai|halo)[\s,]+)?(?:(?:tolong|please)\s+)?(?:${REMEMBER_WORD})\b`, "iu");
+const STARTS_REMEMBERING = (name: string) =>
+  new RegExp(String.raw`^[\s\W]*(?:(?:${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}|eh|hai|halo)[\s,]+)?(?:(?:tolong|please)\s+)?(?:${REMEMBER_WORD})\b`, "iu");
 const REMEMBER = new RegExp(String.raw`\b(?:${REMEMBER_WORD})\b`, "i");
 const FORGET = new RegExp(String.raw`\b(?:${FORGET_WORD})\b`, "i");
-const FORGET_ALL = new RegExp(String.raw`\b(?:${FORGET_WORD})\s+(?:semua(?:nya)?|everything|all)\b`, "i");
+/** Forgetting everything, with up to two words in between: "hapus aja semuanya", "lupain catatanku semua". */
+const FORGET_ALL = new RegExp(
+  String.raw`\b(?:${FORGET_WORD})(?:\s+(?:aja|saja|deh|dong|ya|yah|catatan(?:ku|nya)?|memori(?:ku)?)){0,2}\s+(?:semua(?:nya)?|everything|all)\b`,
+  "i",
+);
+/**
+ * A question about what Gogo remembers, or about saving or deleting something else, with
+ * or without a question mark: "ingat nggak …", "inget ga sih …", "kamu inget apa aja …",
+ * "masih ingat …", "apa kamu ingat …", "gimana cara simpan …".
+ */
+const NOT_AN_INSTRUCTION =
+  /\b(?:ingat|inget)(?:in)?\s+(?:nggak|ngga|gak|ga|enggak|tidak|ndak|apa)\b|\b(?:ingat|inget)kah\b|\bmasih\s+(?:ingat|inget)\b|\bapa(?:kah)?\s+(?:kamu\s+)?(?:ingat|inget)\b|\bcara\s+(?:simpan|nyimpen|nyimpan|menyimpan|hapus|ngehapus|menghapus)\b|\bdo\s+you\s+remember\b/i;
 /** A word that makes a request of it, not a question: "ingat ya", "catetin dong". */
 const ASKING = /\b(?:ya|yah|yaa|dong|tolong|please|deh)\b/i;
 
@@ -22,9 +34,11 @@ export type NoteInstruction = "remember" | "forget" | "forget-all" | undefined;
 /**
  * Whether the member tells Gogo to remember or to forget something. A question about what
  * it remembers ("kamu inget apa aja?", "ingat nggak …") or about saving something else
- * ("gimana cara simpan data?") is neither: a question mark without "ya", "dong" or "tolong".
+ * ("gimana cara simpan data?") is neither, by its words or by a question mark without "ya",
+ * "dong" or "tolong".
  */
 export function noteInstruction(text: string, name = "gogo"): NoteInstruction {
+  if (NOT_AN_INSTRUCTION.test(text)) return undefined;
   const question = text.includes("?") && !ASKING.test(text);
   if (!question && STARTS_REMEMBERING(name.toLowerCase()).test(text)) return "remember";
   if (FORGET_ALL.test(text)) return "forget-all";

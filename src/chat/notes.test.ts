@@ -22,6 +22,11 @@ describe("noteInstruction (#100)", () => {
     ["hapus yang soal proyek", "forget"],
     ["forget my team", "forget"],
     ["lupakan semua tentangku", "forget-all"],
+    ["hapus aja semuanya ya", "forget-all"],
+    ["lupain aja semua", "forget-all"],
+    ["lupakan catatanku semua", "forget-all"],
+    ["gogo, ingat ya aku di track Web", "remember"],
+    ["ingat ya, aku suka jawaban singkat ya?", "remember"],
     ["hapus semuanya ya", "forget-all"],
     ["forget everything", "forget-all"],
   ])("reads %j as %s", (text, instruction) => {
@@ -38,9 +43,23 @@ describe("noteInstruction (#100)", () => {
     "gimana cara simpan data ke Firestore?",
     "aku lagi bikin landing page pakai Next.js",
     "kapan final Tech League?",
+    "ingat nggak aku kemarin nanya apa",
+    "inget ga sih kapan DevFest",
+    "gimana cara simpan data ke Firestore",
+    "kamu inget apa aja tentang aku ya?",
+    "cara simpan file di drive gimana ya?",
+    "cara hapus akun gimana?",
+    "masih inget timku apa",
+    "apa kamu inget aku",
+    "do you remember my team?",
   ])("reads %j as no instruction", (text) => {
     expect(noteInstruction(text)).toBeUndefined();
   });
+});
+
+it("matches the bot's name literally, whatever characters it has", () => {
+  expect(noteInstruction("go.go ingat ya aku di track Web", "go.go")).toBe("remember");
+  expect(() => noteInstruction("(gogo) ingat ya", "(gogo")).not.toThrow();
 });
 
 describe("mayWrite", () => {
