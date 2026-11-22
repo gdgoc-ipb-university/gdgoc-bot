@@ -57,6 +57,12 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   const chat = createChat({ ...options, store, model, knowledge });
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
+  // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
+  const typing = ({ channel, user, startedTimestamp }: ClientEvents[Events.TypingStart][0]) => {
+    if (user.bot || !(channel.isDMBased() || options.config.channelIds.includes(channel.id) || (channel.isThread() && options.config.channelIds.includes(channel.parentId ?? "")))) return;
+    chat.typing(channel.id, user.id, startedTimestamp);
+  };
+  client.on(Events.TypingStart, typing);
   // Reading its channels, the chat keeps edits and forgets what's deleted.
   const edited = (...[, message]: ClientEvents[Events.MessageUpdate]) => chat.edit(message);
   const deleted = (message: ClientEvents[Events.MessageDelete][0]) => chat.forget(message.channelId, [message.id]);
@@ -85,6 +91,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     stop() {
       clearInterval(timer);
       client.off(Events.MessageCreate, listener);
+      client.off(Events.TypingStart, typing);
       client.off(Events.MessageUpdate, edited);
       client.off(Events.MessageDelete, deleted);
       client.off(Events.MessageBulkDelete, purged);

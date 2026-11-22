@@ -3,11 +3,18 @@ import type { Logger } from "./log.ts";
 
 /**
  * Guilds for slash commands and channels; GuildMessages and DirectMessages for mentions
- * and DMs (#6). Without MessageContent, which the chat adds when it may read its channels,
+ * and DMs (#6); the typing intents, not privileged, so the chat waits while someone is still
+ * writing (#92). Without MessageContent, which the chat adds when it may read its channels,
  * Discord still sends the text of messages that mention the bot, reply to it or are sent
  * to it in a DM.
  */
-export const INTENTS = [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.DirectMessages];
+export const INTENTS = [
+  GatewayIntentBits.Guilds,
+  GatewayIntentBits.GuildMessages,
+  GatewayIntentBits.DirectMessages,
+  GatewayIntentBits.GuildMessageTyping,
+  GatewayIntentBits.DirectMessageTyping,
+];
 
 /** The privileged intent for reading every message in the chat channels (ADR 0007). */
 const MESSAGE_CONTENT = ApplicationFlags.GatewayMessageContent | ApplicationFlags.GatewayMessageContentLimited;

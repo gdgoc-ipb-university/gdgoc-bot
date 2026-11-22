@@ -16,7 +16,7 @@ export const BRIEF_MAX_TOKENS = 16;
 
 /** Only the part of the SDK the chat uses, so tests can stand in for it. */
 export interface AnthropicClient {
-  messages: { create(body: Anthropic.MessageCreateParamsNonStreaming): Promise<Anthropic.Message> };
+  messages: { create(body: Anthropic.MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<Anthropic.Message> };
 }
 
 export interface AnthropicOptions {
@@ -79,7 +79,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
   };
 
   return {
-    async answer({ system, turns, brief, stable }) {
+    async answer({ system, turns, brief, stable }, options) {
       let message: Anthropic.Message;
       try {
         message = await sdk.messages.create({
@@ -89,11 +89,12 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
           system: cached(system, stable),
           messages: turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text })),
           ...thinkingOf(brief ? "minimal" : thinkingLevel),
-        });
+        }, options?.signal ? { signal: options.signal } : undefined);
       } catch (error) {
         // Anything but the SDK's own error is a bug here, and stays one.
         if (!(error instanceof Anthropic.AnthropicError)) throw error;
-        const incident = incidentOf(error);
+        // Cancelled by the chat: nothing went wrong.
+        const incident = error instanceof Anthropic.APIUserAbortError ? undefined : incidentOf(error);
         if (incident) tell((watch) => watch.failed(incident));
         throw failure(error);
       }

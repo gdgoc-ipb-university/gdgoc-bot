@@ -1,20 +1,29 @@
 import { MessageFlags } from "discord.js";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
 import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
-import { CHAT_TEXT, HISTORY_TURNS, MEMORY_MS, REFILL_LIMIT, createChat } from "./chat.ts";
+import { CHAT_TEXT, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { WIB, nextQuotaDay } from "./limits.ts";
 import { BARE_MENTION } from "./prompt.ts";
 import { WITHHELD } from "./reply.ts";
 import { CHAT_CONFIG, IDS, KNOWLEDGE, fakeMessage, fakeModel, type FakeAnswer, type FakeMessageOptions } from "./test-chat.ts";
 
-function setup(
-  options: { config?: Partial<typeof CHAT_CONFIG>; answers?: FakeAnswer[]; triage?: FakeAnswer[]; siteApi?: ReturnType<typeof fakeSiteApi> | null; reads?: boolean } = {},
+function base(
+  options: {
+    config?: Partial<typeof CHAT_CONFIG>;
+    answers?: FakeAnswer[];
+    triage?: FakeAnswer[];
+    siteApi?: ReturnType<typeof fakeSiteApi> | null;
+    reads?: boolean;
+    /** The fake timers' clock, for waits that run on timers. */
+    clock?: () => number;
+  } = {},
 ) {
   let time = SERVER_TIME;
+  const current = () => options.clock?.() ?? time;
   const lines: string[] = [];
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
   const store = openStore(":memory:");
@@ -31,17 +40,18 @@ function setup(
     knowledge: KNOWLEDGE,
     reads: options.reads,
     log,
-    now: () => time,
+    now: current,
   });
   const send = async (message: FakeMessageOptions = {}) => {
-    const fake = fakeMessage({ at: time, ...message });
+    const fake = fakeMessage({ at: current(), ...message });
     await chat.handle(fake.message);
     return fake;
   };
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  return { chat, store, answer, requests, triages, send, lines, entries, advance: (ms: number) => (time += ms), now: () => time };
+  return { chat, store, answer, requests, triages, send, lines, entries, advance: (ms: number) => (time += ms), now: current };
 }
 
+const setup = base;
 const said = (fake: { replies: { content?: string }[] }) => fake.replies.map((reply) => reply.content);
 /** After a message in a channel, the reminder that the model decides first. */
 const DECIDE = "\n(Baris pertama jawabanmu: [balas], [reaksi], atau [diam].)";
@@ -457,6 +467,95 @@ describe("answering without a mention", () => {
   });
 });
 
+describe("waiting for the writer to finish typing", () => {
+  beforeEach(() => void vi.useFakeTimers({ now: SERVER_TIME }));
+  afterEach(() => void vi.useRealTimers());
+  const setup = (options: Parameters<typeof base>[0] = {}) => base({ ...options, clock: () => Date.now() });
+
+  /** Moves the fake timers, and with them the chat's clock. */
+  async function later(_: unknown, ms: number) {
+    await vi.advanceTimersByTimeAsync(ms);
+  }
+  /** As Discord sends a typing event from the test's writer, `ms` after now. */
+  const typing = (chat: ReturnType<typeof setup>, ms: number, channelId = IDS.channel) => chat.chat.typing(channelId, IDS.author, chat.now() + ms);
+
+  it("posts at once when the writer isn't typing after their message", async () => {
+    const chat = setup();
+    typing(chat, -2_000);
+    expect(said(await chat.send())).toHaveLength(1);
+  });
+
+  it("holds while they type, and posts once their typing is stale", async () => {
+    const chat = setup();
+    typing(chat, 500);
+    const fake = fakeMessage({ at: chat.now() });
+    const handled = chat.chat.handle(fake.message);
+    await later(chat, TYPING_STALE_MS);
+    expect(fake.replies).toEqual([]);
+    await later(chat, 600);
+    await handled;
+    expect(said(fake)).toHaveLength(1);
+  });
+
+  it("holds at most HOLD_CAP_MS after the message, however long they type", async () => {
+    const chat = setup();
+    const fake = fakeMessage({ at: chat.now() });
+    typing(chat, 500);
+    const handled = chat.chat.handle(fake.message);
+    await later(chat, 8_000);
+    typing(chat, 500);
+    await later(chat, 8_000);
+    typing(chat, 500);
+    await later(chat, HOLD_CAP_MS - 16_001);
+    expect(fake.replies).toEqual([]);
+    await later(chat, 1);
+    await handled;
+    expect(said(fake)).toHaveLength(1);
+  });
+
+  it("drops the draft when their next message comes, and answers both together, replying to the last", async () => {
+    const chat = setup({ reads: true, answers: ["[balas]\nHai! Finalnya 17 Januari 2027."] });
+    typing(chat, 500);
+    const greeting = fakeMessage({ content: `<@${IDS.bot}> halo gogo`, at: chat.now() });
+    const first = chat.chat.handle(greeting.message);
+    await later(chat, 3_000);
+    const question = await chat.send({ content: "kapan final tech league?", mention: false });
+    await first;
+    expect(greeting.replies).toEqual([]);
+    expect(said(question)).toEqual(["Hai! Finalnya 17 Januari 2027."]);
+    expect(chat.triages).toEqual([]);
+    const last = chat.requests.at(-1)?.turns.at(-1)?.text ?? "";
+    expect(last).toContain('<pesan dari="Budi Santoso" sekarang="ya">\nhalo gogo\nkapan final tech league?\n</pesan>');
+    expect(last.match(/halo gogo/g)).toHaveLength(1);
+    expect(chat.entries().find((entry) => entry.msg === "chat dropped a draft")).toBeDefined();
+    expect(chat.store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.question)).toEqual(["halo gogo\nkapan final tech league?"]);
+  });
+
+  it("reacts at once, typing or not", async () => {
+    const chat = setup({ answers: ["[reaksi] 👍"] });
+    typing(chat, 500);
+    expect((await chat.send({ content: `<@${IDS.bot}> makasih` })).reactions).toEqual(["👍"]);
+  });
+
+  it("shows itself typing only while it composes a reply, again every few seconds", async () => {
+    const quiet = setup({ reads: true, triage: ["[diam]"] });
+    const passed = await quiet.send({ content: "eh nanti malam jadi?", mention: false });
+    expect(passed.channel.sendTyping).not.toHaveBeenCalled();
+
+    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[balas]\nAda, 20 sehari."] });
+    typing(chat, 500);
+    const fake = fakeMessage({ content: "gogo ada limit ga?", mention: false, at: chat.now() });
+    const handled = chat.chat.handle(fake.message);
+    await later(chat, TYPING_REPEAT_MS);
+    expect(fake.channel.sendTyping).toHaveBeenCalledTimes(2);
+    await later(chat, TYPING_STALE_MS);
+    await handled;
+    expect(said(fake)).toHaveLength(1);
+    await later(chat, TYPING_REPEAT_MS * 2);
+    expect(fake.channel.sendTyping).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("limits", () => {
   it("answers a person three times a minute, then says to slow down once", async () => {
     const { send, answer } = setup();
@@ -464,6 +563,13 @@ describe("limits", () => {
     expect(said(await send())).toEqual([CHAT_TEXT.slowDown]);
     expect(said(await send())).toEqual([]);
     expect(answer).toHaveBeenCalledTimes(3);
+  });
+
+  it("stays quiet over a limit on a mention alone", async () => {
+    const { send } = setup();
+    for (let i = 0; i < 3; i++) await send();
+    const bare = await send({ content: `<@${IDS.bot}>` });
+    expect([said(bare), bare.reactions]).toEqual([[], []]);
   });
 
   it("tells /status which model answered last, none before the first answer", async () => {
