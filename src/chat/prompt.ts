@@ -2,6 +2,7 @@ import type { ChatProvider } from "../config.ts";
 import type { SiteEvent, SiteProgram } from "../site/api.ts";
 import { formatDateTime, formatDays } from "../wib.ts";
 import { formatKnowledge, type Knowledge } from "./knowledge.ts";
+import { LIMITS } from "./limits.ts";
 
 /** What the model is sent: its instructions, then the conversation, the newest message last. */
 export interface ModelRequest {
@@ -9,6 +10,12 @@ export interface ModelRequest {
   turns: readonly Turn[];
   /** A triage request (#92): a one-line decision, so no thinking and only a few output tokens where the provider allows. */
   brief?: boolean;
+  /**
+   * How much of `system`'s start stays the same from one request to the next: the
+   * instructions and the knowledge, which Anthropic caches (#92). The date, the decision
+   * rules and the site's data come after it.
+   */
+  stable?: number;
 }
 
 export interface Turn {
@@ -58,6 +65,8 @@ export interface PromptInput {
   triages?: boolean;
   /** Who answers, for what it tells about privacy; Gemini when unset. */
   provider?: ChatProvider;
+  /** `CHAT_USER_DAILY_LIMIT` and `CHAT_DAILY_LIMIT`, for what it tells about its own limits. */
+  limits?: { perPerson: number; daily: number };
   /**
    * In a channel, the model's first line is its decision (#92): on a message that mentions
    * the bot or replies to it (`addressed`), or on one triage judged is for it (`unprompted`).
@@ -119,7 +128,8 @@ export function buildRequest(input: PromptInput): ModelRequest {
   // The last thing the model reads before it decides, so the tag isn't forgotten.
   if (input.decides) waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply}, ${DECISIONS.react}, atau ${DECISIONS.silent}.)`);
   turns.push({ role: "user", text: waiting.join("\n") });
-  return { system: systemInstructions(input), turns };
+  const stable = stableInstructions(input);
+  return { system: `${stable}\n\n${currentInstructions(input)}`, turns, stable: stable.length };
 }
 
 /** HH.MM in WIB. */
@@ -148,8 +158,19 @@ export const SENT_TO: Record<ChatProvider, string> = {
     "Pesan yang kamu jawab, beserta beberapa pesan terakhir di percakapan ini sebagai konteks, dikirim ke Claude dari Anthropic untuk dijawab, dengan nama tampilan Discord pengirimnya tapi tanpa username atau ID, dan email, nomor HP, serta angka panjang disamarkan dulu. Anthropic tidak memakai pesan dari API untuk melatih modelnya kecuali diizinkan, tapi tetap jangan kirim data pribadi.",
 };
 
-export function systemInstructions({ name, siteUrl, knowledge, site, now, reads = false, triages = false, provider = "gemini", decides }: PromptInput): string {
-  const today = new Date(now + 7 * 60 * 60_000).toISOString().slice(0, 10);
+/** When a quota day starts, as members would say it. */
+const DAY_STARTS: Record<ChatProvider, string> = {
+  anthropic: "tengah malam WIB",
+  openrouter: "pukul 07.00 WIB",
+  gemini: "tengah malam waktu Pasifik, pukul 14.00 atau 15.00 WIB",
+};
+
+export function systemInstructions(input: PromptInput): string {
+  return `${stableInstructions(input)}\n\n${currentInstructions(input)}`;
+}
+
+/** The instructions and the knowledge: the same for every request while the bot runs, so they can be cached. */
+function stableInstructions({ name, siteUrl, knowledge, reads = false, triages = false, provider = "gemini", limits }: PromptInput): string {
   return `Kamu ${name}, bot Discord GDGoC IPB University. Kamu menjawab orang di server Discord GDGoC IPB yang menyebut kamu, membalas pesanmu, atau mengirim DM ke kamu.
 
 Gaya bicara:
@@ -199,11 +220,23 @@ Privasi percakapan ini, untuk dijawab kalau ditanya:
   }${
     reads && triages ? " Pesan lain di channel chat, beserta 10 pesan sebelumnya, juga dikirim ke sana supaya kamu bisa memutuskan apakah perlu menanggapinya." : ""
   } Kebijakan privasi GDGoC IPB: ${siteUrl}/privasi
-${decides ? `\n${decisionRules(decides)}\n` : ""}
-Hari ini ${formatDays(today, today)}. Semua waktu dalam WIB.
+
+Tentang dirimu, untuk dijawab jujur kalau ditanya:
+- Kamu menjawab langsung, tanpa jeda yang disengaja; biasanya jawabanmu muncul dalam beberapa detik.${
+    limits
+      ? `
+- Batasmu: setiap orang paling banyak ${limits.perPerson} pesan dijawab per hari, dan kamu menjawab paling banyak ${limits.daily} pesan per hari untuk semua orang; hari dihitung mulai ${DAY_STARTS[provider]}. Setiap orang juga paling banyak ${LIMITS.person[0]?.max ?? 3} pesan per menit dan ${LIMITS.person[1]?.max ?? 15} per jam. Kalau batasnya habis, kamu bilang ke orangnya, lalu bisa lanjut sebentar lagi atau besok.`
+      : ""
+  }${reads && triages ? "\n- Di channel chat kamu membaca pesan walau tidak disebut, dan menanggapinya hanya kalau pesannya untukmu." : ""}
 
 PENGETAHUAN, dari halaman publik situs. Setiap bagian menyebut sumbernya:
-${fence("pengetahuan", formatKnowledge(knowledge))}
+${fence("pengetahuan", formatKnowledge(knowledge))}`;
+}
+
+/** What changes between requests: the decision rules, the date and the site's data. */
+function currentInstructions({ siteUrl, site, now, decides }: PromptInput): string {
+  const today = new Date(now + 7 * 60 * 60_000).toISOString().slice(0, 10);
+  return `${decides ? `${decisionRules(decides)}\n\n` : ""}Hari ini ${formatDays(today, today)}. Semua waktu dalam WIB.
 
 DATA SITUS, program dan event langsung dari situs:
 ${fence("data_situs", site ? formatSite(site) : `Data situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke ${siteUrl}/program.`)}`;

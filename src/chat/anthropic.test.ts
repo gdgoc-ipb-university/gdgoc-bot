@@ -113,8 +113,21 @@ describe("createAnthropic", () => {
       promptTokens: 4200,
       answerTokens: 60,
       thoughtTokens: 120,
+      cacheReadTokens: 3900,
+      cacheWriteTokens: 0,
       model: MODEL,
     });
+  });
+
+  it("caches the system prompt's stable start, and sends the rest after it", async () => {
+    const { model, create } = setup({});
+    await model.answer({ ...REQUEST, system: "Aturan dan pengetahuan.\n\nHari ini Senin.", stable: "Aturan dan pengetahuan.".length });
+    expect(create.mock.calls[0]?.[0].system).toEqual([
+      { type: "text", text: "Aturan dan pengetahuan.", cache_control: { type: "ephemeral" } },
+      { type: "text", text: "\n\nHari ini Senin." },
+    ]);
+    await model.answer({ ...REQUEST, system: "Semua tetap.", stable: "Semua tetap.".length });
+    expect(create.mock.calls[1]?.[0].system).toEqual([{ type: "text", text: "Semua tetap.", cache_control: { type: "ephemeral" } }]);
   });
 
   it("reads a cut answer as the chat reads Gemini's", async () => {

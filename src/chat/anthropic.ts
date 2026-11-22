@@ -79,14 +79,14 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
   };
 
   return {
-    async answer({ system, turns, brief }) {
+    async answer({ system, turns, brief, stable }) {
       let message: Anthropic.Message;
       try {
         message = await sdk.messages.create({
           model,
           // A triage decides in a few tokens, without thinking.
           max_tokens: brief ? BRIEF_MAX_TOKENS : MAX_OUTPUT_TOKENS,
-          system,
+          system: cached(system, stable),
           messages: turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text })),
           ...thinkingOf(brief ? "minimal" : thinkingLevel),
         });
@@ -197,7 +197,9 @@ function read(message: Anthropic.Message): ModelAnswer {
   const usage = isRecord(message.usage) ? (message.usage as Partial<Anthropic.Usage>) : {};
   const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
   const input = count(usage.input_tokens);
-  const cached = (count(usage.cache_read_input_tokens) ?? 0) + (count(usage.cache_creation_input_tokens) ?? 0);
+  const cacheReadTokens = count(usage.cache_read_input_tokens);
+  const cacheWriteTokens = count(usage.cache_creation_input_tokens);
+  const cached = (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
   const output = count(usage.output_tokens);
   const thoughts = count(usage.output_tokens_details?.thinking_tokens);
   return {
@@ -206,8 +208,22 @@ function read(message: Anthropic.Message): ModelAnswer {
     promptTokens: input === undefined ? undefined : input + cached,
     answerTokens: output !== undefined && thoughts !== undefined ? output - thoughts : output,
     thoughtTokens: thoughts,
+    cacheReadTokens,
+    cacheWriteTokens,
     model: typeof message.model === "string" ? message.model : undefined,
   };
+}
+
+/**
+ * The system prompt with a cache breakpoint after its stable start, the instructions and the
+ * knowledge, so a request within five minutes of the last reads them from Anthropic's cache.
+ */
+function cached(system: string, stable: number | undefined): string | Anthropic.TextBlockParam[] {
+  if (!stable || stable <= 0) return system;
+  const blocks: Anthropic.TextBlockParam[] = [{ type: "text", text: system.slice(0, stable), cache_control: { type: "ephemeral" } }];
+  const rest = system.slice(stable);
+  if (rest.trim()) blocks.push({ type: "text", text: rest });
+  return blocks;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
