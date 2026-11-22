@@ -7,8 +7,6 @@ import { DECISIONS, REACTIONS } from "./prompt.ts";
  * the model choose a reply, an emoji or silence. Only a reply pays for a full answer.
  */
 
-/** After the bot speaks in a channel, how long ADR 0007's gate let it answer there without a mention; unused since triage. */
-export const FOLLOW_WINDOW_MS = 10 * 60_000;
 /** The share of `CHAT_DAILY_LIMIT` that answers to messages without a mention may use; explicit questions keep the rest. */
 export const FOLLOW_SHARE = 0.25;
 /** Answers without a mention, per person and per channel, so a busy channel can't make the bot chatty. */
@@ -42,73 +40,6 @@ export const TRIAGE_CONTEXT = 10;
 export function elsewhere(input: { authorId: string; botId: string; mentioned: readonly string[]; repliedTo: string | undefined; everyone: boolean; roles: number }): boolean {
   const { authorId, botId, mentioned, repliedTo } = input;
   return input.everyone || input.roles > 0 || mentioned.some((id) => id !== botId && id !== authorId) || (repliedTo !== undefined && repliedTo !== botId && repliedTo !== authorId);
-}
-
-/** Words that close a turn or greet the room rather than open a conversation. */
-const ACKNOWLEDGEMENT =
-  /^(?:ok\w*|sip\w*|siap\w*|noted|y[ao]?|ya+h?|iy\w*|oh+|o+|hm+|nah|wk\w*|(?:ha)+\w*|(?:he)+\w*|mantap\w*|nice|gas+|makasih\w*|thanks?|thx|ty|hi+|hai+|hal+o+|pagi|siang|sore|malam|semua|guys|gai?e?s|all|te?m[ae]n\w*|kawan\w*|everyone)$/i;
-/** Words before its name that still make a call: "eh gogo, …", "halo gogo". */
-const BEFORE_A_CALL = new Set(["eh", "hai", "halo", "hallo", "hi", "hey", "hei", "oi", "woi", "yo", "pagi", "siang", "sore", "malam", "permisi", "p"]);
-/** Words after its name that still end a call: "… kan, gogo ya?". */
-const AFTER_A_CALL = new Set(["ya", "yaa", "dong", "deh", "sih", "nih", "kan"]);
-
-/** A word calling someone at the start of a message, before a comma: "rin, …", "eh rin, …". */
-const CALL_AT_START = /^\s*(?:(?:eh|hai|halo|hei|hey|oi|woi|p)\s+)?([\p{L}\p{N}]{3,})\s*,/u;
-/** A word calling someone at the end, after a comma or a particle, with only particles after it: "…, bener kan rin?", "… ya rin". */
-const CALL_AT_END =
-  /(?:,|(?:^|\s)(?:kan|ya|yah|yaa|sih|dong|deh|nih|kah|tuh|loh|lho|gak|nggak|ngga|ga|enggak))\s*([\p{L}\p{N}]{3,})(?:\s+(?:ya|yaa|dong|deh|sih|nih|kan))*[\s?!.~…]*$/u;
-
-export type Weighing = { ok: true; why: "window" | "name" } | { ok: false; why: "quiet" | "about" | "elsewhere" | "brief" };
-
-/**
- * Whether the message calls someone other than the bot by name: a word that starts it before
- * a comma or ends it after a comma or a particle, and starts a word of one of `names`, the
- * display names of others in the conversation. An ordinary last word after anything else
- * ("aku mau ikut lomba") isn't a call, whatever names are around.
- */
-export function callsOther(text: string, names: readonly string[], botName: string): boolean {
-  const parts = names.flatMap((name) => name.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
-  const lower = text.toLowerCase();
-  const called = [CALL_AT_START.exec(lower)?.[1], CALL_AT_END.exec(lower)?.[1]];
-  return called.some(
-    (word) => word !== undefined && !AFTER_A_CALL.has(word) && !botName.toLowerCase().startsWith(word) && parts.some((part) => part.startsWith(word)),
-  );
-}
-
-/**
- * Whether the message calls the bot by name: at its start, after a greeting, or at its end.
- * In the middle ("tadi gogo bilang …") the name is talk about the bot, not a call.
- */
-export function callsBy(words: readonly string[], name: string): boolean {
-  const first = words.find((word) => !BEFORE_A_CALL.has(word));
-  const last = words.length > 1 && AFTER_A_CALL.has(words.at(-1) ?? "") ? words.at(-2) : words.at(-1);
-  return first === name || last === name;
-}
-
-/**
- * Whether the chat weighs a message that doesn't mention it or reply to it, before any
- * request. Being weighed only makes a message worth a decision: when it calls the bot by
- * name, or within 10 minutes after the bot spoke there. Never when it's for someone else,
- * by a mention, a reply or their name, or only greets or closes; talk about the bot outside
- * that window doesn't summon it.
- */
-export function weigh(input: {
-  text: string;
-  name: string;
-  botSpokeAt: number | undefined;
-  now: number;
-  forOthers: boolean;
-  /** The display names of the others in the conversation lately, to tell a call to one of them. */
-  others?: readonly string[];
-}): Weighing {
-  if (input.forOthers) return { ok: false, why: "elsewhere" };
-  const name = input.name.toLowerCase();
-  const words: string[] = input.text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  if (words.length === 0 || (words.length <= 3 && words.every((word) => ACKNOWLEDGEMENT.test(word)))) return { ok: false, why: "brief" };
-  if (callsBy(words, name)) return { ok: true, why: "name" };
-  if (callsOther(input.text, input.others ?? [], name)) return { ok: false, why: "elsewhere" };
-  if (input.botSpokeAt !== undefined && input.now - input.botSpokeAt <= FOLLOW_WINDOW_MS) return { ok: true, why: "window" };
-  return { ok: false, why: words.includes(name) ? "about" : "quiet" };
 }
 
 /**
@@ -202,4 +133,3 @@ function reaction(rest: string): Decision {
   const emoji = REACTIONS.find((choice) => line.includes(choice.replaceAll("️", "")));
   return emoji ? { kind: "react", emoji } : { kind: "silent", why: "emoji" };
 }
-
