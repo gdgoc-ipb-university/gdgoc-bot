@@ -549,6 +549,8 @@ export function createChat(options: ChatOptions) {
       log.info("chat let a message pass", { where, why: "redraft" });
       return undefined;
     }
+    // It also counts in the minute's requests for everyone, though the person's limits were paid once.
+    if (before) limits.note(startedAt);
     if (before) supersede(before);
     let done = () => {};
     const burst: Burst = {
