@@ -1,6 +1,31 @@
 import { describe, expect, it } from "vitest";
-import { FOLLOW_ROOM, FOLLOW_WINDOW_MS, callsOther, createFollowBudget, decide, weigh, type Decision, type Weighing } from "./attention.ts";
+import { FOLLOW_ROOM, FOLLOW_WINDOW_MS, callsOther, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, weigh, type Decision, type Weighing } from "./attention.ts";
 import { createLimits, nextQuotaDay } from "./limits.ts";
+
+const BOT = "bot";
+const ME = "me";
+
+describe("elsewhere", () => {
+  const message = { authorId: ME, botId: BOT, mentioned: [] as string[], repliedTo: undefined as string | undefined, everyone: false, roles: 0 };
+
+  it.each<[string, Partial<typeof message>]>([
+    ["a mention of someone else", { mentioned: ["rina"] }],
+    ["a reply to someone else's message", { repliedTo: "rina" }],
+    ["a mention of a role", { roles: 1 }],
+    ["everyone", { everyone: true }],
+  ])("is true for %s", (_, change) => {
+    expect(elsewhere({ ...message, ...change })).toBe(true);
+  });
+
+  it.each<[string, Partial<typeof message>]>([
+    ["a plain message", {}],
+    ["a reply to one's own message, which points at it", { repliedTo: ME, mentioned: [ME] }],
+    ["a reply to the bot", { repliedTo: BOT }],
+  ])("is false for %s", (_, change) => {
+    expect(elsewhere({ ...message, ...change })).toBe(false);
+  });
+});
+
 
 describe("weigh", () => {
   const spoke = { text: "terus kalau mau daftar gimana?", name: "Gogo", botSpokeAt: 1_000, now: 61_000, forOthers: false };
@@ -136,5 +161,41 @@ describe("decide", () => {
     ["[reaksi] 👋", { kind: "react", emoji: "👋" }],
   ])("reads %j for a call by name, keeping an untagged answer", (answer, decision) => {
     expect(decide(answer, "name")).toEqual(decision);
+  });
+});
+
+describe("createTriageBudget", () => {
+  const at = Date.parse("2026-11-23T19:24:00Z");
+
+  it("triages up to its daily limit, and starts again the next day", () => {
+    const triages = createTriageBudget(3);
+    for (let i = 0; i < 3; i++) expect(triages.take(`p${i}`, `c${i}`, at + i * 60_000)).toBe(true);
+    expect(triages.take("p9", "c9", at + 10 * 60_000)).toBe(false);
+    expect(triages.take("p9", "c9", nextQuotaDay(at))).toBe(true);
+    expect(createTriageBudget(0).take("p", "c", at)).toBe(false);
+  });
+
+  it("lets a flood wait: six a minute per person, twelve per channel, thirty in all", () => {
+    const triages = createTriageBudget(1_000);
+    for (let i = 0; i < 6; i++) expect(triages.take("a", "c1", at + i)).toBe(true);
+    expect(triages.take("a", "c2", at + 10)).toBe(false);
+    for (let i = 0; i < 6; i++) expect(triages.take(`b${i}`, "c1", at + 20 + i)).toBe(true);
+    expect(triages.take("c", "c1", at + 30)).toBe(false);
+    for (let i = 0; i < 18; i++) expect(triages.take(`d${i}`, `c${i + 10}`, at + 40 + i)).toBe(true);
+    expect(triages.take("e", "c99", at + 100)).toBe(false);
+    expect(triages.take("e", "c99", at + 61_000)).toBe(true);
+  });
+});
+
+describe("triaged", () => {
+  it.each<[string, Decision]>([
+    ["[balas]", { kind: "reply", text: "" }],
+    [" [BALAS]\nIya", { kind: "reply", text: "" }],
+    ["[reaksi] 👋", { kind: "react", emoji: "👋" }],
+    ["[reaksi] 🖕", { kind: "silent", why: "emoji" }],
+    ["[diam]", { kind: "silent", why: "chosen" }],
+    ["Iya, itu untukku.", { kind: "silent", why: "untagged" }],
+  ])("reads %j, taking anything untagged as silence", (answer, decision) => {
+    expect(triaged(answer)).toEqual(decision);
   });
 });

@@ -25,6 +25,25 @@ export const JOINING: readonly Window[] = [{ max: 1, windowMs: 30_000 }];
  */
 export const FOLLOW_ROOM = 6;
 
+/** Triage requests per person, per channel and in all, a minute; a flood waits rather than spends. */
+export const TRIAGING: Record<"person" | "channel" | "all", readonly Window[]> = {
+  person: [{ max: 6, windowMs: 60_000 }],
+  channel: [{ max: 12, windowMs: 60_000 }],
+  all: [{ max: 30, windowMs: 60_000 }],
+};
+/** The messages before it that a triage request sees, the bot's own among them. */
+export const TRIAGE_CONTEXT = 10;
+
+/**
+ * Why a message in a chat channel that doesn't mention the bot is for someone else, before
+ * any request: a mention of someone else, a role or everyone, or a reply to someone else's
+ * message. A reply to one's own message points at it, so it may still be for the bot.
+ */
+export function elsewhere(input: { authorId: string; botId: string; mentioned: readonly string[]; repliedTo: string | undefined; everyone: boolean; roles: number }): boolean {
+  const { authorId, botId, mentioned, repliedTo } = input;
+  return input.everyone || input.roles > 0 || mentioned.some((id) => id !== botId && id !== authorId) || (repliedTo !== undefined && repliedTo !== botId && repliedTo !== authorId);
+}
+
 /** Words that close a turn or greet the room rather than open a conversation. */
 const ACKNOWLEDGEMENT =
   /^(?:ok\w*|sip\w*|siap\w*|noted|y[ao]?|ya+h?|iy\w*|oh+|o+|hm+|nah|wk\w*|(?:ha)+\w*|(?:he)+\w*|mantap\w*|nice|gas+|makasih\w*|thanks?|thx|ty|hi+|hai+|hal+o+|pagi|siang|sore|malam|semua|guys|gai?e?s|all|te?m[ae]n\w*|kawan\w*|everyone)$/i;
@@ -137,6 +156,31 @@ export function createFollowBudget(dailyLimit: number, all: Pick<Limits, "load" 
   };
 }
 
+/**
+ * Triage requests: `dailyLimit` per quota day, `CHAT_TRIAGE_DAILY_LIMIT`, and the `TRIAGING`
+ * windows. In memory only: a restart forgets the day's count, which costs a few cents at most.
+ */
+export function createTriageBudget(dailyLimit: number, zone: QuotaZone = PACIFIC) {
+  const windows = createLimits(TRIAGING);
+  let day = "";
+  let used = 0;
+
+  return {
+    take(personId: string, channelId: string, now: number): boolean {
+      if (quotaDay(now, zone) !== day) {
+        day = quotaDay(now, zone);
+        used = 0;
+      }
+      if (used >= dailyLimit || !windows.take(personId, channelId, now).ok) return false;
+      used++;
+      return true;
+    },
+    sweep(now: number): void {
+      windows.sweep(now);
+    },
+  };
+}
+
 export type Decision =
   | { kind: "reply"; text: string; untagged?: true }
   | { kind: "react"; emoji: string }
@@ -160,10 +204,20 @@ export function decide(answer: string, why: Following["why"]): Decision {
     const text = answer.replaceAll(TAGS, "").trim();
     return text ? { kind: "reply", text, untagged: true } : { kind: "silent", why: "empty" };
   }
-  if (tag === DECISIONS.react) {
-    const line = rest.split("\n")[0] ?? "";
-    const emoji = REACTIONS.find((choice) => line.includes(choice.replaceAll("\uFE0F", "")));
-    return emoji ? { kind: "react", emoji } : { kind: "silent", why: "emoji" };
-  }
+  if (tag === DECISIONS.react) return reaction(rest);
   return { kind: "silent", why: tag === DECISIONS.silent ? "chosen" : "untagged" };
 }
+/** Triage's decision: a reply to write, an emoji, or silence. Nobody asked, so anything untagged is silence. */
+export function triaged(answer: string): Decision {
+  const tag = /^\s*(\[(?:balas|reaksi|diam)\])/i.exec(answer)?.[1]?.toLowerCase();
+  if (tag === DECISIONS.reply) return { kind: "reply", text: "" };
+  if (tag === DECISIONS.react) return reaction(answer.replace(/^\s*\[[a-z]+\]/i, ""));
+  return { kind: "silent", why: tag === DECISIONS.silent ? "chosen" : "untagged" };
+}
+
+function reaction(rest: string): Decision {
+  const line = rest.split("\n")[0] ?? "";
+  const emoji = REACTIONS.find((choice) => line.includes(choice.replaceAll("️", "")));
+  return emoji ? { kind: "react", emoji } : { kind: "silent", why: "emoji" };
+}
+
