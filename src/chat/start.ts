@@ -2,7 +2,9 @@ import { Events, type Client, type ClientEvents, type Message } from "discord.js
 import { openStore, type Store } from "../store/store.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
-import { createAnthropic } from "./anthropic.ts";
+import { createAnthropic, type AnthropicWatch } from "./anthropic.ts";
+import { createAnthropicAlerts } from "./alerts.ts";
+import { createIncidentPoster } from "../incident.ts";
 import { createGemini, type ChatModel } from "./gemini.ts";
 import { createOpenRouter } from "./openrouter.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
@@ -15,6 +17,10 @@ export interface StartChatOptions extends Omit<ChatOptions, "store" | "model" | 
   storeFile?: string;
   /** Replaced in tests; the configured provider's otherwise. */
   model?: ChatModel;
+  /** Where Anthropic failures a person must fix are posted (#86); unset, they're only logged. */
+  incidentWebhookUrl?: string;
+  /** Replaced in tests. */
+  fetch?: typeof fetch;
 }
 
 export interface RunningChat {
@@ -44,7 +50,10 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     return undefined;
   }
 
-  const model = options.model ?? createChatModel(config);
+  const alerting = config.provider === "anthropic";
+  const watch = alerting ? createAnthropicAlerts({ post: createIncidentPoster(options.incidentWebhookUrl, log, options.fetch), log }) : undefined;
+  if (alerting && !options.incidentWebhookUrl) log.info("the chat's incident alerts are off: INCIDENT_WEBHOOK_URL isn't set");
+  const model = options.model ?? createChatModel(config, watch);
   const chat = createChat({ ...options, store, model, knowledge });
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
@@ -68,6 +77,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     reads: options.reads ?? false,
     dms: config.dms,
     dailyLimit: config.dailyLimit,
+    incidentAlerts: alerting && options.incidentWebhookUrl !== undefined,
   });
 
   return {
@@ -85,9 +95,9 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
 }
 
 /** The configured provider's client: Anthropic's one model, OpenRouter's free models in order, or Gemini's one model. */
-export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" | "models" | "thinkingLevel">): ChatModel {
+export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" | "models" | "thinkingLevel">, watch?: AnthropicWatch): ChatModel {
   const { apiKey, models, thinkingLevel } = config;
-  if (config.provider === "anthropic") return createAnthropic({ apiKey, model: models[0] ?? DEFAULT_ANTHROPIC_MODEL, thinkingLevel });
+  if (config.provider === "anthropic") return createAnthropic({ apiKey, model: models[0] ?? DEFAULT_ANTHROPIC_MODEL, thinkingLevel, watch });
   return config.provider === "openrouter"
     ? createOpenRouter({ apiKey, models, thinkingLevel })
     : createGemini({ apiKey, model: models[0] ?? DEFAULT_GEMINI_MODEL, thinkingLevel });
