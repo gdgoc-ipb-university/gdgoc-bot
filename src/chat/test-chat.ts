@@ -67,6 +67,8 @@ export interface FakeMessageOptions {
   replyToText?: string;
   /** Users it mentions, when it doesn't mention the bot. */
   mentions?: string[];
+  /** The channel's messages before it, as Discord fetches them, newest first; or the error fetching them throws. */
+  earlier?: Message[] | Error;
 }
 
 let lastId = 0;
@@ -82,6 +84,16 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     isThread: () => Boolean(options.thread),
     parentId: options.thread ? IDS.channel : null,
     sendTyping: vi.fn(async () => {}),
+    ...(options.earlier
+      ? {
+          messages: {
+            fetch: vi.fn(async () => {
+              if (options.earlier instanceof Error) throw options.earlier;
+              return new Map((options.earlier ?? []).map((earlier) => [earlier.id, earlier]));
+            }),
+          },
+        }
+      : {}),
   };
   const authorId = options.author?.id ?? IDS.author;
   const names = options.names ?? MEMBERS[authorId] ?? { nickname: null, globalName: null };

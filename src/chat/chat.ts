@@ -15,6 +15,8 @@ import { allowedLinks, cleanAnswer } from "./reply.ts";
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
 export const HISTORY_TURNS = 12;
+/** After a start, the messages a channel's memory is filled with from Discord, once (#92). */
+export const REFILL_LIMIT = 20;
 
 /** What /status shows of the chat: the day's use, and the model that last answered since the start. */
 export interface ChatReport extends ChatStatus {
@@ -72,14 +74,16 @@ export function createChat(options: ChatOptions) {
   const triages = createTriageBudget(config.triageDailyLimit, zone);
   /** For /status: the model that last answered, since the start. */
   let lastModel: string | undefined;
+  /** Channels and threads whose last messages were read from Discord since the start, or are being read. */
+  const refilled = new Map<string, Promise<void>>();
 
   /** Keeps a message from a chat channel or thread, the bot's own included, to follow the conversation. */
-  function observe(message: Message, where: Where | undefined): void {
-    if (!reads || !where || where === "dm" || message.system || message.webhookId) return;
+  function observe(message: Message, where: Where | undefined): boolean {
+    if (!reads || !where || where === "dm" || message.system || message.webhookId) return false;
     const self = message.author.id === message.client.user.id;
-    if (message.author.bot && !self) return;
+    if (message.author.bot && !self) return false;
     const text = cleanQuestion(message.content, message.client.user.id);
-    if (!text) return;
+    if (!text) return false;
     buffer.add(message.channelId, {
       id: message.id,
       author: message.author.id,
@@ -88,6 +92,36 @@ export function createChat(options: ChatOptions) {
       replyTo: message.reference?.messageId ?? undefined,
       text,
     });
+    return true;
+  }
+
+  /**
+   * The first message in a channel or thread since the start fills its memory with the
+   * messages before it, from Discord, once (#92): a restart otherwise forgets what was just
+   * said. Kept as the chat keeps what it reads, masked and in memory only (ADR 0007).
+   */
+  async function refill(message: Message, where: Where | undefined): Promise<void> {
+    if (!reads || !where || where === "dm") return;
+    let reading = refilled.get(message.channelId);
+    if (!reading) {
+      reading = readEarlier(message, where);
+      refilled.set(message.channelId, reading);
+    }
+    await reading;
+  }
+
+  async function readEarlier(message: Message, where: Where): Promise<void> {
+    if (!("messages" in message.channel)) return;
+    try {
+      const earlier = await message.channel.messages.fetch({ limit: REFILL_LIMIT, before: message.id });
+      const since = now() - MEMORY_MS;
+      let kept = 0;
+      for (const old of earlier.values()) if (old.createdTimestamp >= since && observe(old, where)) kept++;
+      log.info("chat read the channel's last messages", { where, kept });
+    } catch (error) {
+      // It goes on with what it sees from now on.
+      log.warn("could not read the channel's last messages", { where, error });
+    }
   }
 
   /** Where the message is, when the chat may answer it there; undefined otherwise. */
@@ -345,6 +379,7 @@ export function createChat(options: ChatOptions) {
   return {
     async handle(message: Message): Promise<void> {
       const where = placeOf(message);
+      await refill(message, where);
       observe(message, where);
       if (message.author.bot || message.system || message.webhookId) return;
       // Without the message content intent, a message that isn't for the bot arrives without text.
