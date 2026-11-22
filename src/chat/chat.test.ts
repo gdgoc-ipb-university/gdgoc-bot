@@ -471,9 +471,22 @@ describe("answering without a mention", () => {
     expect(spent.triages).toEqual([]);
   });
 
-  it("answers a mention of its own managed role as a mention of itself", async () => {
-    const { send } = reading({ triage: ["[diam]"] });
-    expect(said(await send({ content: "<@&999999999999999990> kapan final?", mention: false, roles: [{ id: "999999999999999990", tags: { botId: IDS.bot } }] }))).toHaveLength(1);
+  it("answers a mention of its own managed role as a mention of itself, the role alone as a bare mention", async () => {
+    const { send, requests } = reading({ triage: ["[diam]"] });
+    const role = { id: "999999999999999990", tags: { botId: IDS.bot } };
+    expect(said(await send({ content: "<@&999999999999999990> kapan final?", mention: false, roles: [role] }))).toHaveLength(1);
+    expect(requests[0]?.turns.at(-1)?.text).toContain('sekarang="ya">\nkapan final?\n</pesan>');
+    await send({ content: "<@&999999999999999990>", mention: false, roles: [role] });
+    expect(requests[1]?.turns.at(-1)?.text).toContain(`sekarang="ya">\n${BARE_MENTION}\n</pesan>`);
+  });
+
+  it("sees its own answer at once, before Discord sends it back, so a quick next question doesn't get it again", async () => {
+    const { send, requests } = setup({ reads: true, answers: ["Final 17 Januari 2027.", "Daring."] });
+    await send({ content: `<@${IDS.bot}> kapan final?`, replyId: "777777777777777770" });
+    await send({ content: `<@${IDS.bot}> online?` });
+    const sent = requests[1]?.turns.map((turn) => `${turn.role}: ${turn.text}`).join("\n") ?? "";
+    expect(sent.match(/kapan final\?/g)).toHaveLength(1);
+    expect(sent).toContain("model: Final 17 Januari 2027.");
   });
 
   it("answers at most three messages without a mention a minute in a channel", async () => {
@@ -574,16 +587,71 @@ describe("waiting for the writer to finish typing", () => {
     expect(chat.store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.question)).toEqual(["halo gogo\nkapan final tech league?"]);
   });
 
-  it("charges a burst's limits once: four quick messages get one answer, no 'slow down', and count once", async () => {
-    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[balas]\nFinalnya daring, 17 Januari 2027."] });
+  it("charges a burst's limits once: four quick messages get one answer, no 'slow down', and one of the person's day", async () => {
+    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[balas]\nFinalnya daring, 17 Januari 2027."], config: { userDailyLimit: 2 } });
     typing(chat, 60_000);
     const messages = [`<@${IDS.bot}> halo`, "mau tanya", "kapan final?", "online kan?"].map((content) => fakeMessage({ content, mention: content.startsWith("<@"), at: chat.now() }));
     const handled = messages.map((fake) => chat.chat.handle(fake.message));
     await later(chat, HOLD_CAP_MS);
     await Promise.all(handled);
     expect(messages.map((fake) => said(fake))).toEqual([[], [], [], ["Finalnya daring, 17 Januari 2027."]]);
-    expect(chat.chat.status().requests).toBe(1);
-    expect(chat.requests.at(-1)?.turns.at(-1)?.text).toContain("halo\nmau tanya\nkapan final?\nonline kan?");
+    // Every request counts in the day's, each redraft too; the person's day counts the burst once.
+    expect(chat.chat.status().requests).toBe(4);
+    await later(chat, 60_000);
+    expect(said(await chat.send())).toEqual(["Finalnya daring, 17 Januari 2027."]);
+    expect(chat.requests[3]?.turns.at(-1)?.text).toContain("halo\nmau tanya\nkapan final?\nonline kan?");
+  });
+
+  it("doesn't redraft at the day's cap: the draft it had stands", async () => {
+    const chat = setup({ answers: ["[balas]\nFinal 17 Januari 2027."], config: { dailyLimit: 1 } });
+    typing(chat, 500);
+    const first = fakeMessage({ content: `<@${IDS.bot}> kapan final?`, at: chat.now() });
+    const handled = chat.chat.handle(first.message);
+    await later(chat, 2_000);
+    await chat.send({ content: `<@${IDS.bot}> online kan?` });
+    await later(chat, TYPING_STALE_MS);
+    await handled;
+    expect(said(first)).toEqual(["Final 17 Januari 2027."]);
+    expect(chat.entries().find((entry) => entry.msg === "chat let a message pass")).toMatchObject({ why: "redraft" });
+  });
+
+  it("waits for a full burst of five to answer before a sixth message starts its own", async () => {
+    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[balas]\nJawaban untuk lima.", "[balas]\nJawaban untuk yang keenam."] });
+    typing(chat, 60_000);
+    const messages = ["satu", "dua", "tiga", "empat", "lima", "enam"].map((content) => fakeMessage({ content: `<@${IDS.bot}> ${content}`, at: chat.now() }));
+    const handled = messages.map((fake) => chat.chat.handle(fake.message));
+    await later(chat, HOLD_CAP_MS);
+    await vi.advanceTimersByTimeAsync(HOLD_CAP_MS);
+    await Promise.all(handled);
+    expect(messages.map((fake) => said(fake).length)).toEqual([0, 0, 0, 0, 1, 1]);
+    // The sixth is asked alone; the first five are only context now.
+    const turn = chat.requests.at(-1)?.turns.at(-1)?.text ?? "";
+    const asked = turn.slice(turn.indexOf('sekarang="ya"'));
+    expect(asked).toContain("enam");
+    expect(asked).not.toMatch(/satu|lima/);
+  });
+
+  it("waits for a draft being posted, then answers only what came after it", async () => {
+    const chat = setup({ answers: ["Satu.", "Dua."] });
+    const first = fakeMessage({ content: `<@${IDS.bot}> pertama`, at: chat.now() });
+    let posted = () => {};
+    first.raw.reply.mockImplementationOnce(async (reply) => {
+      first.replies.push(reply);
+      await new Promise<void>((resolve) => (posted = resolve));
+      return {};
+    });
+    const one = chat.chat.handle(first.message);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = fakeMessage({ content: `<@${IDS.bot}> kedua`, at: chat.now() });
+    const two = chat.chat.handle(second.message);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.requests).toHaveLength(1);
+    posted();
+    await Promise.all([one, two]);
+    expect([said(first), said(second)]).toEqual([["Satu."], ["Dua."]]);
+    // The first is history, answered; the question now is only the second.
+    expect(chat.requests[1]?.turns.map((turn) => turn.role)).toEqual(["user", "model", "user"]);
+    expect(chat.requests[1]?.turns.at(-1)?.text).not.toContain("\npertama\n");
   });
 
   it("lets a message without a mention that triage leaves alone pass, and posts the draft as it was", async () => {
