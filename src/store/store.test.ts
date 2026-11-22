@@ -331,3 +331,43 @@ describe("defaultStoreFile", () => {
     expect(defaultStoreFile({ HOME: "/home/durin" })).toMatch(/\/\.local\/state\/gdgoc-bot\/store\.db$/);
   });
 });
+
+describe("member notes (#100)", () => {
+  const ME = "555555555555555555";
+  const at = Date.parse("2026-11-23T10:00:00Z");
+
+  it("keeps no row for the default mode, and keeps the note across a mode change", () => {
+    const store = openStore(":memory:");
+    expect(store.memberNote(ME)).toBeUndefined();
+    store.setNoteMode(ME, "otomatis", at);
+    expect(store.memberNote(ME)).toEqual({ userId: ME, mode: "otomatis", note: undefined, updatedAt: at, lastChatAt: at });
+    store.saveNote(ME, "Track Web.", at + 1);
+    store.setNoteMode(ME, "manual", at + 2);
+    expect(store.memberNote(ME)).toMatchObject({ mode: "manual", note: "Track Web.", updatedAt: at + 1 });
+    store.setNoteMode(ME, "mati", at + 3);
+    expect(store.memberNote(ME)).toBeUndefined();
+    expect(store.noteOwners()).toEqual([]);
+    store.close();
+  });
+
+  it("saves a note as manual for someone without a row, clears it keeping the mode, and deletes it", () => {
+    const store = openStore(":memory:");
+    store.saveNote(ME, "Track Web.", at);
+    expect(store.memberNote(ME)).toMatchObject({ mode: "manual", note: "Track Web." });
+    expect(store.clearNote(ME)).toBe(true);
+    expect(store.memberNote(ME)).toMatchObject({ mode: "manual", note: undefined });
+    store.deleteMemberNote(ME);
+    expect(store.clearNote(ME)).toBe(false);
+    store.close();
+  });
+
+  it("purges notes of members who last chatted before the cutoff, a chat keeping them", () => {
+    const store = openStore(":memory:");
+    store.saveNote(ME, "Track Web.", at);
+    store.saveNote("666666666666666666", "Track Mobile.", at);
+    store.touchNote(ME, at + 10);
+    expect(store.purgeNotes(at + 5)).toBe(1);
+    expect(store.noteOwners()).toEqual([ME]);
+    store.close();
+  });
+});
