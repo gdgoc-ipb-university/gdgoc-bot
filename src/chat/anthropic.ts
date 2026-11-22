@@ -22,8 +22,28 @@ export interface AnthropicOptions {
   model: string;
   /** Sent as `output_config.effort`; `minimal` turns thinking off. Unset, the model's own default. */
   thinkingLevel?: ThinkingLevel;
+  /** Told of failures a person must fix and of every answer, for the incident alerts. */
+  watch?: AnthropicWatch;
   /** Replaced in tests. */
   client?: AnthropicClient;
+}
+
+/** A failure someone has to look at: the key, the billing, a rate limit or overload that lasts, or the connection. */
+export type IncidentKind = "key" | "billing" | "busy" | "connection";
+
+export interface Incident {
+  kind: IncidentKind;
+  /** Anthropic's HTTP status, if it answered. */
+  status: number | undefined;
+  /** Anthropic's error type, such as `authentication_error`; for a connection, `timeout` or `connection`. */
+  type: string | undefined;
+}
+
+/** Called without waiting; whatever it does, the member's reply goes out as before. */
+export interface AnthropicWatch {
+  failed(incident: Incident): void;
+  /** Anthropic answered, a refusal included. */
+  answered(): void;
 }
 
 /** Anthropic's stop reasons, as the chat reads Gemini's finish reasons. */
@@ -44,8 +64,17 @@ function thinkingOf(level: ThinkingLevel | undefined): Pick<Anthropic.MessageCre
   return { thinking: { type: "adaptive" }, output_config: { effort: level } };
 }
 
-export function createAnthropic({ apiKey, model, thinkingLevel, client }: AnthropicOptions): ChatModel {
+export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }: AnthropicOptions): ChatModel {
   const sdk: AnthropicClient = client ?? new Anthropic({ apiKey, timeout: ANTHROPIC_TIMEOUT_MS, maxRetries: ANTHROPIC_MAX_RETRIES });
+  // A watcher that throws is a bug in the alerts, never a reason to fail the reply.
+  const tell = (call: (watch: AnthropicWatch) => void) => {
+    if (!watch) return;
+    try {
+      call(watch);
+    } catch {
+      // The alerts log their own failures.
+    }
+  };
 
   return {
     async answer({ system, turns }) {
@@ -60,8 +89,12 @@ export function createAnthropic({ apiKey, model, thinkingLevel, client }: Anthro
         });
       } catch (error) {
         // Anything but the SDK's own error is a bug here, and stays one.
-        throw error instanceof Anthropic.AnthropicError ? failure(error) : error;
+        if (!(error instanceof Anthropic.AnthropicError)) throw error;
+        const incident = incidentOf(error);
+        if (incident) tell((watch) => watch.failed(incident));
+        throw failure(error);
       }
+      tell((watch) => watch.answered());
       return read(message);
     },
   };
@@ -91,6 +124,24 @@ export function failure(error: InstanceType<typeof Anthropic.AnthropicError>): M
   if (error instanceof Anthropic.RequestTimeoutError || error instanceof Anthropic.GatewayTimeoutError) return new ModelError("timeout", detail, answered);
   if (error instanceof Anthropic.InternalServerError) return new ModelError("unavailable", detail, answered);
   return new ModelError("request", detail, answered);
+}
+
+/**
+ * The failures the incident alerts report, or none for one that is the request's own,
+ * such as a 400 for a prompt Anthropic won't take. Most specific first, as in `failure`.
+ */
+export function incidentOf(error: InstanceType<typeof Anthropic.AnthropicError>): Incident | undefined {
+  if (error instanceof Anthropic.APIConnectionTimeoutError) return { kind: "connection", status: undefined, type: "timeout" };
+  if (error instanceof Anthropic.APIConnectionError) return { kind: "connection", status: undefined, type: "connection" };
+  if (!(error instanceof Anthropic.APIError)) return undefined;
+  const status: unknown = error.status;
+  const kind: unknown = error.type;
+  const answered = { status: typeof status === "number" ? status : undefined, type: typeof kind === "string" ? kind : undefined };
+  if (isBilling(error)) return { kind: "billing", ...answered };
+  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) return { kind: "key", ...answered };
+  if (error instanceof Anthropic.RequestTimeoutError || error instanceof Anthropic.GatewayTimeoutError) return { kind: "connection", ...answered };
+  if (error instanceof Anthropic.RateLimitError || error instanceof Anthropic.InternalServerError) return { kind: "busy", ...answered };
+  return undefined;
 }
 
 /** Spend limits whose 429 carries no `retry-after` and fails until someone acts ([rate limits](https://platform.claude.com/docs/en/api/rate-limits)). */
