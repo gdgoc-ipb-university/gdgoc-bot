@@ -122,24 +122,40 @@ describe("buildRequest", () => {
     expect(system.indexOf("Gaya bicara:")).toBeLessThan(system.indexOf("Cara menjawab:"));
   });
 
-  it("asks for a decision first on a message without a mention, and only then", () => {
-    const { system } = buildRequest({ ...INPUT, follow: { why: "name", answeredLast: false, spokeAt: undefined } });
+  it("asks for a decision first in a channel, and only there", () => {
+    const { system } = buildRequest({ ...INPUT, decides: "unprompted" });
     for (const rule of [
-      "Penulisnya bukan orang yang terakhir kamu jawab di sini. Kamu belum bicara di sini belakangan ini. Kamu membacanya karena namamu dipanggil, tapi itu belum berarti pesan itu untukmu.",
-      "- [balas], lalu balasanmu di baris berikutnya, hanya kalau pesan itu memang untukmu",
+      'Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi tampaknya untukmu.',
+      "- [balas], lalu balasanmu di baris berikutnya.",
       `- [reaksi] dan satu emoji dari ${REACTIONS.join(" ")}, kalau cukup ditanggapi tanpa kata-kata`,
-      'Pesan yang memanggil orang lain dengan namanya, misalnya "rin, …" atau "…, bener kan rin?", selalu [diam], walau isinya soal kamu atau soal jawabanmu.',
-      "Juga obrolan antar member atau pesan untuk orang lain, membicarakanmu ke orang lain",
-      "Jangan membalas hanya untuk bilang kamu tidak tahu. Diam itu pilihan biasa, bukan kegagalan.",
+      "Jangan membalas hanya untuk bilang kamu tidak tahu.",
+      "Diam itu pilihan biasa, bukan kegagalan.",
     ]) {
       expect(system).toContain(rule);
     }
+    expect(buildRequest({ ...INPUT, decides: "addressed" }).system).toContain('Pesan sekarang="ya" menyebut atau membalas kamu. Hampir selalu tulis [balas].');
     expect(buildRequest(INPUT).system).not.toContain("[diam]");
     // The last thing the model reads before it decides.
-    expect(buildRequest({ ...INPUT, follow: { why: "window", answeredLast: true, spokeAt: SERVER_TIME } }).turns.at(-1)?.text).toMatch(
-      /<\/pesan>\n\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/,
-    );
+    expect(buildRequest({ ...INPUT, decides: "addressed" }).turns.at(-1)?.text).toMatch(/<\/pesan>\n\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
     expect(buildRequest(INPUT).turns.at(-1)?.text).toMatch(/<\/pesan>$/);
+  });
+
+  it("answers the writer's unanswered question on a bare mention, and never makes up an earlier one", () => {
+    const { system } = buildRequest(INPUT);
+    expect(system).toContain("cari pertanyaan terakhir dari orang yang sama di percakapan ini yang belum kamu jawab, lalu jawab pertanyaan itu");
+    expect(system).toContain("bilang kamu tidak melihat pesan itu dan minta dia mengulanginya");
+  });
+
+  it("says that other messages in the chat channels go to the provider, when they do", () => {
+    const line = "Pesan lain di channel chat, beserta 10 pesan sebelumnya, juga dikirim ke sana supaya kamu bisa memutuskan apakah perlu menanggapinya.";
+    expect(buildRequest({ ...INPUT, reads: true, triages: true }).system).toContain(line);
+    expect(buildRequest({ ...INPUT, reads: true }).system).not.toContain(line);
+    expect(buildRequest({ ...INPUT, triages: true }).system).not.toContain(line);
+  });
+
+  it("names who wrote the message replied to when it's their own", () => {
+    const { turns } = buildRequest({ ...INPUT, repliedTo: "ada limit per user?", repliedFrom: "Budi" });
+    expect(turns.at(-1)?.text).toMatch(/^<dibalas dari="Budi">\nada limit per user\?\n<\/dibalas>\n<pesan dari=/);
   });
 
   it("triages with a short prompt and the channel's messages, never the knowledge", () => {
@@ -165,19 +181,6 @@ describe("buildRequest", () => {
     expect(text).toMatch(/<pesanmu jam="[\d.]+" membalas="Rina">\nHalo!\n<\/pesanmu>/);
     expect(text).toMatch(/<pesan dari="Budi" jam="[\d.]+" sekarang="ya">\noi gogo\n<\/pesan>\n\n\(Jawab satu baris saja/);
     expect(buildTriage({ name: "Gogo", context: [], asker: "Budi", question: "hai", at: SERVER_TIME }).turns[0]?.text).toMatch(/^Belum ada pesan lain di channel ini\./);
-  });
-
-  it("asks for a decision on a mention in a channel too, nearly always a reply", () => {
-    const request = buildRequest({ ...INPUT, addressed: true });
-    expect(request.system).toContain('Pesan sekarang="ya" menyebut atau membalas kamu. Hampir selalu tulis [balas].');
-    expect(request.system).toContain("ejekan atau kata kasar yang tidak bertanya apa-apa");
-    expect(request.turns.at(-1)?.text).toMatch(/\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
-  });
-
-  it("answers the writer's unanswered question on a bare mention, and never makes up an earlier one", () => {
-    const { system } = buildRequest(INPUT);
-    expect(system).toContain("cari pertanyaan terakhir dari orang yang sama di percakapan ini yang belum kamu jawab, lalu jawab pertanyaan itu");
-    expect(system).toContain("bilang kamu tidak melihat pesan itu dan minta dia mengulanginya");
   });
 
   it("says when the site's data is missing, rather than leave the model to guess", () => {
