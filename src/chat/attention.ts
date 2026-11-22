@@ -31,13 +31,23 @@ export const TRIAGING: Record<"person" | "channel" | "all", readonly Window[]> =
 };
 /** The messages before it that a triage request sees, the bot's own among them. */
 export const TRIAGE_CONTEXT = 10;
+/** The share of `CHAT_TRIAGE_DAILY_LIMIT` one person's messages may use a day, so no one chatting deafens the bot for everyone. */
+export const TRIAGE_PERSON_SHARE = 0.1;
 
 /**
  * Why a message in a chat channel that doesn't mention the bot is for someone else, before
  * any request: a mention of someone else, a role or everyone, or a reply to someone else's
  * message. A reply to one's own message points at it, so it may still be for the bot.
  */
-export function elsewhere(input: { authorId: string; botId: string; mentioned: readonly string[]; repliedTo: string | undefined; everyone: boolean; roles: number }): boolean {
+export function elsewhere(input: {
+  authorId: string;
+  botId: string;
+  mentioned: readonly string[];
+  repliedTo: string | undefined;
+  everyone: boolean;
+  /** Roles it mentions, the bot's own managed role left out: that one calls the bot. */
+  roles: number;
+}): boolean {
   const { authorId, botId, mentioned, repliedTo } = input;
   return input.everyone || input.roles > 0 || mentioned.some((id) => id !== botId && id !== authorId) || (repliedTo !== undefined && repliedTo !== botId && repliedTo !== authorId);
 }
@@ -55,13 +65,20 @@ export function createFollowBudget(dailyLimit: number, all: Pick<Limits, "load" 
   let day = "";
   let used = 0;
 
+  const roll = (now: number) => {
+    if (quotaDay(now, zone) === day) return;
+    day = quotaDay(now, zone);
+    used = 0;
+  };
+
   return {
+    /** Whether the day and the minute still have room, taking nothing: checked before a triage request is spent. */
+    room(now: number, requestsToday: number): boolean {
+      roll(now);
+      return used < share && requestsToday < dailyLimit - share && all.load(now) < FOLLOW_ROOM;
+    },
     take(personId: string, channelId: string, now: number, requestsToday: number): boolean {
-      if (quotaDay(now, zone) !== day) {
-        day = quotaDay(now, zone);
-        used = 0;
-      }
-      if (used >= share || requestsToday >= dailyLimit - share || all.load(now) >= FOLLOW_ROOM) return false;
+      if (!this.room(now, requestsToday)) return false;
       if (!windows.take(personId, channelId, now).ok) return false;
       all.note(now);
       used++;
@@ -74,22 +91,28 @@ export function createFollowBudget(dailyLimit: number, all: Pick<Limits, "load" 
 }
 
 /**
- * Triage requests: `dailyLimit` per quota day, `CHAT_TRIAGE_DAILY_LIMIT`, and the `TRIAGING`
- * windows. In memory only: a restart forgets the day's count, which costs a few cents at most.
+ * Triage requests: `dailyLimit` per quota day, `CHAT_TRIAGE_DAILY_LIMIT`, at most
+ * `TRIAGE_PERSON_SHARE` of it for one person, and the `TRIAGING` windows. In memory only: a
+ * restart forgets the day's count, which costs a few cents at most.
  */
 export function createTriageBudget(dailyLimit: number, zone: QuotaZone = PACIFIC) {
   const windows = createLimits(TRIAGING);
+  const perPerson = Math.max(1, Math.ceil(dailyLimit * TRIAGE_PERSON_SHARE));
   let day = "";
   let used = 0;
+  const byPerson = new Map<string, number>();
 
   return {
     take(personId: string, channelId: string, now: number): boolean {
       if (quotaDay(now, zone) !== day) {
         day = quotaDay(now, zone);
         used = 0;
+        byPerson.clear();
       }
-      if (used >= dailyLimit || !windows.take(personId, channelId, now).ok) return false;
+      const theirs = byPerson.get(personId) ?? 0;
+      if (used >= dailyLimit || theirs >= perPerson || !windows.take(personId, channelId, now).ok) return false;
       used++;
+      byPerson.set(personId, theirs + 1);
       return true;
     },
     sweep(now: number): void {
