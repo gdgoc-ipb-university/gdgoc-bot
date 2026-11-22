@@ -14,6 +14,11 @@ export interface Config {
   siteApi: SiteApiConfig | undefined;
   healthPort: number;
   logLevel: LogLevel;
+  /**
+   * The Discord webhook of the Core Team's private incident channel, the one the site posts
+   * its alerts to; unset, the bot's alerts are only logged. A secret: never logged.
+   */
+  incidentWebhookUrl: string | undefined;
   /** Where the bot keeps each post; a post without a channel is skipped. */
   postChannels: PostChannels;
   /** Where /umumkan also logs each send; unset, it logs to stdout only. */
@@ -162,6 +167,14 @@ export class ConfigError extends Error {
 
 const SNOWFLAKE = /^\d{17,20}$/;
 
+const DISCORD_HOSTS = new Set(["discord.com", "discordapp.com", "canary.discord.com", "ptb.discord.com"]);
+
+/** `https://discord.com/api/webhooks/<id>/<token>`, as Discord gives a webhook's URL. */
+function isDiscordWebhook(value: string): boolean {
+  const url = URL.canParse(value) ? new URL(value) : undefined;
+  return url !== undefined && url.protocol === "https:" && DISCORD_HOSTS.has(url.hostname) && /^\/api(\/v\d+)?\/webhooks\/\d+\/[\w-]+\/?$/.test(url.pathname);
+}
+
 export function loadConfig(env: Readonly<Record<string, string | undefined>>): Config {
   const problems: string[] = [];
 
@@ -195,6 +208,10 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   };
 
   const siteUrl = origin("SITE_URL", required("SITE_URL"));
+
+  // Checked without ever echoing the value, which is a secret.
+  const incidentWebhookUrl = optional("INCIDENT_WEBHOOK_URL");
+  if (incidentWebhookUrl !== undefined && !isDiscordWebhook(incidentWebhookUrl)) problems.push("INCIDENT_WEBHOOK_URL is not a Discord webhook URL");
 
   const port = optional("HEALTH_PORT");
   const healthPort = port === undefined ? DEFAULT_HEALTH_PORT : Number(port);
@@ -308,6 +325,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     siteApi: siteApiUrl && siteApiKey ? { url: siteApiUrl, key: siteApiKey } : undefined,
     healthPort,
     logLevel: level as LogLevel,
+    incidentWebhookUrl,
     postChannels,
     staffLogChannelId,
     staffRoleIds,
