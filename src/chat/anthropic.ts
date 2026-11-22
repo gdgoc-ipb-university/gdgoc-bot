@@ -1,0 +1,135 @@
+import Anthropic from "@anthropic-ai/sdk";
+import type { ThinkingLevel } from "../config.ts";
+import { MAX_OUTPUT_TOKENS, ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
+
+/**
+ * The chat's model on Anthropic's Messages API, Claude Haiku by default (#86), through the
+ * official SDK. Only this file knows Anthropic's API. Errors name what went wrong, never the
+ * key, the request or Anthropic's message, which may quote the member's text.
+ */
+/** Per attempt; Haiku answers a short reply in a few seconds. */
+export const ANTHROPIC_TIMEOUT_MS = 15_000;
+/** The SDK tries once more after a 429, a 5xx, an overload or a lost connection. */
+export const ANTHROPIC_MAX_RETRIES = 1;
+
+/** Only the part of the SDK the chat uses, so tests can stand in for it. */
+export interface AnthropicClient {
+  messages: { create(body: Anthropic.MessageCreateParamsNonStreaming): Promise<Anthropic.Message> };
+}
+
+export interface AnthropicOptions {
+  apiKey: string;
+  model: string;
+  /** Sent as `output_config.effort`; `minimal` turns thinking off. Unset, the model's own default. */
+  thinkingLevel?: ThinkingLevel;
+  /** Replaced in tests. */
+  client?: AnthropicClient;
+}
+
+/** Anthropic's stop reasons, as the chat reads Gemini's finish reasons. */
+const FINISH: Record<Anthropic.StopReason, string> = {
+  end_turn: "STOP",
+  stop_sequence: "STOP",
+  max_tokens: "MAX_TOKENS",
+  model_context_window_exceeded: "MAX_TOKENS",
+  refusal: "SAFETY",
+  tool_use: "TOOL_CALLS",
+  pause_turn: "PAUSED",
+};
+
+/** The chat's thinking levels as Anthropic's: `minimal` thinks not at all, the rest are effort levels. */
+function thinkingOf(level: ThinkingLevel | undefined): Pick<Anthropic.MessageCreateParamsNonStreaming, "thinking" | "output_config"> {
+  if (level === undefined) return {};
+  if (level === "minimal") return { thinking: { type: "disabled" }, output_config: { effort: "low" } };
+  return { thinking: { type: "adaptive" }, output_config: { effort: level } };
+}
+
+export function createAnthropic({ apiKey, model, thinkingLevel, client }: AnthropicOptions): ChatModel {
+  const sdk: AnthropicClient = client ?? new Anthropic({ apiKey, timeout: ANTHROPIC_TIMEOUT_MS, maxRetries: ANTHROPIC_MAX_RETRIES });
+
+  return {
+    async answer({ system, turns }) {
+      let message: Anthropic.Message;
+      try {
+        message = await sdk.messages.create({
+          model,
+          max_tokens: MAX_OUTPUT_TOKENS,
+          system,
+          messages: turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text })),
+          ...thinkingOf(thinkingLevel),
+        });
+      } catch (error) {
+        // Anything but the SDK's own error is a bug here, and stays one.
+        throw error instanceof Anthropic.AnthropicError ? failure(error) : error;
+      }
+      return read(message);
+    },
+  };
+}
+
+/** The SDK's error as a kind. Most specific first: a timeout is a connection error, and both are API errors. */
+export function failure(error: InstanceType<typeof Anthropic.AnthropicError>): ModelError {
+  const extra = { provider: "anthropic" };
+  if (error instanceof Anthropic.APIConnectionTimeoutError) return new ModelError("timeout", `did not answer within ${ANTHROPIC_TIMEOUT_MS} ms`, { ...extra, cause: error });
+  if (error instanceof Anthropic.APIConnectionError) return new ModelError("network", "could not be reached", { ...extra, cause: error });
+  if (!(error instanceof Anthropic.APIError)) return new ModelError("invalid", "failed before an answer", extra);
+
+  // Not the SDK's error as the cause: its message carries Anthropic's, which may quote the request.
+  const status: unknown = error.status;
+  const kind: unknown = error.type;
+  const type = typeof kind === "string" ? ` ${kind}` : "";
+  const answered = { ...extra, status: typeof status === "number" ? status : undefined };
+  const detail = `answered ${answered.status ?? "an error"}${type}`;
+
+  if (error instanceof Anthropic.RateLimitError) {
+    // A monthly spend limit doesn't pass in a minute: rest for the day rather than ask again and again.
+    if (errorCode(error.error) === "enforced_spend_limit_reached") return new ModelError("quota", detail, { ...answered, daily: true });
+    const seconds = Number(error.headers.get("retry-after"));
+    return new ModelError("quota", detail, { ...answered, retryAfterMs: seconds > 0 ? seconds * 1000 : undefined });
+  }
+  // Out of credits: nothing answers until someone adds more.
+  if (error instanceof Anthropic.PaymentRequiredError) return new ModelError("quota", detail, { ...answered, daily: true });
+  if (error instanceof Anthropic.AuthenticationError || error instanceof Anthropic.PermissionDeniedError) return new ModelError("unauthorized", detail, answered);
+  if (error instanceof Anthropic.RequestTimeoutError || error instanceof Anthropic.GatewayTimeoutError) return new ModelError("timeout", detail, answered);
+  if (error instanceof Anthropic.InternalServerError) return new ModelError("unavailable", detail, answered);
+  return new ModelError("request", detail, answered);
+}
+
+/** `error.details.error_code` of Anthropic's error body, `{ type: "error", error: { type, message, details } }`. */
+function errorCode(body: unknown): string | undefined {
+  const inner = isRecord(body) && isRecord(body.error) ? body.error : undefined;
+  const details = inner && isRecord(inner.details) ? inner.details : undefined;
+  return details && typeof details.error_code === "string" ? details.error_code : undefined;
+}
+
+/** The answer's text blocks, without thinking, with the stop reason and the tokens. */
+function read(message: Anthropic.Message): ModelAnswer {
+  const extra = { provider: "anthropic", status: 200 };
+  const finishReason = message.stop_reason ? (FINISH[message.stop_reason] ?? message.stop_reason.toUpperCase()) : undefined;
+  if (message.stop_reason === "refusal") throw new ModelError("blocked", "refused to answer", extra);
+  const text = (Array.isArray(message.content) ? message.content : [])
+    .filter((block): block is Anthropic.TextBlock => block.type === "text" && typeof block.text === "string")
+    .map((block) => block.text)
+    .join("")
+    .trim();
+  if (!text) throw new ModelError("invalid", `answered without text${finishReason ? `: ${finishReason}` : ""}`, extra);
+
+  const usage = isRecord(message.usage) ? (message.usage as Partial<Anthropic.Usage>) : {};
+  const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
+  const input = count(usage.input_tokens);
+  const cached = (count(usage.cache_read_input_tokens) ?? 0) + (count(usage.cache_creation_input_tokens) ?? 0);
+  const output = count(usage.output_tokens);
+  const thoughts = count(usage.output_tokens_details?.thinking_tokens);
+  return {
+    text,
+    finishReason,
+    promptTokens: input === undefined ? undefined : input + cached,
+    answerTokens: output !== undefined && thoughts !== undefined ? output - thoughts : output,
+    thoughtTokens: thoughts,
+    model: typeof message.model === "string" ? message.model : undefined,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
