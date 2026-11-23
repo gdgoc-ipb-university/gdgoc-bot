@@ -7,9 +7,9 @@ import { memberInteraction } from "./test-interaction.ts";
 const ME = "555555555555555555";
 const AT = Date.parse("2026-11-23T10:00:00Z");
 
-function run(sub: string, options: { staff?: boolean; isPublic?: boolean; notes?: ReturnType<typeof openStore> | null } = {}) {
+function run(sub: string, options: { staff?: boolean; isPublic?: boolean; notes?: ReturnType<typeof openStore> | null; canKeep?: boolean } = {}) {
   const store = options.notes === undefined ? openStore(":memory:") : options.notes;
-  const command = createMemori({ siteUrl: "https://www.example.com", isPublic: options.isPublic ?? true, notes: store ?? undefined, now: () => AT });
+  const command = createMemori({ siteUrl: "https://www.example.com", isPublic: options.isPublic ?? true, notes: store ?? undefined, canKeep: options.canKeep, now: () => AT });
   const interaction = memberInteraction({ staff: options.staff, commandName: "memori" });
   Object.assign(interaction, { user: { id: ME }, options: { getSubcommand: () => sub } });
   return { store, interaction, done: command.execute(interaction, { log: undefined as never }) };
@@ -54,6 +54,20 @@ describe("/memori", () => {
     const shown = run("lihat", { notes: store });
     await shown.done;
     expect(replied(shown.interaction).content).toBe(MEMORI_TEXT.none);
+  });
+
+  it("still shows, deletes and turns off a note when the chat no longer writes them, but won't turn memory on", async () => {
+    const store = openStore(":memory:");
+    store.saveNote(ME, "Track Web.", AT);
+    const on = run("otomatis", { notes: store, canKeep: false });
+    await on.done;
+    expect(replied(on.interaction).content).toBe(MEMORI_TEXT.unavailable);
+    const shown = run("lihat", { notes: store, canKeep: false });
+    await shown.done;
+    expect(replied(shown.interaction).content).toContain("Track Web.");
+    const off = run("mati", { notes: store, canKeep: false });
+    await off.done;
+    expect(store.memberNote(ME)).toBeUndefined();
   });
 
   it("says memory is unavailable without the chat's notes, and stays staff-only while member commands are", async () => {

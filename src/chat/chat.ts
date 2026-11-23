@@ -1,8 +1,10 @@
-import { ChannelType, MessageFlags, type Message } from "discord.js";
+import { ChannelType, MessageFlags, PermissionFlagsBits, type Message } from "discord.js";
 import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi } from "../site/api.ts";
-import type { Store } from "../store/store.ts";
+import type { NoteMode, Store } from "../store/store.ts";
+import type { MemberNotes } from "../commands/memori.ts";
+import { mayWrite, mergeNote, noteInstruction, publicNote } from "./notes.ts";
 import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, type Decision } from "./attention.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
@@ -48,6 +50,9 @@ export const CHAT_TEXT = {
   resting: (name: string) => `${name} lagi istirahat dulu, coba tanya lagi nanti ya.`,
   restingToday: (name: string) => `${name} udah banyak ngobrol hari ini dan lagi istirahat dulu. Coba lagi besok ya!`,
   enoughToday: (name: string) => `Kamu udah banyak ngobrol sama ${name} hari ini, lanjut besok ya!`,
+  /** After a note when the model wrote nothing else. */
+  noted: "Oke, sudah kucatat.",
+  forgot: "Oke, sudah kulupakan.",
   /** After a first note for someone whose memory was off: they asked, so it's on now (#100). */
   notedFirst: "(Aku simpan di catatan memori. Lihat dengan /memori lihat, matikan dengan /memori mati. Kalau kamu di bawah 18 tahun, minta izin orang tua dulu ya.)",
   overloaded: "Maaf, aku lagi kewalahan nih. Coba tanya lagi sebentar lagi ya.",
@@ -68,6 +73,8 @@ export interface ChatOptions {
   reads?: boolean;
   log: Logger;
   now?: () => number;
+  /** MEMBER_COMMANDS_PUBLIC: while off, only those who may run /memori (Manage Server) get notes (#100). */
+  notesOpen?: boolean;
 }
 
 type Where = "channel" | "thread" | "dm";
@@ -100,7 +107,7 @@ interface Burst {
  * with the display name of who wrote it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true } = options;
   const limits = createLimits();
   // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
   const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
@@ -125,6 +132,13 @@ export function createChat(options: ChatOptions) {
   const stopping = new AbortController();
   /** Resolves each burst's `done`. */
   const finish = new Map<Burst, () => void>();
+  /** When each member last changed their memory with /memori: a note written by a request from before it is dropped (#100). */
+  const notesChangedAt = new Map<string, number>();
+  /** Notes are kept only with Anthropic, whose tool writes them. */
+  const keepsNotes = config.provider === "anthropic";
+
+  /** Whether this member gets a note: only those who may also see it and delete it with /memori. */
+  const mayHaveNote = (message: Message) => keepsNotes && (notesOpen || message.member?.permissions.has(PermissionFlagsBits.ManageGuild) === true);
   const keyOf = (channelId: string, userId: string) => `${channelId}:${userId}`;
 
   /** Keeps a message from a chat channel or thread, the bot's own included, to follow the conversation. */
@@ -410,18 +424,19 @@ export function createChat(options: ChatOptions) {
   }
 
   /**
-   * Keeps the note the model wrote, cleaned, or forgets it when nothing is left; without one,
-   * notes that the member chatted, which keeps their note another 90 days. True when a note
-   * was saved: for someone with no row, their "ingat …" turned memory on, as `manual`.
+   * Keeps the note the model wrote, cleaned and with its DM lines handled in code, or forgets
+   * it when nothing is left. Not when /memori changed their memory since `startedAt`. True
+   * when a note was saved: for someone with no row, their "ingat …" turned memory on, as `manual`.
    */
-  function keepNote(message: Message, where: Where, written: string | undefined, hadRow: boolean): boolean {
+  function keepNote(message: Message, where: Where, written: string | undefined, previous: string | undefined, hadRow: boolean, startedAt: number, forgetAll: boolean): boolean {
+    if (written === undefined) return false;
+    if ((notesChangedAt.get(message.author.id) ?? -Infinity) >= startedAt) {
+      log.info("member note dropped", { where, why: "changed meanwhile" });
+      return false;
+    }
     const at = now();
     try {
-      if (written === undefined) {
-        if (hadRow) store.touchNote(message.author.id, at);
-        return false;
-      }
-      const note = cleanNote(written, message.client.user.id);
+      const note = cleanNote(mergeNote(written, previous, where === "dm", forgetAll), message.client.user.id);
       if (!note) {
         if (hadRow) store.clearNote(message.author.id);
         log.info("member note cleared", { where });
@@ -459,9 +474,13 @@ export function createChat(options: ChatOptions) {
     const followed = deciding === "unprompted" ? true : undefined;
     const name = message.client.user.displayName;
     const conversation = message.channelId;
-    // Only the asker's own note, and only with Anthropic, whose tool writes it (#100).
-    const notes = config.provider === "anthropic";
+    // Only the asker's own note, and only with Anthropic, whose tool writes it (#100). In a
+    // public channel without its DM lines; the tool only when their mode and message allow it.
+    const notes = mayHaveNote(message);
     const kept = notes ? store.memberNote(message.author.id) : undefined;
+    const mode: NoteMode = kept?.mode ?? "mati";
+    const instruction = noteInstruction(question, name.split(/\s+/)[0]);
+    const writable = notes && mayWrite(mode, instruction);
     // What the channel said lately, when the bot reads it, but the burst it answers; the stored exchanges from before that.
     const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => !burst.ids.includes(other.id));
     const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
@@ -490,7 +509,7 @@ export function createChat(options: ChatOptions) {
       question,
       repliedTo: repliedTo?.text,
       repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
-      memory: notes ? { mode: kept?.mode ?? "mati", note: kept?.note, dm: where === "dm" } : undefined,
+      memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
     });
 
     let result: ModelAnswer;
@@ -513,9 +532,14 @@ export function createChat(options: ChatOptions) {
       }
       return;
     }
+    // The note's second round is a request too.
+    for (let extra = (result.requests ?? 1) - 1; extra > 0; extra--) budget.note(startedAt);
     // In a channel the model decided first: a reply, an emoji, or silence, which is never posted.
     const usage = { model: result.model, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
-    const decision = deciding ? decide(result.text) : { kind: "reply" as const, text: result.text };
+    // Only the model's words, or a line that says what was done with the note.
+    const forgetting = instruction === "forget" || instruction === "forget-all" || result.note === "";
+    const spoken = result.text || (result.note !== undefined && writable ? (forgetting ? CHAT_TEXT.forgot : CHAT_TEXT.noted) : "");
+    const decision = deciding ? decide(spoken) : { kind: "reply" as const, text: spoken };
     if (burst.superseded) return;
     // An emoji goes at once; words wait until the writer has finished.
     if (decision.kind !== "reply") return act(message, where, decision, { followed, ...usage });
@@ -532,7 +556,7 @@ export function createChat(options: ChatOptions) {
       log.info("chat dropped a draft", { where, followed, why: "next message" });
       return;
     }
-    const noted = notes ? keepNote(message, where, result.note, kept !== undefined) : false;
+    const noted = writable ? keepNote(message, where, result.note, kept?.note, kept !== undefined, startedAt, instruction === "forget-all") : false;
     await reply(message, noted && !kept ? `${text}\n\n${CHAT_TEXT.notedFirst}` : text);
     try {
       store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
@@ -575,6 +599,8 @@ export function createChat(options: ChatOptions) {
       }
     }
     if (stopping.signal.aborted) return undefined;
+    // Any exchange with the bot keeps their note another 90 days, posted or not.
+    if (mayHaveNote(message)) store.touchNote(message.author.id, startedAt);
     const before = await joinable(key);
     const addressed = forBot || (before?.addressed ?? false);
     if (!before && !(await pay(message, where, addressed, startedAt, question))) return undefined;
@@ -705,6 +731,19 @@ export function createChat(options: ChatOptions) {
     },
 
     status: (): ChatReport => ({ ...budget.status(now()), lastModel }),
+
+    /** The notes for /memori: a change there drops any note a request already in flight would write. */
+    notes: {
+      memberNote: (userId) => store.memberNote(userId),
+      setNoteMode: (userId, mode, at) => {
+        notesChangedAt.set(userId, at);
+        store.setNoteMode(userId, mode, at);
+      },
+      clearNote: (userId) => {
+        notesChangedAt.set(userId, now());
+        return store.clearNote(userId);
+      },
+    } satisfies MemberNotes,
   };
 }
 

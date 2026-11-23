@@ -17,7 +17,10 @@ export interface ModelRequest {
    * rules and the site's data come after it.
    */
   stable?: number;
-  /** Offer the note tool, `update_note`, where the provider has tools (#100). Never on a triage request. */
+  /**
+   * The note tool, `update_note`, where the provider has tools (#100): offered when true,
+   * present but closed when false, so the cached prefix stays the same. Never on triage.
+   */
   noteTool?: boolean;
 }
 
@@ -96,6 +99,8 @@ export interface Memory {
   note: string | undefined;
   /** The conversation is a DM, where facts are noted as told only there. */
   dm: boolean;
+  /** Whether the model may write the note on this message, as code decided from the mode and the message. */
+  tool: boolean;
 }
 
 /** The longest note the chat keeps about a member. */
@@ -148,11 +153,11 @@ export function buildRequest(input: PromptInput): ModelRequest {
   waiting.push(replied + fence("pesan", input.question, { dari: input.asker, sekarang: "ya" }));
   // The last thing the model reads before it decides, so the tag isn't forgotten.
   // In otomatis, the last thing it reads before it answers, so a lasting fact isn't missed (#100).
-  if (input.memory?.mode === "otomatis") waiting.push("(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru.)");
+  if (input.memory?.mode === "otomatis" && input.memory.tool) waiting.push("(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru.)");
   if (input.decides) waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply}, ${DECISIONS.react}, atau ${DECISIONS.silent}.)`);
   turns.push({ role: "user", text: waiting.join("\n") });
   const stable = stableInstructions(input);
-  return { system: `${stable}\n\n${currentInstructions(input)}`, turns, stable: stable.length, ...(input.memory ? { noteTool: true } : {}) };
+  return { system: `${stable}\n\n${currentInstructions(input)}`, turns, stable: stable.length, ...(input.memory ? { noteTool: input.memory.tool } : {}) };
 }
 
 /** HH.MM in WIB. */
@@ -269,9 +274,9 @@ const NOTE_RULES = `Catatan tentang orang yang bertanya:
 - Yang boleh dicatat: track, proyek, nama tim Tech League, bahasa dan gaya jawaban yang dia suka, dan hal lain tentang dirinya yang berguna untuk menjawabnya nanti. Tulis singkat dengan kata-katamu sendiri, bukan salinan pesan.
 - Jangan pernah mencatat: email, nomor HP, alamat, atau lokasi; kesehatan, agama, politik, atau keuangan; nilai, jawaban tugas, flag, atau kode tim, undangan, atau penilaian Tech League; apa pun tentang orang lain; atau apa yang dikatakan orang lain tentang dia. Kalau dia memintamu mencatat hal seperti itu, jangan catat dan bilang singkat kenapa.
 - Kalau dia memintamu melupakan sesuatu, misalnya "lupakan soal tim", tulis ulang catatannya tanpa hal itu; kosongkan kalau dia minta semuanya dilupakan.
-- Yang dia ceritakan di DM, catat dengan awalan ${DM_MARK} di barisnya. Di channel umum, baris berawalan ${DM_MARK} boleh kamu pakai untuk memahami pertanyaannya, tapi jangan sebutkan isinya.
+- Baris berawalan ${DM_MARK} adalah hal yang dia ceritakan hanya di DM; di channel umum baris itu tidak dikirim kepadamu. Tulis catatan tanpa awalan itu; tandanya dipasang otomatis.
 - Catatan itu hanya tentang orang yang sedang bertanya. Jangan pernah menyebut atau menebak catatan orang lain.
-- Setelah memakai alat itu, tetap jawab pesannya seperti biasa. Kalau dia memintamu mengingat sesuatu, bilang singkat bahwa sudah kamu catat.`;
+- Setelah memakai alat itu, tetap jawab pesannya seperti biasa, dan bilang singkat apa yang kamu catat atau lupakan. Tanpa memakainya, jangan pernah bilang sudah mencatat, mengingat, atau melupakan sesuatu.`;
 
 const MEMORY_MODES: Record<NoteMode, string> = {
   mati: 'mati. Jangan pakai update_note, kecuali dia sendiri jelas memintamu mengingat sesuatu tentang dirinya, misalnya "ingat ya, aku …": itu tanda dia setuju.',
@@ -281,10 +286,18 @@ const MEMORY_MODES: Record<NoteMode, string> = {
 };
 
 /** The asker's mode and note, fenced as data. */
-function memoryLines({ mode, note, dm }: Memory): string {
+/** When the tool is closed: what the model may not claim, and where the member can go instead. */
+const CLOSED: Record<NoteMode, string> = {
+  mati: 'Di pesan ini kamu tidak bisa mengubah catatan: jangan bilang sudah mencatat atau melupakan apa pun. Kalau dia mau kamu mengingat sesuatu, dia bisa menulis "ingat ya, …" atau memakai /memori.',
+  manual: 'Di pesan ini kamu tidak bisa mengubah catatan: jangan bilang sudah mencatat atau melupakan apa pun. Kalau dia mau, dia bisa menulis "ingat ya, …" atau "lupakan …", atau memakai /memori.',
+  otomatis: "",
+};
+
+function memoryLines({ mode, note, dm, tool }: Memory): string {
   const where = dm ? "Percakapan ini DM." : "Percakapan ini di channel umum.";
   const kept = note ? fence("catatan", note) : "Belum ada catatan.";
-  return `Memori orang yang bertanya: mode ${MEMORY_MODES[mode]} ${where}\n${kept}`;
+  const closed = tool ? "" : ` ${CLOSED[mode]}`;
+  return `Memori orang yang bertanya: mode ${MEMORY_MODES[mode]} ${where}${closed}\n${kept}`;
 }
 
 /** What changes between requests: the decision rules, the asker's memory, the date and the site's data. */

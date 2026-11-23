@@ -146,6 +146,41 @@ describe("createAnthropic", () => {
     expect(second?.messages.at(-1)).toEqual({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "Catatan disimpan. Sekarang jawab pesannya." }] });
   });
 
+  it("keeps the note and the first response's words when the answer after the tool is empty, and closes the tool when told", async () => {
+    const usage = { input_tokens: 10, output_tokens: 5 } as Anthropic.Usage;
+    const called = message({
+      stop_reason: "tool_use",
+      content: [
+        { type: "text", text: "Oke, kucatat.", citations: null },
+        { type: "tool_use", id: "toolu_1", name: "update_note", input: { note: "Track Web." }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock,
+      ],
+      usage,
+    });
+    const empty = message({ content: [], usage });
+    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, create.mock.calls.length === 1 ? called : empty));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    expect(await model.answer({ ...REQUEST, noteTool: true })).toMatchObject({ text: "Oke, kucatat.", note: "Track Web.", requests: 2 });
+
+    const closed = setup({});
+    await closed.model.answer({ ...REQUEST, noteTool: false });
+    expect(closed.create.mock.calls[0]?.[0]).toMatchObject({ tools: [NOTE_TOOL], tool_choice: { type: "none" } });
+  });
+
+  it("asks once more when the answer ends with neither words nor a tool call, and counts it", async () => {
+    const empty = message({ content: [] });
+    const answered = message({ content: [{ type: "text", text: "Hai!", citations: null }] });
+    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, create.mock.calls.length === 1 ? empty : answered));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    expect(await model.answer(REQUEST)).toMatchObject({ text: "Hai!", requests: 2 });
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("doesn't ask again when the answer was cut by the token limit", async () => {
+    const { model, create } = setup({ content: [], stop_reason: "max_tokens" });
+    await expect(model.answer(REQUEST)).rejects.toMatchObject({ kind: "invalid" });
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it("answers with the text blocks only, the stop reason, the model and the tokens", async () => {
     const { model } = setup({
       content: [

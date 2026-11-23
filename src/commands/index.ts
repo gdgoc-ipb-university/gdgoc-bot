@@ -22,8 +22,10 @@ export interface StaffContext {
   wakeAnnouncements?: () => void;
   /** How the bot is doing, for /status; the bot always gives it. */
   status?: () => BotStatus;
-  /** The chat's notes about members, for /memori, while the chat can keep them (#100). */
+  /** The chat's notes about members, for /memori, while the chat keeps them or the store still holds some (#100). */
   notes?: MemberNotes;
+  /** Whether the chat writes new notes; without it /memori can only show, delete or turn off. */
+  keepsNotes?: boolean;
 }
 
 /**
@@ -43,7 +45,7 @@ export function createCommands(
     createJeda({ ...staff, store: context.store, wake: context.wakeAnnouncements }),
     ...(context.status ? [createStatus({ read: context.status, staffRoleIds: config.staffRoleIds })] : []),
     createProfil({ ...member, memberRoleId: config.memberRoleId }),
-    ...(context.notes ? [createMemori({ ...member, notes: context.notes })] : []),
+    ...(context.notes ? [createMemori({ ...member, notes: context.notes, canKeep: context.keepsNotes ?? true })] : []),
     ...(siteApi ? [createEvent({ ...member, siteApi }), createTugas({ ...member, siteApi })] : []),
   ];
 }

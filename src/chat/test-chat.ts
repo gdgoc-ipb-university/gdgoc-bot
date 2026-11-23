@@ -69,6 +69,8 @@ export interface FakeMessageOptions {
   mentions?: string[];
   /** The channel's messages before it, as Discord fetches them, newest first, maybe later; or the error fetching them throws. */
   earlier?: Message[] | Error | Promise<Message[]>;
+  /** The author may manage the server, as staff do. */
+  staff?: boolean;
   /** The id Discord gives the bot's reply to it; none by default, as before replies joined the buffer. */
   replyId?: string;
   /** Roles it mentions, such as the bot's own managed role. */
@@ -113,7 +115,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     system: false,
     webhookId: options.webhookId ?? null,
     author: { id: authorId, bot: options.author?.bot ?? false, username: "budi_test", globalName: names.globalName },
-    member: options.dm ? null : { nickname: names.nickname },
+    member: options.dm ? null : { nickname: names.nickname, permissions: { has: () => options.staff ?? false } },
     // Members the bot has seen, as discord.js caches them from their messages.
     guild: options.dm ? null : { members: { cache: new Map(Object.entries(MEMBERS).map(([id, member]) => [id, { nickname: member.nickname, user: { globalName: member.globalName } }])), fetch: fetchMember } },
     channelId,
@@ -143,7 +145,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
   return { message: message as unknown as Message, raw: message, replies, reactions, channel };
 }
 
-export type FakeAnswer = string | Error | { text: string; finishReason?: string; note?: string };
+export type FakeAnswer = string | Error | { text: string; finishReason?: string; note?: string; requests?: number };
 
 /**
  * A model that answers with the next text, or the last one again, or fails with an error.
@@ -170,8 +172,8 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     }
     const next = script[Math.min(sent.length, script.length) - 1] ?? "";
     if (next instanceof Error) throw next;
-    const { text, finishReason = "STOP", note } = typeof next === "string" ? { text: next } : next;
-    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test", ...(note === undefined ? {} : { note }) };
+    const { text, finishReason = "STOP", note, requests: count } = typeof next === "string" ? { text: next } : next;
+    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test", ...(note === undefined ? {} : { note }), ...(count ? { requests: count } : {}) };
   });
   /** Holds every request until the returned function is called. */
   const pause = () => {
