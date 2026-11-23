@@ -1,7 +1,7 @@
 import { LINK, trimLink, type Knowledge } from "./knowledge.ts";
 import { FLAG, INVITE_CODE, TEAM_CODE, type SiteData } from "./prompt.ts";
 
-/** Under Discord's 2,000 characters, and far more than a short answer needs. */
+/** Under Discord's 2,000 characters, with room for a general answer's steps or code (#107). */
 export const ANSWER_LIMIT = 1_500;
 
 /** Sent instead of an answer that looks like it holds a flag or a Tech League code. */
@@ -43,7 +43,20 @@ export function isAllowed(link: string, allowed: AllowedLinks): boolean {
 export function cleanAnswer(answer: string, allowed: AllowedLinks): string | undefined {
   // The same shapes the question is masked for; `search` ignores the patterns' `g` state.
   if ([FLAG, INVITE_CODE, TEAM_CODE].some((secret) => answer.search(secret) !== -1)) return WITHHELD;
+  // Code blocks keep their spacing and characters; only the text around them is tidied (#107).
   const text = answer
+    .split(/(```[\s\S]*?(?:```|$))/)
+    .map((part, index) => (index % 2 === 1 ? part.replace(/<@[!&]?\d+>|<#\d+>/g, "").replace(/@(everyone|here)\b/gi, "$1") : tidy(part, allowed)))
+    .join("")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (!text) return undefined;
+  return text.length > ANSWER_LIMIT ? cut(text) : text;
+}
+
+/** Text outside code: no mentions or pings, only allowed links, no em dashes, tidy spacing. */
+function tidy(part: string, allowed: AllowedLinks): string {
+  return part
     .replace(/<@[!&]?\d+>|<#\d+>/g, "")
     .replace(/@(everyone|here)\b/gi, "$1")
     // A masked link keeps its label, and its link only when allowed.
@@ -58,16 +71,13 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
     .replace(/,?[ \t]*—[ \t]*/g, ", ")
     .replace(/[ \t]+/g, " ")
     .replace(/ +([.,;:!?)])/g, "$1")
-    .replace(/\( +/g, "(")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  if (!text) return undefined;
-  return text.length > ANSWER_LIMIT ? cut(text) : text;
+    .replace(/\( +/g, "(");
 }
 
-/** Cuts at the last line or sentence end before the limit, so the answer doesn't stop mid-word. */
+/** Cuts at the last line or sentence end before the limit, so the answer doesn't stop mid-word, and closes a code block left open. */
 function cut(text: string): string {
-  const head = text.slice(0, ANSWER_LIMIT - 1);
+  const head = text.slice(0, ANSWER_LIMIT - 5);
   const end = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(". "));
-  return `${(end > ANSWER_LIMIT / 2 ? head.slice(0, end + 1) : head).trimEnd()}…`;
+  const kept = `${(end > ANSWER_LIMIT / 2 ? head.slice(0, end + 1) : head).trimEnd()}…`;
+  return (kept.match(/```/g) ?? []).length % 2 === 1 ? `${kept}\n\`\`\`` : kept;
 }
