@@ -19,6 +19,7 @@ function base(
     siteApi?: ReturnType<typeof fakeSiteApi> | null;
     reads?: boolean;
     notesOpen?: boolean;
+    fetchImage?: typeof fetch;
     /** The fake timers' clock, for waits that run on timers. */
     clock?: () => number;
   } = {},
@@ -41,6 +42,7 @@ function base(
     knowledge: KNOWLEDGE,
     reads: options.reads,
     notesOpen: options.notesOpen,
+    fetchImage: options.fetchImage,
     log,
     now: current,
   });
@@ -651,6 +653,57 @@ describe("member notes (#100)", () => {
     await send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });
     expect(requests[0]?.noteTool).toBeUndefined();
     expect(store.memberNote(IDS.author)).toBeUndefined();
+  });
+});
+
+describe("images (#110)", () => {
+  const png = { contentType: "image/png", url: "https://cdn.discordapp.com/attachments/1/2/s.png", proxyURL: "https://media.discordapp.net/attachments/1/2/s.png", width: 800, height: 600 };
+  const video = { contentType: "video/mp4", url: "https://cdn.discordapp.com/attachments/1/2/v.mp4", proxyURL: "https://media.discordapp.net/attachments/1/2/v.mp4" };
+  const fetcher = () => vi.fn(async () => new Response(new Uint8Array([1, 2, 3]), { headers: { "content-type": "image/png" } }));
+  const claude = (options: Parameters<typeof setup>[0] = {}) => setup({ config: { provider: "anthropic" }, answers: ["Itu error modul tidak ketemu."], ...options });
+
+  it("sends the image of a message for it, small, and keeps only a placeholder", async () => {
+    const fetchImage = fetcher();
+    const { send, requests, store } = claude({ fetchImage });
+    const fake = await send({ content: `<@${IDS.bot}>`, attachments: [png] });
+    expect(said(fake)).toEqual(["Itu error modul tidak ketemu."]);
+    const last = requests[0]?.turns.at(-1);
+    expect(last?.images).toEqual([{ mediaType: "image/png", data: Buffer.from([1, 2, 3]).toString("base64") }]);
+    expect(last?.text).toContain('sekarang="ya">\n[gambar]\n</pesan>');
+    expect(fetchImage).toHaveBeenCalledWith("https://media.discordapp.net/attachments/1/2/s.png?width=800&height=600", expect.anything());
+    expect(store.chatTurns(IDS.channel, 0, 10)[0]?.question).toBe("[gambar]");
+  });
+
+  it("never fetches a video, and sends the replied-to message's image", async () => {
+    const fetchImage = fetcher();
+    const { send, requests } = claude({ fetchImage });
+    await send({ content: `<@${IDS.bot}> ini apa?`, attachments: [video] });
+    expect(fetchImage).not.toHaveBeenCalled();
+    expect(requests[0]?.turns.at(-1)?.text).toContain("ini apa? [video]");
+    await send({ content: "yang ini maksudnya", mention: false, replyTo: "", replyToAttachments: [png] });
+    expect(requests[1]?.turns.at(-1)?.images).toHaveLength(1);
+    expect(requests[1]?.turns.at(-1)?.text).toContain("<dibalas>\n[gambar]\n</dibalas>");
+  });
+
+  it("shows older messages' media as placeholders only, and triage never gets an image", async () => {
+    const fetchImage = fetcher();
+    const { send, requests, triages } = claude({ fetchImage, reads: true, triage: ["[diam]"] });
+    await send({ content: "", mention: false, author: { id: IDS.other }, attachments: [png] });
+    await send({ content: `<@${IDS.bot}> kapan final?` });
+    expect(triages[0]?.turns[0]?.text).toContain("[gambar]");
+    expect(triages[0]?.turns[0]?.images).toBeUndefined();
+    expect(requests[0]?.turns.at(-1)?.images).toBeUndefined();
+    expect(requests[0]?.turns.map((turn) => turn.text).join("\n")).toContain("[gambar]");
+    expect(fetchImage).not.toHaveBeenCalled();
+  });
+
+  it("sends no image to another provider, only the placeholder", async () => {
+    const fetchImage = fetcher();
+    const { send, requests } = setup({ fetchImage });
+    await send({ content: `<@${IDS.bot}>`, attachments: [png] });
+    expect(fetchImage).not.toHaveBeenCalled();
+    expect(requests[0]?.turns.at(-1)?.images).toBeUndefined();
+    expect(requests[0]?.system).toContain("Kamu tidak bisa melihat gambar");
   });
 });
 

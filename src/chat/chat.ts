@@ -5,6 +5,7 @@ import { SiteApiError, type SiteApi } from "../site/api.ts";
 import type { NoteMode, Store } from "../store/store.ts";
 import type { MemberNotes } from "../commands/memori.ts";
 import { mayWrite, mergeNote, noteInstruction, publicNote } from "./notes.ts";
+import { fetchImages, mediaOf, withPlaceholders, type Media } from "./media.ts";
 import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, type Decision } from "./attention.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
@@ -77,6 +78,8 @@ export interface ChatOptions {
   now?: () => number;
   /** MEMBER_COMMANDS_PUBLIC: while off, only those who may run /memori (Manage Server) get notes (#100). */
   notesOpen?: boolean;
+  /** Fetches images for the model (#110); replaced in tests and the eval. */
+  fetchImage?: typeof fetch;
 }
 
 type Where = "channel" | "thread" | "dm";
@@ -88,6 +91,8 @@ type Where = "channel" | "thread" | "dm";
 interface Burst {
   questions: string[];
   ids: string[];
+  /** Their images, stickers, GIFs and videos, for the answer request only (#110). */
+  media: Media[];
   /** One of them mentions the bot, replies to it or is a DM. */
   addressed: boolean;
   controller: AbortController;
@@ -109,7 +114,7 @@ interface Burst {
  * with the display name of who wrote it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch } = options;
   const limits = createLimits();
   // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
   const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
@@ -148,7 +153,8 @@ export function createChat(options: ChatOptions) {
     if (!reads || !where || where === "dm" || message.system || message.webhookId) return false;
     const self = message.author.id === message.client.user.id;
     if (message.author.bot && !self) return false;
-    const text = textOf(message);
+    // What it remembers of a message's media is its placeholder, never the image (#110).
+    const text = withPlaceholders(textOf(message), mediaOf(message));
     if (!text) return false;
     buffer.add(message.channelId, {
       id: message.id,
@@ -250,15 +256,17 @@ export function createChat(options: ChatOptions) {
    * model sees, or their own, which they point at (#92). Masked like a question: it may be an
    * announcement or a /umumkan post, with mentions and whatever staff wrote.
    */
-  async function repliedText(message: Message, answers: readonly string[]): Promise<{ text: string; own: boolean } | undefined> {
+  async function repliedText(message: Message, answers: readonly string[]): Promise<{ text: string; own: boolean; media: Media[] } | undefined> {
     const to = message.mentions.repliedUser?.id;
     const own = to === message.author.id;
     if (!message.reference?.messageId || (to !== message.client.user.id && !own)) return undefined;
     try {
-      const text = (await message.fetchReference()).content.trim();
-      if (!text || (!own && answers.includes(text))) return undefined;
-      const cleaned = cleanQuestion(text, message.client.user.id);
-      return cleaned ? { text: cleaned, own } : undefined;
+      const replied = await message.fetchReference();
+      const text = replied.content.trim();
+      const media = mediaOf(replied);
+      if ((!text && media.length === 0) || (!own && answers.includes(text) && media.length === 0)) return undefined;
+      const cleaned = withPlaceholders(cleanQuestion(text, message.client.user.id), media);
+      return cleaned ? { text: cleaned, own, media } : undefined;
     } catch {
       return undefined;
     }
@@ -499,6 +507,8 @@ export function createChat(options: ChatOptions) {
       repliedText(message, said),
       nameSpeakers(message, [...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)]),
     ]);
+    // The burst's images and the replied-to message's, fetched small for this request only, with Anthropic (#110).
+    const images = config.provider === "anthropic" ? await fetchImages([...burst.media, ...(repliedTo?.media ?? [])], fetchImage) : [];
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
     const context = seen.map((other) => sayIt(other, seen, named));
     const request = buildRequest({
@@ -516,6 +526,7 @@ export function createChat(options: ChatOptions) {
       decides: deciding,
       asker: named(message.author.id),
       question,
+      images,
       repliedTo: repliedTo?.text,
       repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
       memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
@@ -591,6 +602,7 @@ export function createChat(options: ChatOptions) {
     log.info("chat answered", {
       where,
       followed,
+      images: images.length || undefined,
       channelId: where === "dm" ? undefined : message.channelId,
       ms: now() - startedAt,
       finishReason: result.finishReason,
@@ -613,7 +625,8 @@ export function createChat(options: ChatOptions) {
   async function admit(message: Message, where: Where, key: string, forBot: boolean): Promise<Burst | undefined> {
     const startedAt = now();
     // A mention alone still asks something: what they wrote before, or just hello.
-    const question = textOf(message) || BARE_MENTION;
+    const media = mediaOf(message);
+    const question = withPlaceholders(textOf(message), media) || BARE_MENTION;
     if (!forBot) {
       const decision = await triage(message, where, startedAt, question, (await joinable(key)) !== undefined);
       if (!decision) return undefined;
@@ -640,6 +653,7 @@ export function createChat(options: ChatOptions) {
     const burst: Burst = {
       questions: [...(before?.questions ?? []), question],
       ids: [...(before?.ids ?? []), message.id],
+      media: [...(before?.media ?? []), ...media],
       addressed,
       controller: new AbortController(),
       superseded: false,
@@ -676,7 +690,8 @@ export function createChat(options: ChatOptions) {
       observe(message, where);
       if (message.author.bot || message.system || message.webhookId) return;
       // Without the message content intent, a message that isn't for the bot arrives without text.
-      if (!where || !message.content) return;
+      // A message with only an image, a sticker or a GIF is a message too (#110).
+      if (!where || (!message.content && mediaOf(message).length === 0)) return;
       const forBot = isForBot(message, where);
       // Reading its channels, the chat decides on every other message there, unless it's plainly for someone else.
       if (!forBot && (!reads || where === "dm" || config.triageDailyLimit === 0)) return;

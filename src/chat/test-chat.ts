@@ -73,6 +73,12 @@ export interface FakeMessageOptions {
   staff?: boolean;
   /** The id Discord gives the bot's reply to it; none by default, as before replies joined the buffer. */
   replyId?: string;
+  /** Its attachments, stickers and embeds, as discord.js gives them (#110). */
+  attachments?: object[];
+  stickers?: object[];
+  embeds?: object[];
+  /** The media of the message it replies to. */
+  replyToAttachments?: object[];
   /** Roles it mentions, such as the bot's own managed role. */
   roles?: { id: string; tags?: { botId?: string } }[];
 }
@@ -131,7 +137,15 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
       repliedUser: replyTo !== undefined ? { id: IDS.bot } : options.replyToId ? { id: options.replyToAuthor ?? IDS.author } : null,
     },
     reference: replyTo !== undefined ? { messageId: "888888888888888888" } : options.replyToId ? { messageId: options.replyToId } : null,
-    fetchReference: vi.fn(async () => ({ content: replyTo ?? options.replyToText ?? "" })),
+    fetchReference: vi.fn(async () => ({
+      content: replyTo ?? options.replyToText ?? "",
+      attachments: new Map((options.replyToAttachments ?? []).map((each, index) => [String(index), each])),
+      stickers: new Map(),
+      embeds: [],
+    })),
+    attachments: new Map((options.attachments ?? []).map((each, index) => [String(index), each])),
+    stickers: new Map((options.stickers ?? []).map((each, index) => [String(index), each])),
+    embeds: options.embeds ?? [],
     react: vi.fn(async (emoji: string) => {
       reactions.push(emoji);
       return {};

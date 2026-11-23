@@ -181,6 +181,14 @@ describe("createAnthropic", () => {
     expect(create).toHaveBeenCalledOnce();
   });
 
+  it("sends a turn's images before its text (#110)", async () => {
+    const { model, create } = setup({});
+    await model.answer({ ...REQUEST, turns: [{ role: "user", text: "ini apa?", images: [{ mediaType: "image/png", data: "AQID" }] }] });
+    expect(create.mock.calls[0]?.[0].messages).toEqual([
+      { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AQID" } }, { type: "text", text: "ini apa?" }] },
+    ]);
+  });
+
   it("answers with the text blocks only, the stop reason, the model and the tokens", async () => {
     const { model } = setup({
       content: [
