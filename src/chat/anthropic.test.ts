@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it, vi } from "vitest";
-import { ANTHROPIC_TIMEOUT_MS, BRIEF_MAX_TOKENS, MEMORY_TOOL, NOTE_TOOL, createAnthropic, incidentOf, type AnthropicClient, type AnthropicOptions, type AnthropicWatch } from "./anthropic.ts";
+import { ANTHROPIC_TIMEOUT_MS, BRIEF_MAX_TOKENS, DIGEST_MAX_TOKENS, MEMORY_TOOL, NOTE_TOOL, createAnthropic, incidentOf, type AnthropicClient, type AnthropicOptions, type AnthropicWatch } from "./anthropic.ts";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
 
@@ -273,6 +273,24 @@ describe("createAnthropic", () => {
     remember.mockClear();
     await model.answer({ ...REQUEST, noteTool: true, memoryTool: false }, { remember });
     expect(remember).not.toHaveBeenCalled();
+  });
+
+  it("digests without thinking, keeps the facts, and asks for no answer after them (#118)", async () => {
+    const called = message({
+      stop_reason: "tool_use",
+      content: [{ type: "tool_use", id: "toolu_1", name: "update_memory", input: { action: "save", text: "Mabar tiap malam.", topic: "kebiasaan" }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock],
+    });
+    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, called));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const remember = vi.fn(() => "Ingatan #1 disimpan.");
+    expect(await model.answer({ ...REQUEST, noteTool: false, memoryTool: true, digest: true }, { remember })).toMatchObject({ text: "" });
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ max_tokens: DIGEST_MAX_TOKENS, thinking: { type: "disabled" }, tools: [NOTE_TOOL, MEMORY_TOOL] });
+    expect(remember).toHaveBeenCalledOnce();
+    // Nothing worth keeping is no failure, and isn't asked again.
+    const quiet = setup({ content: [] });
+    expect(await quiet.model.answer({ ...REQUEST, memoryTool: true, digest: true })).toMatchObject({ text: "" });
+    expect(quiet.create).toHaveBeenCalledOnce();
   });
 
   it("reads a cut answer as the chat reads Gemini's", async () => {

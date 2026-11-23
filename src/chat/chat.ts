@@ -10,10 +10,10 @@ import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhe
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, type ChatStatus, type QuotaZone } from "./limits.ts";
+import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, usedFacts, type Applied, type CommunityFacts, type MemoryEdit } from "./facts.ts";
-import { BARE_MENTION, OWN_MESSAGE, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, OWN_MESSAGE, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -34,6 +34,11 @@ export const HOLD_CAP_MS = 20_000;
 export const TYPING_REPEAT_MS = 8_000;
 /** A typing event is forgotten this long after it came: it only ever decides a wait of seconds. */
 export const TYPING_KEPT_MS = 30_000;
+/** A channel is digested once this many messages from people came since its last digest (#118)… */
+export const DIGEST_BATCH = 20;
+/** …or once at least `DIGEST_MIN` came and the oldest is this old, before the buffer lets go of them. */
+export const DIGEST_AGE_MS = 6 * 60 * 60_000;
+export const DIGEST_MIN = 10;
 /** Messages one answer covers at most; a longer run of them starts a new burst, which pays again. */
 export const BURST_LIMIT = 5;
 
@@ -151,6 +156,11 @@ export function createChat(options: ChatOptions) {
 
   /** The community memory is kept only with Anthropic, whose tool changes it (#118). */
   const keepsFacts = config.provider === "anthropic";
+  /** Per channel and thread, the time of the last message a digest read (#118); in memory, so a restart reads the refill again. */
+  const digestedTo = new Map<string, number>();
+  /** The digests of the WIB day so far. */
+  const digests = { day: "", count: 0 };
+  let digesting = false;
   /** Staff: Manage Server or a role in `STAFF_ROLE_IDS`, as the staff commands check. */
   const isStaff = (message: Message) =>
     message.member?.permissions.has(PermissionFlagsBits.ManageGuild) === true || staffRoleIds.some((id) => message.member?.roles.cache.has(id) === true);
@@ -818,6 +828,66 @@ export function createChat(options: ChatOptions) {
         // Tried again on the next tick; meanwhile expired exchanges are still never sent.
         log.error("could not purge the chat's memory", { error });
       }
+    },
+
+    /**
+     * Reads each chat channel and thread whose last messages haven't been digested, when
+     * enough came or they're getting old, and lets the model keep lasting community facts
+     * from them as a member's (#118). Within `CHAT_DIGEST_DAILY_LIMIT` a WIB day, never while
+     * resting. Runs on the purge's timer; never throws.
+     */
+    async digest(bot: { id: string; name: string } | undefined): Promise<number> {
+      const limit = config.digestDailyLimit ?? 0;
+      if (!keepsFacts || !reads || limit === 0 || digesting || !bot) return 0;
+      digesting = true;
+      let done = 0;
+      try {
+        for (const conversation of buffer.conversations()) {
+          const at = now();
+          if (budget.status(at).restingUntil !== undefined || stopping.signal.aborted) break;
+          const since = digestedTo.get(conversation) ?? 0;
+          const fresh = buffer.recent(conversation, since + 1);
+          const people = fresh.filter((seen) => !seen.self);
+          const oldest = people[0]?.at ?? at;
+          if (people.length < DIGEST_MIN || (people.length < DIGEST_BATCH && oldest > at - DIGEST_AGE_MS)) continue;
+          if (quotaDay(at, WIB) !== digests.day) Object.assign(digests, { day: quotaDay(at, WIB), count: 0 });
+          if (digests.count >= limit) break;
+          digests.count++;
+          digestedTo.set(conversation, fresh.at(-1)?.at ?? at);
+          const facts = readFacts();
+          if (!facts) break;
+          const request = buildDigest({
+            // The bot's name as answers have it, so the instructions are read from the same cache.
+            name: bot.name,
+            siteUrl,
+            knowledge,
+            site: undefined,
+            now: at,
+            reads,
+            triages: config.triageDailyLimit > 0,
+            provider: config.provider,
+            limits: { perPerson: config.userDailyLimit, daily: config.dailyLimit },
+            ...(keepsNotes && notesOpen ? { memory: { mode: "mati" as const, note: undefined, dm: false, tool: false } } : {}),
+            facts,
+            messages: fresh.map((seen) => ({ speaker: seen.self ? undefined : "", text: seen.text, at: seen.at })),
+          });
+          try {
+            const result = await model.answer(request, { signal: stopping.signal, remember: (edit) => remember(edit, "member", bot.id) });
+            done++;
+            log.info("chat digested a channel", { channelId: conversation, messages: fresh.length, promptTokens: result.promptTokens, cacheReadTokens: result.cacheReadTokens, answerTokens: result.answerTokens });
+          } catch (error) {
+            if (!(error instanceof ModelError)) throw error;
+            log.warn("the model did not digest a channel", { channelId: conversation, kind: error.kind, status: error.status, error });
+            if (error.kind === "quota") budget.rest(error, now());
+            break;
+          }
+        }
+      } catch (error) {
+        log.error("could not digest the chat channels", { error });
+      } finally {
+        digesting = false;
+      }
+      return done;
     },
 
     status: (): ChatReport => ({ ...budget.status(now()), lastModel }),

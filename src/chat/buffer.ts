@@ -41,6 +41,11 @@ export function createBuffer(size = BUFFER_SIZE) {
       if (kept) conversations.set(conversation, kept);
     },
 
+    /** The channels and threads with messages kept. */
+    conversations(): string[] {
+      return [...conversations.keys()];
+    },
+
     /** The conversation's messages from `since` on, the oldest first. */
     recent(conversation: string, since: number): Seen[] {
       return (conversations.get(conversation) ?? []).filter((seen) => seen.at >= since);

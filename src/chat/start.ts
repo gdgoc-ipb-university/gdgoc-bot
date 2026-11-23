@@ -84,7 +84,11 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     client.on(Events.MessageBulkDelete, purged);
   }
   chat.purge();
-  const timer = setInterval(() => chat.purge(), PURGE_INTERVAL_MS);
+  // The digest rides the purge's timer, so channels are read before their messages age out (#118).
+  const timer = setInterval(() => {
+    chat.purge();
+    void chat.digest(client.user ? { id: client.user.id, name: client.user.displayName } : undefined);
+  }, PURGE_INTERVAL_MS);
   timer.unref();
   // A member who leaves the server takes their note with them, within a day: checked once connected, then daily.
   // The privileged Server Members intent stays off, so Discord sends no leave event.
@@ -102,6 +106,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     dailyLimit: config.dailyLimit,
     incidentAlerts: alerting && options.incidentWebhookUrl !== undefined,
     communityMemory: config.provider === "anthropic",
+    digestDailyLimit: config.provider === "anthropic" && options.reads ? config.digestDailyLimit : 0,
     memoryLog: config.memoryLogChannelId !== undefined,
   });
 
