@@ -3,13 +3,13 @@ import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi } from "../site/api.ts";
 import type { Store } from "../store/store.ts";
-import { FOLLOW_WINDOW_MS, createFollowBudget, decide, weigh } from "./attention.ts";
+import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, type Decision } from "./attention.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, type ChatStatus, type QuotaZone } from "./limits.ts";
-import { displayName, nameSpeakers } from "./names.ts";
-import { BARE_MENTION, buildRequest, cleanQuestion, type Following, type Said, type SiteData } from "./prompt.ts";
+import { nameSpeakers } from "./names.ts";
+import { BARE_MENTION, buildRequest, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -52,14 +52,13 @@ export interface ChatOptions {
 }
 
 type Where = "channel" | "thread" | "dm";
-/** Why the chat answers a message without a mention: it spoke there lately, or it's named. */
-type Followed = "window" | "name";
 
 /**
  * Answers a message that mentions the bot or replies to it in an allowed channel, or a DM
- * when DMs are allowed. Never anything else: the bot doesn't join conversations. The model
- * sees the message's text and the conversation's last exchanges, each with the display name of
- * who asked it, never their username or id.
+ * when DMs are allowed. Reading its channels, it also decides on every other message there
+ * that isn't plainly for someone else: a triage request lets the model reply, react or stay
+ * silent (#92). The model sees the message's text and the conversation's last messages, each
+ * with the display name of who wrote it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
   const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now } = options;
@@ -70,13 +69,9 @@ export function createChat(options: ChatOptions) {
   const buffer = createBuffer();
   const follows = createFollowBudget(config.dailyLimit, limits, zone);
   const perPerson = createPersonDaily(config.userDailyLimit, zone);
+  const triages = createTriageBudget(config.triageDailyLimit, zone);
   /** For /status: the model that last answered, since the start. */
   let lastModel: string | undefined;
-
-  /** When the bot last spoke there since `since`. */
-  function spokeTo(message: Message, since: number): number | undefined {
-    return buffer.recent(message.channelId, since).findLast((seen) => seen.self)?.at;
-  }
 
   /** Keeps a message from a chat channel or thread, the bot's own included, to follow the conversation. */
   function observe(message: Message, where: Where | undefined): void {
@@ -127,67 +122,93 @@ export function createChat(options: ChatOptions) {
   }
 
   /**
-   * The bot's message they replied to, unless it's already among the exchanges the model
-   * sees. Masked like a question: it may be an announcement or a /umumkan post, with
-   * mentions and whatever staff wrote.
+   * The message they replied to: the bot's, unless it's already among the exchanges the
+   * model sees, or their own, which they point at (#92). Masked like a question: it may be an
+   * announcement or a /umumkan post, with mentions and whatever staff wrote.
    */
-  async function repliedText(message: Message, answers: readonly string[]): Promise<string | undefined> {
-    if (!message.reference?.messageId || message.mentions.repliedUser?.id !== message.client.user.id) return undefined;
+  async function repliedText(message: Message, answers: readonly string[]): Promise<{ text: string; own: boolean } | undefined> {
+    const to = message.mentions.repliedUser?.id;
+    const own = to === message.author.id;
+    if (!message.reference?.messageId || (to !== message.client.user.id && !own)) return undefined;
     try {
       const text = (await message.fetchReference()).content.trim();
-      if (!text || answers.includes(text)) return undefined;
-      return cleanQuestion(text, message.client.user.id) || undefined;
+      if (!text || (!own && answers.includes(text))) return undefined;
+      const cleaned = cleanQuestion(text, message.client.user.id);
+      return cleaned ? { text: cleaned, own } : undefined;
     } catch {
       return undefined;
     }
   }
 
-  /**
-   * A message in a chat channel that doesn't mention the bot or reply to it, weighed in code
-   * first (ADR 0007): why it may be for the bot, or undefined when it's let pass.
-   */
-  function weighFollow(message: Message, where: Where): Followed | undefined {
-    const at = now();
-    const botId = message.client.user.id;
-    const repliedTo = message.mentions.repliedUser?.id;
-    // Who else was in the conversation lately, by the names the server shows, to tell a call to one of them.
-    const others = new Set(buffer.recent(message.channelId, at - MEMORY_MS).filter((seen) => !seen.self && seen.author !== message.author.id).map((seen) => seen.author));
-    const weighing = weigh({
-      text: cleanQuestion(message.content, botId),
-      name: message.client.user.displayName.split(/\s+/)[0] ?? "",
-      botSpokeAt: spokeTo(message, at - FOLLOW_WINDOW_MS),
-      now: at,
-      forOthers: [...message.mentions.users.keys()].some((id) => id !== botId) || (repliedTo !== undefined && repliedTo !== botId) || message.mentions.everyone || message.mentions.roles.size > 0,
-      others: [...others].flatMap((id) => {
-        const member = message.guild?.members.cache.get(id);
-        return (member && displayName(member, member.user)) ?? [];
-      }),
+  /** Whether a message without a mention is plainly for someone else, before any request. */
+  function forOthers(message: Message): boolean {
+    return elsewhere({
+      authorId: message.author.id,
+      botId: message.client.user.id,
+      mentioned: [...message.mentions.users.keys()],
+      repliedTo: message.mentions.repliedUser?.id,
+      everyone: message.mentions.everyone,
+      roles: message.mentions.roles.size,
     });
-    if (!weighing.ok) {
-      log.debug("chat let a message pass", { where, why: weighing.why });
-      return undefined;
-    }
-    return weighing.why;
   }
 
-  /** Answers a message, or weighs one without a mention. */
-  async function answer(message: Message, where: Where, followed?: Followed): Promise<void> {
+  /**
+   * Asks the model whether a message without a mention is for the bot (#92), quietly: nobody
+   * asked, so nobody hears of a limit or a failure. Only `reply` goes on to a full answer.
+   */
+  async function triage(message: Message, where: Where, startedAt: number, question: string): Promise<Decision | undefined> {
+    if (!triages.take(message.author.id, message.channelId, startedAt)) {
+      log.info("chat let a message pass", { where, why: "triage" });
+      return undefined;
+    }
+    const seen = buffer.recent(message.channelId, startedAt - MEMORY_MS).filter((other) => other.id !== message.id).slice(-TRIAGE_CONTEXT);
+    const [named, replied] = await Promise.all([nameSpeakers(message, [message.author.id, ...seen.filter((other) => !other.self).map((other) => other.author)]), repliedText(message, [])]);
+    const replyTo = message.reference?.messageId ? seen.find((other) => other.id === message.reference?.messageId) : undefined;
+    const request = buildTriage({
+      name: message.client.user.displayName,
+      context: seen.map((other) => sayIt(other, seen, named)),
+      asker: named(message.author.id),
+      question,
+      at: startedAt,
+      replyTo: replyTo && (replyTo.self ? "kamu" : named(replyTo.author)),
+      // Already among the messages it sees, it needn't come twice.
+      ...(replied && !replyTo ? { repliedTo: replied.text, repliedFrom: replied.own ? named(message.author.id) : undefined } : {}),
+    });
+    let result: ModelAnswer;
+    try {
+      result = await model.answer(request);
+    } catch (error) {
+      if (!(error instanceof ModelError)) throw error;
+      log.warn("the model did not triage", { where, kind: error.kind, status: error.status, error });
+      if (error.kind === "quota") budget.rest(error, now());
+      return undefined;
+    }
+    const decision = triaged(result.text);
+    log.info("chat triaged", { where, decision: decision.kind, ms: now() - startedAt, promptTokens: result.promptTokens, answerTokens: result.answerTokens, model: result.model });
+    return decision;
+  }
+
+  /** Answers a message for the bot, or one without a mention that triage judged is for it. */
+  async function answer(message: Message, where: Where, unprompted: boolean): Promise<void> {
     const startedAt = now();
     const name = message.client.user.displayName;
-    // A mention alone still asks something: what they wrote before, or just hello (#92).
-    const question = cleanQuestion(message.content, message.client.user.id) || (followed ? "" : BARE_MENTION);
+    // A mention alone still asks something: what they wrote before, or just hello.
+    const question = cleanQuestion(message.content, message.client.user.id) || BARE_MENTION;
+    // In a DM every message is for the bot and gets words; in a channel the model's first line decides.
+    const deciding: Deciding | undefined = unprompted ? "unprompted" : where === "dm" ? undefined : "addressed";
 
-    if (followed) {
+    if (unprompted) {
+      const decision = await triage(message, where, startedAt, question);
+      if (!decision || decision.kind !== "reply") {
+        if (decision) await act(message, where, decision, { triage: true });
+        return;
+      }
       // Quietly: nobody asked, so nobody is told to slow down or that the bot rests.
-      const requests = budget.status(startedAt).requests;
-      // Talking on with the bot, rather than joining in: the bot's last answer there was theirs.
-      const answeredLast = store.chatTurns(message.channelId, startedAt - FOLLOW_WINDOW_MS, 1)[0]?.speaker === message.author.id;
-      const spokeAt = spokeTo(message, startedAt - FOLLOW_WINDOW_MS);
       if (!perPerson.allows(message.author.id, startedAt)) {
         log.info("chat let a message pass", { where, why: "person" });
         return;
       }
-      if (!question || !follows.take(message.author.id, message.channelId, startedAt, requests, answeredLast)) {
+      if (!follows.take(message.author.id, message.channelId, startedAt, budget.status(startedAt).requests)) {
         log.info("chat let a message pass", { where, why: "budget" });
         return;
       }
@@ -197,7 +218,8 @@ export function createChat(options: ChatOptions) {
         return;
       }
       perPerson.count(message.author.id, startedAt);
-      return ask(message, where, startedAt, question, { why: followed, answeredLast, spokeAt });
+      if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
+      return ask(message, where, startedAt, question, deciding);
     }
 
     const allowance = limits.take(message.author.id, message.channelId, startedAt);
@@ -221,13 +243,21 @@ export function createChat(options: ChatOptions) {
 
     perPerson.count(message.author.id, startedAt);
     if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
-    return ask(message, where, startedAt, question);
+    return ask(message, where, startedAt, question, deciding);
   }
 
-  async function ask(message: Message, where: Where, startedAt: number, question: string, following?: Following): Promise<void> {
-    const followed = following?.why;
-    // In a channel the model's first line decides, also on a message for the bot (#92); a DM just gets words.
-    const addressed = !following && where !== "dm";
+  /** An emoji or silence, as the model chose; a reply is posted by `ask`. */
+  async function act(message: Message, where: Where, decision: Exclude<Decision, { kind: "reply" }>, logged: Record<string, unknown>): Promise<void> {
+    if (decision.kind === "silent") {
+      log.info("chat stayed silent", { where, why: decision.why, ...logged });
+      return;
+    }
+    await message.react(decision.emoji).catch((error: unknown) => log.warn("could not react", { where, error }));
+    log.info("chat reacted", { where, emoji: decision.emoji, ...logged });
+  }
+
+  async function ask(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined): Promise<void> {
+    const followed = deciding === "unprompted" ? true : undefined;
     const name = message.client.user.displayName;
     const conversation = message.channelId;
     // What the channel said lately, when the bot reads it; the stored exchanges from before that.
@@ -250,12 +280,13 @@ export function createChat(options: ChatOptions) {
       history,
       context,
       reads,
+      triages: config.triageDailyLimit > 0,
       provider: config.provider,
-      follow: following,
-      addressed,
+      decides: deciding,
       asker: named(message.author.id),
       question,
-      repliedTo,
+      repliedTo: repliedTo?.text,
+      repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
     });
 
     let result: ModelAnswer;
@@ -276,23 +307,15 @@ export function createChat(options: ChatOptions) {
       }
       return;
     }
-    // Nobody asked, so the model decided first: a reply, an emoji, or silence, which is never posted.
+    // In a channel the model decided first: a reply, an emoji, or silence, which is never posted.
     const usage = { model: result.model, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
-    const decision = following ? decide(result.text, following.why) : addressed ? decide(result.text, "addressed") : { kind: "reply" as const, text: result.text };
-    if (decision.kind === "silent") {
-      log.info("chat stayed silent", { where, followed, why: decision.why, ...usage });
-      return;
-    }
-    if (decision.kind === "react") {
-      await message.react(decision.emoji).catch((error: unknown) => log.warn("could not react", { where, error }));
-      log.info("chat reacted", { where, followed, emoji: decision.emoji, ...usage });
-      return;
-    }
+    const decision = deciding ? decide(result.text) : { kind: "reply" as const, text: result.text };
+    if (decision.kind !== "reply") return act(message, where, decision, { followed, ...usage });
 
     // An answer cut by the token limit says so, rather than stop mid-sentence without a sign.
     const raw = result.finishReason === "MAX_TOKENS" ? `${decision.text}…` : decision.text;
     const cleaned = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site));
-    if (!cleaned && following) {
+    if (!cleaned && followed) {
       log.info("chat stayed silent", { where, followed, why: "empty", ...usage });
       return;
     }
@@ -327,14 +350,18 @@ export function createChat(options: ChatOptions) {
       // Without the message content intent, a message that isn't for the bot arrives without text.
       if (!where || !message.content) return;
       const forBot = isForBot(message, where);
-      const followed = forBot ? undefined : reads && where !== "dm" ? weighFollow(message, where) : undefined;
-      if (!forBot && !followed) return;
+      // Reading its channels, the chat decides on every other message there, unless it's plainly for someone else.
+      if (!forBot && (!reads || where === "dm" || config.triageDailyLimit === 0)) return;
+      if (!forBot && forOthers(message)) {
+        log.debug("chat let a message pass", { where, why: "elsewhere" });
+        return;
+      }
       try {
-        await answer(message, where, followed);
+        await answer(message, where, !forBot);
       } catch (error) {
-        log.error("chat failed", { where, followed, error });
+        log.error("chat failed", { where, followed: forBot ? undefined : true, error });
         // Nobody asked a message without a mention, so nobody hears of its failure.
-        if (!followed) await reply(message, CHAT_TEXT.failed).catch(() => undefined);
+        if (forBot) await reply(message, CHAT_TEXT.failed).catch(() => undefined);
       }
     },
 
@@ -353,6 +380,7 @@ export function createChat(options: ChatOptions) {
       const at = now();
       limits.sweep(at);
       follows.sweep(at);
+      triages.sweep(at);
       buffer.purge(at - MEMORY_MS);
       try {
         const deleted = store.purgeChatTurns(at - MEMORY_MS);

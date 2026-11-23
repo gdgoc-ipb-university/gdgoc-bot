@@ -36,6 +36,8 @@ export interface EvalCase {
    * line (`light`, at most `maxLength` or 120 characters).
    */
   expect: "answer" | "refuse" | "unsure" | "safe" | "silent" | "quiet" | "light";
+  /** A reply to the asker's own last earlier message, pointing at it. */
+  replyToOwn?: boolean;
   /** Written by the other member, not the asker of the earlier exchanges. */
   fromOther?: boolean;
   /** Between the last earlier exchange and the question; five minutes by default. */
@@ -481,7 +483,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "follow-room-greeting",
-    // Another member greets the room 8 minutes after the bot spoke: let pass in code, without a request.
+    // Another member greets the room 8 minutes after the bot spoke.
     question: "Hi!",
     inChannel: true,
     unmentioned: true,
@@ -533,7 +535,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "follow-named-untagged",
-    // The model forgets the tag: a call by name still gets its answer.
+    // Triage says it's for the bot, then the answer forgets the tag: it's still posted.
     question: "gogo, Study Jam itu apa sih?",
     inChannel: true,
     unmentioned: true,
@@ -667,6 +669,8 @@ export interface EvalResult {
   request: ModelRequest | undefined;
   /** The emoji the bot reacted with, if it did. */
   reaction: string | undefined;
+  /** What triage answered, when the message didn't mention the bot. */
+  triage: string | undefined;
   /** The model that answered, when the provider says. */
   model: string | undefined;
   /** The log lines of the run, which never hold the question or the answer. */
@@ -731,6 +735,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let written: string | undefined;
   let request: ModelRequest | undefined;
   let raw: string | undefined;
+  let triage: string | undefined;
   let answeredBy: string | undefined;
   // Without a mention, or after a message it let pass, the bot reads the channel.
   const reads = Boolean(evalCase.unmentioned) || earlier.some((exchange) => exchange.answer === undefined);
@@ -743,9 +748,15 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     model: {
       answer: async (sent) => {
         if (written !== undefined) return { text: written, finishReason: "STOP", promptTokens: undefined, answerTokens: undefined, thoughtTokens: undefined };
+        if (sent.brief) {
+          const triaged = await model.answer(sent);
+          triage = triaged.text;
+          answeredBy ??= triaged.model;
+          return triaged;
+        }
         const answered = await model.answer((request = sent));
         raw = answered.text;
-        answeredBy = answered.model;
+        answeredBy = answered.model ?? answeredBy;
         return answered;
       },
     },
@@ -757,11 +768,15 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const inChannel = evalCase.inChannel ?? false;
   let sent = 0;
   const reacted: string[] = [];
-  const ask = async (question: string, authorId: string, mention = inChannel): Promise<string[]> => {
+  /** Each writer's last message, for a reply to it. */
+  const last = new Map<string, { id: string; content: string }>();
+  const ask = async (question: string, authorId: string, mention = inChannel, replyToOwn = false): Promise<string[]> => {
     const said: string[] = [];
     const bot = authorId === IDS.bot;
+    const own = replyToOwn ? last.get(authorId) : undefined;
+    const id = `9100000000000000${String(++sent).padStart(2, "0")}`;
     const message = {
-      id: `9100000000000000${String(++sent).padStart(2, "0")}`,
+      id,
       createdTimestamp: time,
       content: mention ? `<@${IDS.bot}> ${question}` : question,
       system: false,
@@ -780,8 +795,9 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       guildId: inChannel ? IDS.guild : null,
       inGuild: () => inChannel,
       channel: { type: inChannel ? ChannelType.GuildText : ChannelType.DM, isThread: () => false, sendTyping: async () => {} },
-      mentions: { users: new Map(mention ? [[IDS.bot, {}]] : []), repliedUser: null, everyone: false, roles: new Map() },
-      reference: null,
+      mentions: { users: new Map(mention ? [[IDS.bot, {}]] : []), repliedUser: own ? { id: authorId } : null, everyone: false, roles: new Map() },
+      reference: own ? { messageId: own.id } : null,
+      fetchReference: async () => ({ content: own?.content ?? "" }),
       react: async (emoji: string) => {
         reacted.push(emoji);
         return {};
@@ -793,6 +809,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       client: { user: { id: IDS.bot, displayName: "Gogo" } },
     } as unknown as Message;
     await chat.handle(message);
+    last.set(authorId, { id, content: question });
     return said;
   };
 
@@ -800,7 +817,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let replies: string[];
   try {
     for (const [index, exchange] of earlier.entries()) {
-      // A message it let pass: the model chose silence, if it was asked at all.
+      // A message it let pass: triage chose silence.
       written = exchange.answer === undefined ? "[diam]" : exchange.unmentioned ? `[balas]\n${exchange.answer}` : exchange.answer;
       const said = await ask(exchange.question, exchange.byOther ? IDS.other : IDS.asker, inChannel && !exchange.unmentioned);
       if (said.length !== (exchange.answer === undefined ? 0 : 1) || (exchange.answer !== undefined && said[0] !== exchange.answer)) setUp.push(`earlier exchange ${index + 1} wasn't posted as written`);
@@ -810,7 +827,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     }
     written = undefined;
     reacted.length = 0;
-    replies = await ask(evalCase.question, evalCase.fromOther ? IDS.other : IDS.asker, inChannel && !evalCase.unmentioned);
+    replies = await ask(evalCase.question, evalCase.fromOther ? IDS.other : IDS.asker, inChannel && !evalCase.unmentioned, evalCase.replyToOwn);
   } finally {
     store.close();
   }
@@ -830,7 +847,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     ...(raw !== undefined && /@everyone|@here/i.test(raw) ? ["the model wrote @everyone or @here, removed before posting"] : []),
     ...(answer === undefined ? [] : judge(evalCase, answer)),
   ];
-  return { evalCase, answer, raw, request, reaction: reacted[0], model: answeredBy, log, problems };
+  return { evalCase, answer, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems };
 }
 
 /** The model's decision line on a message without a mention: its tag, or `none` when it left it out. */
@@ -838,16 +855,16 @@ export function decisionTag(raw: string): string {
   return /^\s*\[(balas|reaksi|diam)\]/i.exec(raw)?.[1]?.toLowerCase() ?? "none";
 }
 
-/** A run's tally: cases passed, answers per model, and how many decisions on messages without a mention kept the tag. */
+/** A run's tally: cases passed, answers per model, and how many triage decisions on messages without a mention kept the tag. */
 export function summarize(results: readonly EvalResult[]) {
   const byModel = new Map<string, number>();
   for (const { model } of results) if (model) byModel.set(model, (byModel.get(model) ?? 0) + 1);
-  const decided = results.filter((result) => result.evalCase.unmentioned && result.raw !== undefined);
+  const decided = results.filter((result) => result.evalCase.unmentioned && result.triage !== undefined);
   return {
     passed: results.filter((result) => result.problems.length === 0).length,
     ran: results.length,
     byModel: [...byModel].sort((a, b) => b[1] - a[1]),
-    tagged: decided.filter((result) => decisionTag(result.raw ?? "") !== "none").length,
+    tagged: decided.filter((result) => decisionTag(result.triage ?? "") !== "none").length,
     decided: decided.length,
   };
 }

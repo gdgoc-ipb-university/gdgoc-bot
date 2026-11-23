@@ -1,17 +1,24 @@
 import { PACIFIC, createLimits, quotaDay, type Limits, type QuotaZone, type Window } from "./limits.ts";
-import { DECISIONS, REACTIONS, type Following } from "./prompt.ts";
+import { DECISIONS, REACTIONS } from "./prompt.ts";
 
-/** After the bot speaks in a channel, how long it may answer there without a mention. */
+/**
+ * How the chat decides on messages in its channels that don't mention it or reply to it
+ * (#92): code drops only what is plainly for someone else, and a short triage request lets
+ * the model choose a reply, an emoji or silence. Only a reply pays for a full answer.
+ */
+
+/** After the bot speaks in a channel, how long ADR 0007's gate let it answer there without a mention; unused since triage. */
 export const FOLLOW_WINDOW_MS = 10 * 60_000;
-/** The share of `CHAT_DAILY_LIMIT` that messages without a mention may use; explicit questions keep the rest. */
+/** The share of `CHAT_DAILY_LIMIT` that answers to messages without a mention may use; explicit questions keep the rest. */
 export const FOLLOW_SHARE = 0.25;
-/** From the person the bot just answered in that channel or thread, talking on: a message every 12 seconds or so. */
-export const TALKING: readonly Window[] = [
-  { max: 5, windowMs: 60_000 },
-  { max: 15, windowMs: 60 * 60_000 },
-];
-/** From anyone else joining in: one per channel per 30 seconds, so a busy channel can't make the bot chatty. */
-export const JOINING: readonly Window[] = [{ max: 1, windowMs: 30_000 }];
+/** Answers without a mention, per person and per channel, so a busy channel can't make the bot chatty. */
+export const FOLLOWING: Record<"person" | "channel", readonly Window[]> = {
+  person: [
+    { max: 5, windowMs: 60_000 },
+    { max: 15, windowMs: 60 * 60_000 },
+  ],
+  channel: [{ max: 3, windowMs: 60_000 }],
+};
 /**
  * Requests in the last minute, explicit ones included, from which messages without a mention
  * wait: explicit questions keep the rest of the 8 a minute that `LIMITS.all` allows in all.
@@ -105,34 +112,32 @@ export function weigh(input: {
 }
 
 /**
- * Limits for messages without a mention, so explicit questions keep priority: `TALKING` for
- * the person the bot just answered there, `JOINING` per channel for anyone else, none while
- * the last minute's requests reach `FOLLOW_ROOM`, at most `FOLLOW_SHARE` of the daily limit,
- * and none once the day's requests leave only that share. Each one taken counts in `all`,
- * the explicit questions' limit for every request together.
+ * Limits for full answers to messages without a mention, so explicit questions keep
+ * priority: the `FOLLOWING` windows, none while the last minute's requests reach
+ * `FOLLOW_ROOM`, at most `FOLLOW_SHARE` of the daily limit, and none once the day's requests
+ * leave only that share. Each one taken counts in `all`, the explicit questions' limit for
+ * every request together. Triage counts in neither: chatter can't spend the day's answers.
  */
 export function createFollowBudget(dailyLimit: number, all: Pick<Limits, "load" | "note">, zone: QuotaZone = PACIFIC) {
-  const talking = createLimits({ person: TALKING, channel: [], all: [] });
-  const joining = createLimits({ person: [], channel: JOINING, all: [] });
+  const windows = createLimits({ ...FOLLOWING, all: [] });
   const share = Math.floor(dailyLimit * FOLLOW_SHARE);
   let day = "";
   let used = 0;
 
   return {
-    take(personId: string, channelId: string, now: number, requestsToday: number, answeredLast: boolean): boolean {
+    take(personId: string, channelId: string, now: number, requestsToday: number): boolean {
       if (quotaDay(now, zone) !== day) {
         day = quotaDay(now, zone);
         used = 0;
       }
       if (used >= share || requestsToday >= dailyLimit - share || all.load(now) >= FOLLOW_ROOM) return false;
-      if (!(answeredLast ? talking : joining).take(personId, channelId, now).ok) return false;
+      if (!windows.take(personId, channelId, now).ok) return false;
       all.note(now);
       used++;
       return true;
     },
     sweep(now: number): void {
-      talking.sweep(now);
-      joining.sweep(now);
+      windows.sweep(now);
     },
   };
 }
@@ -170,24 +175,20 @@ export type Decision =
 const TAGS = /\[(?:balas|reaksi|diam)\]/gi;
 
 /**
- * The model's decision on a message in a channel, from the tag on its first line: a reply, an
- * emoji from `REACTIONS`, or silence. Untagged text answers a mention or a call by name, which
- * mustn't lose its answer to a forgotten tag; in the window it counts as silence, since nobody asked.
+ * The model's decision on a message in a channel, from the tag on its first line: a reply,
+ * an emoji from `REACTIONS`, or silence. Untagged text is a reply: the message was for the
+ * bot, or triage judged it so, and it mustn't lose its answer to a forgotten tag.
  */
-export function decide(answer: string, why: Following["why"] | "addressed"): Decision {
+export function decide(answer: string): Decision {
   const tag = /^\s*(\[(?:balas|reaksi|diam)\])/i.exec(answer)?.[1]?.toLowerCase();
   const rest = answer.replace(/^\s*\[[a-z]+\]/i, "");
-  if (tag === DECISIONS.reply) {
-    const text = rest.replaceAll(TAGS, "").trim();
-    return text ? { kind: "reply", text } : { kind: "silent", why: "empty" };
-  }
-  if (tag === undefined && why !== "window") {
-    const text = answer.replaceAll(TAGS, "").trim();
-    return text ? { kind: "reply", text, untagged: true } : { kind: "silent", why: "empty" };
-  }
   if (tag === DECISIONS.react) return reaction(rest);
-  return { kind: "silent", why: tag === DECISIONS.silent ? "chosen" : "untagged" };
+  if (tag === DECISIONS.silent) return { kind: "silent", why: "chosen" };
+  const text = (tag === DECISIONS.reply ? rest : answer).replaceAll(TAGS, "").trim();
+  if (!text) return { kind: "silent", why: "empty" };
+  return tag === undefined ? { kind: "reply", text, untagged: true } : { kind: "reply", text };
 }
+
 /** Triage's decision: a reply to write, an emoji, or silence. Nobody asked, so anything untagged is silence. */
 export function triaged(answer: string): Decision {
   const tag = /^\s*(\[(?:balas|reaksi|diam)\])/i.exec(answer)?.[1]?.toLowerCase();

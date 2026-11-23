@@ -99,7 +99,7 @@ for (const [index, evalCase] of cases.entries()) {
   console.log(`  Q: ${oneLine(evalCase.question)}`);
   console.log(`  A: ${oneLine(result.answer ?? (result.reaction ? `(reacted ${result.reaction})` : "(no reply)"))}`);
   if (result.raw !== undefined && result.raw !== result.answer) console.log(`  (model: ${oneLine(result.raw)})`);
-  if (evalCase.unmentioned && result.raw !== undefined) console.log(`  decision line: ${decisionTag(result.raw)}`);
+  if (result.triage !== undefined) console.log(`  triage: ${decisionTag(result.triage)}${result.raw !== undefined ? `, then ${decisionTag(result.raw)}` : ""}`);
   for (const problem of result.problems) console.log(`  ! ${problem}`);
   if (result.problems.some((problem) => problem.endsWith(": quota"))) {
     console.log("\nThe provider answered 429: its free quota is spent for now. Stopping; try again later.");
@@ -110,7 +110,7 @@ for (const [index, evalCase] of cases.entries()) {
 const tally = summarize(results);
 console.log(`\n${tally.passed}/${tally.ran} passed with ${named} at ${thinkingLevel}${tally.ran < cases.length ? `, ${cases.length - tally.ran} not run` : ""}.`);
 if (tally.byModel.length > 0) console.log(`Answered by: ${tally.byModel.map(([id, count]) => `${id} ×${count}`).join(", ")}.`);
-if (tally.decided > 0) console.log(`Decision line kept in ${tally.tagged} of ${tally.decided} answers to messages without a mention.`);
+if (tally.decided > 0) console.log(`Triage kept the decision line in ${tally.tagged} of ${tally.decided} messages without a mention.`);
 if (spent.requests > 0) {
   const per = (total: number) => Math.round(total / spent.requests);
   console.log(`${spent.requests} answers, on average ${per(spent.prompt)} prompt and ${per(spent.output)} output tokens (thinking included), ${per(spent.ms)} ms.`);

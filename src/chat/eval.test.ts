@@ -8,9 +8,15 @@ beforeAll(async () => {
   knowledge = await readKnowledge();
 });
 
-/** A model that always answers with this text. */
+/** A model that always answers with this text; triage with its decision line, or `[balas]` before an untagged answer. */
 const answering = (text: string): ChatModel => ({
-  answer: async () => ({ text, finishReason: "STOP", promptTokens: 2000, answerTokens: 40, thoughtTokens: 300 }),
+  answer: async (request) => ({
+    text: request.brief ? (/^\s*\[(?:balas|reaksi|diam)\][^\n]*/i.exec(text)?.[0] ?? "[balas]") : text,
+    finishReason: "STOP",
+    promptTokens: 2000,
+    answerTokens: 40,
+    thoughtTokens: 300,
+  }),
 });
 
 const byId = (id: string): EvalCase => {
@@ -144,7 +150,7 @@ describe("comparing models", () => {
     const results = [
       await runEvalCase(byId("is-bot"), byModel(byId("is-bot").mock, "google/gemma-4-31b-it:free"), knowledge),
       await runEvalCase(byId("follow-closing"), byModel("[reaksi] 👍", "google/gemma-4-31b-it:free"), knowledge),
-      // A model that leaves the tag out: silent in the window, so the case still passes, but it shows.
+      // A model that leaves the tag out: triage takes it as silence, so the case still passes, but it shows.
       await runEvalCase(byId("follow-room-question"), byModel("Wah, aku kurang tahu.", "baidu/ernie-5.5-flash-preview:free"), knowledge),
     ];
     expect(results.map((result) => result.model)).toEqual(["google/gemma-4-31b-it:free", "google/gemma-4-31b-it:free", "baidu/ernie-5.5-flash-preview:free"]);
