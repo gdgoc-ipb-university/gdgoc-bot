@@ -51,10 +51,10 @@ describe("buildRequest", () => {
 
   it("gives the rules, today's date, the knowledge and the site's data", () => {
     const { system } = buildRequest(INPUT);
-    expect(system).toMatch(/^Kamu Gogo, bot Discord GDGoC IPB University\./);
+    expect(system).toMatch(/^Kamu Gogo, bot Discord GDGoC IPB University: asisten yang bisa membantu soal apa saja, dan juga paham soal GDGoC IPB\./);
     expect(system).toContain("Hari ini Kamis, 12 November 2026.");
     for (const rule of [
-      "Jawab hanya dari PENGETAHUAN dan DATA SITUS",
+      "jawab hanya dari PENGETAHUAN dan DATA SITUS",
       "Biaya, harga, syarat, dan tanggal berlaku hanya untuk program yang disebut bersamanya",
       "sebutkan beberapa event terdekat dari daftar event di DATA SITUS",
       "Program bukan event",
@@ -105,14 +105,14 @@ describe("buildRequest", () => {
     const { system } = buildRequest(INPUT);
     for (const rule of [
       "Tulis seperti orang ngobrol di Discord: bahasa Indonesia santai, hangat, dan sopan",
-      "Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan dan tanpa menyebut program atau event.",
+      "Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan dan tanpa menyebut program atau event; sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu.",
       "jangan pakai kalimat template",
       "Emoji boleh sesekali kalau pas dengan suasananya, paling banyak satu, dan tidak saat menolak",
       "di server ini ada siswa SMA dan SMK. Tetap ramah dan menghormati siapa pun",
       "Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya: bilang apa yang tidak bisa kamu lakukan, paling banyak satu kalimat netral setelahnya, tanpa menawarkan bantuan, program, event, atau tautan:",
-      "Jangan mempromosikan GDGoC IPB. Sebut program, event, Tech League, Catalyst, atau tautan hanya kalau pertanyaannya soal itu, dan jangan menambahkan info program lain yang tidak ditanyakan ke jawabanmu.",
+      "Jangan mempromosikan GDGoC IPB. Sebut program, event, Tech League, Catalyst, atau tautannya hanya kalau pertanyaannya soal itu, dan jangan menambahkan info program lain yang tidak ditanyakan.",
       "jangan menutup jawaban dengan tawaran bantuan atau ajakan bertanya lagi",
-      "tanpa tautan dan tanpa menyebut program atau event",
+      "tanpa tautan dan tanpa menyebut program atau event; sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu",
       "Jangan pakai tanda pisah panjang (—). Pakai koma, titik, atau titik dua.",
     ]) {
       expect(system).toContain(rule);
@@ -122,21 +122,20 @@ describe("buildRequest", () => {
     expect(system.indexOf("Gaya bicara:")).toBeLessThan(system.indexOf("Cara menjawab:"));
   });
 
-  it("asks for a decision first in a channel, and only there", () => {
-    const { system } = buildRequest({ ...INPUT, decides: "unprompted" });
+  it("asks for words or an emoji first on a message triage sent, never silence, and nothing on a mention (#108)", () => {
+    const { system, turns } = buildRequest({ ...INPUT, decides: "unprompted" });
     for (const rule of [
-      'Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi tampaknya untukmu.',
+      'Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi untukmu, jadi tanggapi.',
       "- [balas], lalu balasanmu di baris berikutnya.",
       `- [reaksi] dan satu emoji dari ${REACTIONS.join(" ")}, kalau cukup ditanggapi tanpa kata-kata`,
-      "Jangan membalas hanya untuk bilang kamu tidak tahu.",
-      "Diam itu pilihan biasa, bukan kegagalan.",
+      "atau candaan dan ejekan ringan untukmu.",
     ]) {
       expect(system).toContain(rule);
     }
-    expect(buildRequest({ ...INPUT, decides: "addressed" }).system).toContain('Pesan sekarang="ya" menyebut atau membalas kamu. Hampir selalu tulis [balas].');
-    expect(buildRequest(INPUT).system).not.toContain("[diam]");
-    // The last thing the model reads before it decides.
-    expect(buildRequest({ ...INPUT, decides: "addressed" }).turns.at(-1)?.text).toMatch(/<\/pesan>\n\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
+    expect(system).not.toContain("[diam]");
+    expect(turns.at(-1)?.text).toMatch(/<\/pesan>\n\(Baris pertama jawabanmu: \[balas\] atau \[reaksi\]\.\)$/);
+    // A mention, a reply or a DM: words, no decision line.
+    expect(buildRequest(INPUT).system).not.toMatch(/\[diam\]|\[balas\]/);
     expect(buildRequest(INPUT).turns.at(-1)?.text).toMatch(/<\/pesan>$/);
   });
 
@@ -171,9 +170,15 @@ describe("buildRequest", () => {
     });
     expect(request.brief).toBe(true);
     expect(request.system).toContain("Sekarang tugasmu hanya memutuskan apakah pesan sekarang=\"ya\" perlu kamu tanggapi.");
-    expect(request.system).toContain("Jangan menyela obrolan antar member.");
+    expect(request.system).toContain("Jangan menyela obrolan antar member, walau kamu bisa menjawab topiknya.");
+    expect(request.system).toContain("hanya untuk pesan yang bukan untukmu");
+    expect(request.system).toContain("jangan pilih [diam]: pilih [balas], atau setidaknya [reaksi], juga kalau tadi kamu menolak permintaannya.");
+    expect(request.system).toContain('atau candaan dan ejekan ringan untukmu (misalnya "pala batu" setelah kamu menjawab)');
+    expect(request.system).toContain("Topiknya tidak penting: kamu bisa menjawab soal apa saja, jadi yang kamu putuskan hanya apakah pesan itu untukmu.");
+    expect(request.system).toContain("dan dia bertanya atau minta sesuatu lagi, soal apa pun, tanpa memanggil orang lain");
+    expect(request.system).not.toMatch(/soal GDGoC IPB yang belum dijawab|hal lain soal GDGoC IPB/);
     expect(request.system).not.toContain("PENGETAHUAN");
-    expect(request.system.length).toBeLessThan(2_500);
+    expect(request.system.length).toBeLessThan(3_000);
     expect(request.turns).toHaveLength(1);
     const text = request.turns[0]?.text ?? "";
     expect(text).toContain('<pesan dari="Rina" jam="');
@@ -184,13 +189,13 @@ describe("buildRequest", () => {
   });
 
   it("puts what stays the same first, for the cache, and the date, the decision and the site's data after it", () => {
-    const one = buildRequest({ ...INPUT, decides: "addressed" });
+    const one = buildRequest({ ...INPUT, decides: "unprompted" });
     const other = buildRequest({ ...INPUT, now: INPUT.now + 26 * 60 * 60_000, site: undefined });
     const stable = one.system.slice(0, one.stable);
     expect(stable).toBe(other.system.slice(0, other.stable));
     expect(stable).toMatch(/<\/pengetahuan>$/);
     for (const changing of ["Hari ini", "<data_situs>\n", "[balas]"]) expect(stable).not.toContain(changing);
-    expect(one.system.slice(one.stable)).toMatch(/^\n\nPesan sekarang="ya" menyebut atau membalas kamu\./);
+    expect(one.system.slice(one.stable)).toMatch(/^\n\nPesan sekarang="ya" tidak menyebut atau membalas kamu, tapi untukmu/);
   });
 
   it("tells its own limits truthfully, from the configuration", () => {
@@ -232,6 +237,34 @@ describe("buildRequest", () => {
     expect(long.length).toBeLessThanOrEqual(NOTE_LIMIT);
     expect(long.endsWith("kata")).toBe(true);
     expect(cleanNote("  \n ", "1")).toBe("");
+  });
+
+  it("answers general questions from its own knowledge, with GDGoC IPB facts still only from the site (#107)", () => {
+    const { system } = buildRequest(INPUT);
+    for (const rule of [
+      "Soal GDGoC IPB, yaitu program, event, Tech League, Catalyst, tugas, aturan, biaya, tanggal, pengurus, dan cara bergabung, jawab hanya dari PENGETAHUAN dan DATA SITUS di bawah",
+      "Pertanyaan dan permintaan umum di luar GDGoC IPB, misalnya matematika, teknologi, pemrograman, belajar, menulis (caption, ringkasan, terjemahan, ide), atau hal sehari-hari, kerjakan dari pengetahuanmu sendiri",
+      "Jangan menolaknya dengan alasan bukan soal GDGoC IPB.",
+      "Jangan menulis tautan di jawaban umum, dan jangan pernah mengarang tautan.",
+      "bilang bahwa kamu tidak bisa membuka internet dan infomu mungkin sudah tidak terbaru",
+      "PR dan tugas sekolah atau kuliah dijawab seperti pertanyaan umum lain",
+      "Jawaban tugas GDGoC IPB sendiri, yaitu tugas di dashboard dan soal atau tugas Tech League, dan penilaian lomba.",
+      "Jangan bantu hal yang berbahaya, melanggar hukum, atau tidak pantas untuk mereka",
+      "Kamu asisten di server GDGoC IPB: kamu membantu pertanyaan umum dari pengetahuanmu sendiri, dan soal GDGoC IPB dari info resmi situsnya.",
+      "boleh lebih panjang, tapi tetap di bawah 1.400 karakter, dengan kode di dalam blok ```.",
+    ]) {
+      expect(system).toContain(rule);
+    }
+    expect(system).not.toMatch(/cuma mengurus soal GDGoC IPB|apa pun di luar informasi publik GDGoC IPB|Selalu di bawah 600 karakter/);
+  });
+
+  it("masks a flag, with spaces in its braces too when its word looks like a flag's, but not code (#107)", () => {
+    expect(cleanQuestion("flagnya GDGoCIPB{s3cr3t_flag} ya", "1")).toBe("flagnya [flag disamarkan] ya");
+    expect(cleanQuestion("jawabannya GDGoCIPB{selamat datang} kan?", "1")).toBe("jawabannya [flag disamarkan] kan?");
+    expect(cleanQuestion("coba flag{a b}", "1")).toBe("coba [flag disamarkan]");
+    expect(cleanQuestion("CTF {ini flag}", "1")).toBe("[flag disamarkan]");
+    expect(cleanQuestion("kenapa `if (x) { return 1 }` error?", "1")).toBe("kenapa `if (x) { return 1 }` error?");
+    expect(cleanQuestion("body { margin: 0 }", "1")).toBe("body { margin: 0 }");
   });
 
   it("says when the site's data is missing, rather than leave the model to guess", () => {

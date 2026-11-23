@@ -50,6 +50,8 @@ export const CHAT_TEXT = {
   resting: (name: string) => `${name} lagi istirahat dulu, coba tanya lagi nanti ya.`,
   restingToday: (name: string) => `${name} udah banyak ngobrol hari ini dan lagi istirahat dulu. Coba lagi besok ya!`,
   enoughToday: (name: string) => `Kamu udah banyak ngobrol sama ${name} hari ini, lanjut besok ya!`,
+  /** When the model gave a message for the bot no words, even when asked again (#108). */
+  here: "Iya, aku di sini. Ada apa?",
   /** After a note when the model wrote nothing else. */
   noted: "Oke, sudah kucatat.",
   forgot: "Oke, sudah kulupakan.",
@@ -461,16 +463,23 @@ export function createChat(options: ChatOptions) {
     log.info("chat reacted", { where, emoji: decision.emoji, ...logged });
   }
 
+  /**
+   * Composes the answer. The bot shows itself typing only once it knows it will post words
+   * (#108): at once for a message for it, which always gets words; for one triage judged is
+   * for it, once the answer turns out to be words rather than an emoji.
+   */
   async function ask(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst): Promise<void> {
-    const stopTyping = showTyping(message);
+    let stopTyping: (() => void) | undefined;
+    const typing = () => void (stopTyping ??= showTyping(message));
+    if (!deciding) typing();
     try {
-      await compose(message, where, startedAt, question, deciding, burst);
+      await compose(message, where, startedAt, question, deciding, burst, typing);
     } finally {
-      stopTyping();
+      stopTyping?.();
     }
   }
 
-  async function compose(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst): Promise<void> {
+  async function compose(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst, typing: () => void): Promise<void> {
     const followed = deciding === "unprompted" ? true : undefined;
     const name = message.client.user.displayName;
     const conversation = message.channelId;
@@ -532,6 +541,20 @@ export function createChat(options: ChatOptions) {
       }
       return;
     }
+    // A message for the bot always gets words (#108): an answer with none is asked once more, saying so.
+    if (!deciding && decide(result.text).kind !== "reply" && result.note === undefined && !burst.superseded) {
+      const again = { ...request, turns: [...request.turns.slice(0, -1), { role: "user" as const, text: `${request.turns.at(-1)?.text ?? ""}\n(Pesan ini untukmu: balas dengan kata-kata, jangan diam dan jangan hanya emoji.)` }] };
+      log.info("chat asked again for words", { where });
+      budget.note(startedAt);
+      try {
+        const retried = await model.answer(again, { signal: burst.controller.signal });
+        result = { ...retried, requests: (retried.requests ?? 1) + (result.requests ?? 1) - 1 };
+      } catch (error) {
+        if (burst.superseded) return;
+        if (!(error instanceof ModelError)) throw error;
+        log.warn("the model did not answer", { where, kind: error.kind, status: error.status, error });
+      }
+    }
     // The note's second round is a request too.
     for (let extra = (result.requests ?? 1) - 1; extra > 0; extra--) budget.note(startedAt);
     // In a channel the model decided first: a reply, an emoji, or silence, which is never posted.
@@ -539,18 +562,19 @@ export function createChat(options: ChatOptions) {
     // Only the model's words, or a line that says what was done with the note.
     const forgetting = instruction === "forget" || instruction === "forget-all" || result.note === "";
     const spoken = result.text || (result.note !== undefined && writable ? (forgetting ? CHAT_TEXT.forgot : CHAT_TEXT.noted) : "");
-    const decision = deciding ? decide(spoken) : { kind: "reply" as const, text: spoken };
+    const read = decide(spoken);
+    // Words for a message for the bot, the fixed line if none came; for one triage judged is for it, words or an emoji, never silence.
+    const decision: Decision = deciding ? (read.kind === "silent" ? { kind: "react", emoji: "👋" } : read) : read.kind === "reply" ? read : { kind: "reply", text: CHAT_TEXT.here };
     if (burst.superseded) return;
     // An emoji goes at once; words wait until the writer has finished.
     if (decision.kind !== "reply") return act(message, where, decision, { followed, ...usage });
+    typing();
 
     // An answer cut by the token limit says so, rather than stop mid-sentence without a sign.
     const raw = result.finishReason === "MAX_TOKENS" ? `${decision.text}…` : decision.text;
     const cleaned = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site));
-    if (!cleaned && followed) {
-      log.info("chat stayed silent", { where, followed, why: "empty", ...usage });
-      return;
-    }
+    // Nothing left after cleaning: an emoji for a message without a mention, the short refusal otherwise.
+    if (!cleaned && followed) return act(message, where, { kind: "react", emoji: "👋" }, { followed, why: "empty", ...usage });
     const text = cleaned ?? CHAT_TEXT.blocked;
     if (!(await settle(message, burst, startedAt))) {
       log.info("chat dropped a draft", { where, followed, why: "next message" });
@@ -631,7 +655,7 @@ export function createChat(options: ChatOptions) {
   async function run(message: Message, where: Where, key: string, burst: Burst): Promise<void> {
     const startedAt = now();
     // In a DM every message is for the bot and gets words; in a channel the model's first line decides.
-    const deciding: Deciding | undefined = !burst.addressed ? "unprompted" : where === "dm" ? undefined : "addressed";
+    const deciding: Deciding | undefined = burst.addressed ? undefined : "unprompted";
     try {
       await ask(message, where, startedAt, burst.questions.join("\n"), deciding, burst);
     } catch (error) {

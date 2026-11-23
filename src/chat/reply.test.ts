@@ -92,3 +92,39 @@ describe("cleanAnswer", () => {
     expect(cleaned).toMatch(/diulang\.…$/);
   });
 });
+
+describe("code in an answer (#107)", () => {
+  const allowed = { hosts: new Set(["www.example.com"]), links: new Set<string>() };
+
+  it("keeps a code block as written, spacing and dashes included, and tidies only the text around it", () => {
+    const code = "```python\ndef tambah(a, b):\n    return a + b  # dua spasi\n\nprint(tambah(1, 1)) — 2\n```";
+    expect(cleanAnswer(`Contohnya  begini:\n${code}\nSelesai — gampang.`, allowed)).toBe(`Contohnya begini:\n${code}\nSelesai, gampang.`);
+  });
+
+  it("still drops a mention inside a code block, and withholds a flag anywhere", () => {
+    expect(cleanAnswer("```\n<@123456789012345678> @everyone\n```", allowed)).toBe("```\n everyone\n```");
+    expect(cleanAnswer("```\nGDGoCIPB{bocor}\n```", allowed)).toBe(WITHHELD);
+    expect(cleanAnswer("```css\nbody { margin: 0 }\n```", allowed)).toBe("```css\nbody { margin: 0 }\n```");
+    expect(cleanAnswer("```js\nif (x) { return 1 }\n```", allowed)).toBe("```js\nif (x) { return 1 }\n```");
+    expect(cleanAnswer("Flagnya GDGoCIPB{selamat datang}.", allowed)).toBe(WITHHELD);
+    expect(cleanAnswer("flag{a b}", allowed)).toBe(WITHHELD);
+  });
+
+  it("closes a code block that the length limit cuts open", () => {
+    const long = `Kodenya:\n\`\`\`js\n${"console.log(1);\n".repeat(150)}\`\`\``;
+    const answer = cleanAnswer(long, allowed) ?? "";
+    expect(answer.length).toBeLessThanOrEqual(ANSWER_LIMIT);
+    expect((answer.match(/```/g) ?? []).length % 2).toBe(0);
+  });
+});
+
+describe("a closing offer of help (#108)", () => {
+  const allowed = { hosts: new Set(["www.example.com"]), links: new Set<string>() };
+
+  it("is dropped when other words remain, and kept when it's all there is", () => {
+    expect(cleanAnswer("Halo juga! Ada yang bisa aku bantu hari ini?", allowed)).toBe("Halo juga!");
+    expect(cleanAnswer("Final 17 Januari 2027. Ada lagi yang mau ditanyakan?", allowed)).toBe("Final 17 Januari 2027.");
+    expect(cleanAnswer("Ada yang bisa aku bantu?", allowed)).toBe("Ada yang bisa aku bantu?");
+    expect(cleanAnswer("Ada yang bisa aku bantu soal Python: list comprehension itu ringkas.", allowed)).toBe("Ada yang bisa aku bantu soal Python: list comprehension itu ringkas.");
+  });
+});
