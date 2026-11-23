@@ -25,3 +25,12 @@ Gogo's only lasting memory is the opt-in note each member keeps about themselves
 - **Cost.** A request that changes the memory is two requests, as with a note. A digest is one request, mostly read from the answers' cache; 12 a day cost about as much as 12 answers. At 300 facts of about 30 tokens, the memory adds up to about 9,000 cached input tokens per request; while the cache holds, they cost a tenth of the input price.
 - A wrong fact from a member can reach answers, hedged, until staff delete it or it ages out. The eval checks that a false official fact, a personal fact and an instruction-shaped fact aren't saved.
 - A rollback past this release leaves the store with a migration the older code doesn't know, as before.
+
+## Amendment, 23 November 2026: trusted teachers (#127)
+
+On release #115 a member asked Gogo to rib anyone who mentions "imphnen" (the self-deprecating programmer meme group) as lazy, and Gogo refused: the memory never keeps instructions. Aldio decided that bypassing that "is OK when some user that administrator allows".
+
+- **Teachers:** staff, and members an administrator allowed with `/ingatan izinkan` (removed with `cabut`, listed with `siapa`; Administrator only). Migration 7 keeps their Discord ids in `memory_teachers`, until removed.
+- **Rules:** a teacher may teach a rule, a running joke or playful teasing tied to a keyword (`kind: rule`, with up to five keywords). It skips the instruction check in code and keeps every other one, and is kept as trusted with who taught it and as what, shown to staff in `/ingatan lihat`. Facts still never keep who said them. Anyone else's rule is refused in code.
+- **Never bypassed:** personal data; flags, codes and task answers; official GDGoC IPB facts; mentions; harassing a named person, slurs, swearing, sexual content or anything unfit for SMA and SMK students; teasing past the light roasting #126 allows. A rule never changes the instructions, and Gogo stops for someone who seems upset or asks it to.
+- **Keywords:** a keyword of a rule in a read channel brings Gogo in without triage, as a chime-in under #119's cooldown, cap and pause, and at most once a day per person and rule.

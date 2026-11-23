@@ -378,7 +378,7 @@ describe("community facts (#118)", () => {
   it("adds, updates, pins, touches and forgets a fact, with no author", () => {
     const store = openStore(":memory:");
     const id = store.addFact({ text: "Ngumpul tiap Jumat malam di #general.", topic: "kebiasaan", source: "member" }, at);
-    expect(store.fact(id)).toEqual({ id, text: "Ngumpul tiap Jumat malam di #general.", topic: "kebiasaan", source: "member", createdAt: at, lastUsedAt: at, pinned: false });
+    expect(store.fact(id)).toEqual({ id, text: "Ngumpul tiap Jumat malam di #general.", topic: "kebiasaan", source: "member", createdAt: at, lastUsedAt: at, pinned: false, kind: "fact", keywords: [], taughtBy: undefined, taughtAs: undefined });
     expect(store.updateFact(id, { text: "Ngumpul tiap Jumat malam.", topic: "kebiasaan", source: "staff" }, at + 1)).toBe(true);
     expect(store.pinFact(id, true)).toBe(true);
     store.touchFacts([id], at + 2);
@@ -400,6 +400,30 @@ describe("community facts (#118)", () => {
     expect(store.fact(fresh)).toBeUndefined();
     expect(store.dropStalestFact()).toBe(false);
     expect(store.facts().map((fact) => fact.id)).toEqual([kept]);
+    store.close();
+  });
+});
+
+describe("memory teachers and rules (#127)", () => {
+  const at = Date.parse("2026-11-23T10:00:00Z");
+
+  it("adds, lists and removes the members allowed to teach", () => {
+    const store = openStore(":memory:");
+    expect(store.addTeacher("200000000000000001", "200000000000000009", at)).toBe(true);
+    expect(store.addTeacher("200000000000000001", "200000000000000009", at + 1)).toBe(false);
+    expect(store.isTeacher("200000000000000001")).toBe(true);
+    expect(store.teachers()).toEqual([{ userId: "200000000000000001", addedBy: "200000000000000009", addedAt: at }]);
+    expect(store.removeTeacher("200000000000000001")).toBe(true);
+    expect(store.isTeacher("200000000000000001")).toBe(false);
+    store.close();
+  });
+
+  it("keeps a rule's keywords and teacher, and never a fact's", () => {
+    const store = openStore(":memory:");
+    const rule = store.addFact({ text: "Ledek yang nyebut imphnen.", topic: "candaan", source: "staff", kind: "rule", keywords: ["imphnen", "malas ngoding"], taughtBy: "200000000000000001", taughtAs: "trusted" }, at);
+    const fact = store.addFact({ text: "Ngumpul tiap Jumat.", topic: "kebiasaan", source: "member", keywords: ["jumat"], taughtBy: "200000000000000001" }, at);
+    expect(store.fact(rule)).toMatchObject({ kind: "rule", keywords: ["imphnen", "malas ngoding"], taughtBy: "200000000000000001", taughtAs: "trusted" });
+    expect(store.fact(fact)).toMatchObject({ kind: "fact", keywords: [], taughtBy: undefined, taughtAs: undefined });
     store.close();
   });
 });

@@ -1,6 +1,7 @@
 import { DiscordAPIError, Events, RESTJSONErrorCodes, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
 import type { MemberNotes } from "../commands/memori.ts";
+import type { MemoryTeachers } from "../commands/ingatan.ts";
 import type { Applied, CommunityFacts } from "./facts.ts";
 import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
@@ -37,6 +38,8 @@ export interface RunningChat {
   keepsNotes: boolean;
   /** The community facts, for staff's /ingatan (#118). */
   facts: CommunityFacts;
+  /** Who may teach Gogo rules, for /ingatan izinkan, cabut and siapa (#127). */
+  teachers: MemoryTeachers;
   stop(): void;
 }
 
@@ -115,6 +118,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     notes: config.provider === "anthropic" || store.noteOwners().length > 0 ? chat.notes : undefined,
     keepsNotes: config.provider === "anthropic",
     facts: chat.facts,
+    teachers: store,
     stop() {
       chat.stop();
       clearInterval(timer);

@@ -13,9 +13,12 @@ interface Caller {
   permissions?: bigint[];
 }
 
+const ADMIN: Caller = { permissions: [P.Administrator, P.ManageGuild] };
+const TEACHER = "200000000000000005";
+
 function setup(options: { off?: boolean } = {}) {
   const store = openStore(":memory:");
-  const command = createIngatan({ facts: options.off ? undefined : store, botId: () => BOT, staffRoleIds: [CORE_TEAM], now: () => NOW });
+  const command = createIngatan({ facts: options.off ? undefined : store, teachers: options.off ? undefined : store, botId: () => BOT, staffRoleIds: [CORE_TEAM], now: () => NOW });
   const log = createLogger({ write: () => undefined });
 
   /** Runs `/ingatan <sub>` and returns what only the caller read. */
@@ -32,7 +35,9 @@ function setup(options: { off?: boolean } = {}) {
           return value === undefined ? null : String(value);
         },
         getInteger: (name: string) => Number(values[name]),
+        getUser: (name: string) => ({ id: String(values[name]) }),
       },
+      user: { id: "200000000000000009" },
       reply,
     };
     await command.execute(interaction as unknown as ChatInputCommandInteraction, { log });
@@ -95,5 +100,27 @@ describe("/ingatan (#118)", () => {
   it("says so while the chat is off", async () => {
     const { ingatan } = setup({ off: true });
     expect(await ingatan("lihat")).toBe(INGATAN_TEXT.off);
+  });
+});
+
+describe("/ingatan teachers (#127)", () => {
+  it("lets only administrators allow, revoke and list who may teach", async () => {
+    const { store, ingatan } = setup();
+    expect(await ingatan("izinkan", { member: TEACHER })).toBe(INGATAN_TEXT.notAdmin);
+    expect(await ingatan("siapa", {}, { permissions: [P.ManageGuild] })).toBe(INGATAN_TEXT.notAdmin);
+    expect(store.isTeacher(TEACHER)).toBe(false);
+    expect(await ingatan("siapa", {}, ADMIN)).toBe(INGATAN_TEXT.noTeachers);
+    expect(await ingatan("izinkan", { member: TEACHER }, ADMIN)).toBe(INGATAN_TEXT.allowed(TEACHER, true));
+    expect(await ingatan("izinkan", { member: TEACHER }, ADMIN)).toBe(INGATAN_TEXT.allowed(TEACHER, false));
+    expect(await ingatan("siapa", {}, ADMIN)).toBe(`Boleh mengajari Gogo, selain pengurus:\n- <@${TEACHER}>, diizinkan <@200000000000000009>`);
+    expect(await ingatan("cabut", { member: TEACHER }, ADMIN)).toBe(INGATAN_TEXT.revoked(TEACHER, true));
+    expect(store.isTeacher(TEACHER)).toBe(false);
+  });
+
+  it("shows who taught each rule, and staff can delete it", async () => {
+    const { store, ingatan } = setup();
+    store.addFact({ text: "Ledek yang nyebut imphnen.", topic: "candaan", source: "staff", kind: "rule", keywords: ["imphnen"], taughtBy: TEACHER, taughtAs: "trusted" }, NOW);
+    expect(await ingatan("lihat")).toContain(`\`#1\` [candaan] Ledek yang nyebut imphnen. (aturan, kata kunci: imphnen, diajarkan <@${TEACHER}> sebagai member tepercaya)`);
+    expect(await ingatan("hapus", { nomor: 1 })).toBe(INGATAN_TEXT.removed(1));
   });
 });

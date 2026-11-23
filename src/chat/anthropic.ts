@@ -40,6 +40,8 @@ export const MEMORY_TOOL: Anthropic.Tool = {
       id: { type: "integer", description: "Nomor fakta yang diperbarui atau dilupakan." },
       text: { type: "string", description: "Faktanya, satu kalimat, paling panjang 200 karakter. Untuk save dan update." },
       topic: { type: "string", description: "Topiknya, satu atau dua kata, misalnya kebiasaan, istilah, channel, atau acara komunitas." },
+      kind: { type: "string", enum: ["fact", "rule"], description: "fact untuk fakta; rule untuk aturan, candaan, atau ledekan ringan yang diajarkan pengajar. Bawaannya fact." },
+      keywords: { type: "array", items: { type: "string" }, description: "Untuk rule: kata kunci yang membuatmu ikut menanggapi kalau ada yang menulisnya, paling banyak 5." },
     },
     required: ["action"],
   },

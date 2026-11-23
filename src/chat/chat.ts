@@ -14,7 +14,7 @@ import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
-import { FACT_RETENTION_MS, applyEdit, usedFacts, type Applied, type CommunityFacts, type MemoryEdit } from "./facts.ts";
+import { FACT_RETENTION_MS, applyEdit, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
 import { BARE_MENTION, OWN_MESSAGE, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
@@ -128,6 +128,8 @@ interface Burst {
   addressed: boolean;
   /** Triage let the bot join a conversation not for it (#119): words, an emoji or silence. */
   chime: boolean;
+  /** The taught rule whose keyword brought the bot in, without triage (#127). */
+  keywordRule?: number;
   controller: AbortController;
   /** A later message took over. */
   superseded: boolean;
@@ -193,10 +195,11 @@ export function createChat(options: ChatOptions) {
    * Applies a change the model asked for to the community memory, at once (#118): as staff's
    * when the asker is staff, otherwise as a member's. Never for a draft a later message took over.
    */
-  function remember(edit: MemoryEdit, source: "staff" | "member", botId: string, burst?: Burst): string {
+  function remember(edit: MemoryEdit, by: Omit<EditBy, "now">, burst?: Burst): string {
+    const { source } = by;
     if (burst?.superseded) return "Tidak diubah: pesan ini sudah digantikan pesan berikutnya.";
     try {
-      const applied = applyEdit(store, edit, { source, botId, now: now() });
+      const applied = applyEdit(store, edit, { ...by, now: now() });
       if (applied.changed) {
         log.info("community memory changed", { action: applied.changed.action, factId: applied.changed.fact.id, source: applied.changed.fact.source });
         factChanged?.(applied.changed);
@@ -206,6 +209,40 @@ export function createChat(options: ChatOptions) {
       log.error("could not change the community memory", { error });
       return "Tidak diubah: ingatan sedang tidak bisa diubah. Jangan bilang sudah diingat.";
     }
+  }
+
+  /** Who may teach Gogo rules (#127): staff, or a member an administrator allowed; never in a DM. */
+  function teacherOf(message: Message, where: Where): EditBy["teacher"] {
+    if (where === "dm" || !keepsFacts) return undefined;
+    if (isStaff(message)) return { id: message.author.id, as: "staff" };
+    try {
+      return store.isTeacher(message.author.id) ? { id: message.author.id, as: "trusted" } : undefined;
+    } catch (error) {
+      log.error("could not read the memory's teachers", { error });
+      return undefined;
+    }
+  }
+
+  /** Per taught rule and person, the WIB day a keyword of it last brought the bot in: once a day each (#127). */
+  const ruleHits = new Map<string, string>();
+
+  /**
+   * The taught rule whose keyword a message holds, when it may bring the bot in now: a chime-in
+   * is allowed in the channel, the message isn't a staff announcement, and the rule hasn't
+   * already brought it in for this person today. Taken once found.
+   */
+  function keywordRule(message: Message, startedAt: number, question: string): number | undefined {
+    if (!keepsFacts || (config.chimeDailyLimit ?? 0) === 0) return undefined;
+    const facts = readFacts();
+    const rule = facts && ruleFor(facts, question);
+    if (!rule) return undefined;
+    const hit = `${rule.id}:${message.author.id}`;
+    const today = quotaDay(startedAt, WIB);
+    if (ruleHits.get(hit) === today) return undefined;
+    if (!chime.allowed(message.channelId, startedAt) || (question.length > ANNOUNCEMENT_LENGTH && isStaff(message))) return undefined;
+    ruleHits.set(hit, today);
+    log.info("chat heard a rule's keyword", { channelId: message.channelId, factId: rule.id });
+    return rule.id;
   }
 
   /** Whether this member gets a note: only those who may also see it and delete it with /memori. */
@@ -591,6 +628,7 @@ export function createChat(options: ChatOptions) {
     // The burst's images and the replied-to message's, fetched small for this request only, with Anthropic (#110).
     const images = config.provider === "anthropic" ? await fetchImages([...burst.media, ...(repliedTo?.media ?? [])], fetchImage) : [];
     const facts = keepsFacts ? readFacts() : undefined;
+    const teacher = teacherOf(message, where);
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
     const context = seen.map((other) => sayIt(other, seen, named));
     const request = buildRequest({
@@ -614,10 +652,12 @@ export function createChat(options: ChatOptions) {
       repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
       memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
       // Learned only from the channels, never from a DM (#118).
-      community: facts && { facts, tool: where !== "dm" },
+      community: facts && { facts, tool: where !== "dm", teacher: teacher !== undefined },
+      keywordRule: deciding === "chime" ? burst.keywordRule : undefined,
     });
-    const source = isStaff(message) ? "staff" : "member";
-    const answering = { signal: burst.controller.signal, remember: (edit: MemoryEdit) => remember(edit, source, message.client.user.id, burst) };
+    // A teacher's word is trusted like staff's (#127).
+    const source = teacher ? "staff" : "member";
+    const answering = { signal: burst.controller.signal, remember: (edit: MemoryEdit) => remember(edit, { source, teacher, botId: message.client.user.id }, burst) };
 
     let result: ModelAnswer;
     try {
@@ -732,7 +772,10 @@ export function createChat(options: ChatOptions) {
     const media = mediaOf(message);
     const question = withPlaceholders(textOf(message), media) || BARE_MENTION;
     let chiming = false;
-    if (!forBot) {
+    // A taught rule's keyword brings the bot in without triage, as a chime-in (#127).
+    const rule = forBot ? undefined : keywordRule(message, startedAt, question);
+    if (rule !== undefined) chiming = true;
+    else if (!forBot) {
       const decision = await triage(message, where, startedAt, question, (await joinable(key)) !== undefined);
       if (!decision) return undefined;
       chiming = decision.kind === "chime";
@@ -763,6 +806,7 @@ export function createChat(options: ChatOptions) {
       addressed,
       // Still joining in only while every message of the burst was a chime-in.
       chime: !addressed && chiming && (before?.chime ?? true),
+      keywordRule: rule ?? before?.keywordRule,
       controller: new AbortController(),
       superseded: false,
       posting: false,
@@ -875,6 +919,7 @@ export function createChat(options: ChatOptions) {
       follows.sweep(at);
       triages.sweep(at);
       chime.sweep(at);
+      for (const [hit, day] of ruleHits) if (day !== quotaDay(at, WIB)) ruleHits.delete(hit);
       for (const [key, typedAt] of typed) if (typedAt < at - TYPING_KEPT_MS) typed.delete(key);
       buffer.purge(at - MEMORY_MS);
       try {
@@ -932,7 +977,7 @@ export function createChat(options: ChatOptions) {
             messages: fresh.map((seen) => ({ speaker: seen.self ? undefined : "", text: seen.text, at: seen.at })),
           });
           try {
-            const result = await model.answer(request, { signal: stopping.signal, remember: (edit) => remember(edit, "member", bot.id) });
+            const result = await model.answer(request, { signal: stopping.signal, remember: (edit) => remember(edit, { source: "member", botId: bot.id }) });
             done++;
             log.info("chat digested a channel", { channelId: conversation, messages: fresh.length, promptTokens: result.promptTokens, cacheReadTokens: result.cacheReadTokens, answerTokens: result.answerTokens });
           } catch (error) {

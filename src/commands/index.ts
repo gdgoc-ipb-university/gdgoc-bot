@@ -3,7 +3,7 @@ import { createSiteApi, type SiteApi } from "../site/api.ts";
 import type { Store } from "../store/store.ts";
 import { createEvent } from "./event.ts";
 import type { CommunityFacts } from "../chat/facts.ts";
-import { createIngatan } from "./ingatan.ts";
+import { createIngatan, type MemoryTeachers } from "./ingatan.ts";
 import { createJeda } from "./jeda.ts";
 import { createMemori, type MemberNotes } from "./memori.ts";
 import { ping } from "./ping.ts";
@@ -30,6 +30,8 @@ export interface StaffContext {
   keepsNotes?: boolean;
   /** The chat's community facts, for /ingatan, while the chat is on (#118). */
   facts?: CommunityFacts;
+  /** Who may teach Gogo rules, for /ingatan izinkan, cabut and siapa (#127). */
+  teachers?: MemoryTeachers;
   /** The bot's id once connected, for the checks a fact staff add goes through. */
   botId?: () => string;
 }
@@ -49,7 +51,7 @@ export function createCommands(
     ping,
     createUmumkan(staff),
     createJeda({ ...staff, store: context.store, wake: context.wakeAnnouncements }),
-    ...(context.facts ? [createIngatan({ facts: context.facts, botId: context.botId ?? (() => ""), staffRoleIds: config.staffRoleIds })] : []),
+    ...(context.facts ? [createIngatan({ facts: context.facts, teachers: context.teachers, botId: context.botId ?? (() => ""), staffRoleIds: config.staffRoleIds })] : []),
     ...(context.status ? [createStatus({ read: context.status, staffRoleIds: config.staffRoleIds })] : []),
     createProfil({ ...member, memberRoleId: config.memberRoleId }),
     ...(context.notes ? [createMemori({ ...member, notes: context.notes, canKeep: context.keepsNotes ?? true })] : []),

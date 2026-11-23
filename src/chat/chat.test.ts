@@ -1130,7 +1130,7 @@ describe("the community memory (#118)", () => {
     await send({ content: `<@${IDS.bot}> btw kita biasa ngumpul tiap Jumat malam di voice` });
     expect(store.facts()).toEqual([expect.objectContaining({ text: "Ngumpul tiap Jumat malam di voice.", source: "member" })]);
     expect(remembered[0]).toMatch(/^Ingatan #1 disimpan\./);
-    expect(changed).toHaveBeenCalledWith({ action: "save", fact: { id: 1, text: "Ngumpul tiap Jumat malam di voice.", topic: "kebiasaan", source: "member", createdAt: SERVER_TIME, lastUsedAt: SERVER_TIME, pinned: false } });
+    expect(changed).toHaveBeenCalledWith({ action: "save", fact: { id: 1, text: "Ngumpul tiap Jumat malam di voice.", topic: "kebiasaan", source: "member", createdAt: SERVER_TIME, lastUsedAt: SERVER_TIME, pinned: false, kind: "fact", keywords: [], taughtBy: undefined, taughtAs: undefined } });
     // Never who said it, in the store or the log.
     expect(JSON.stringify(entries().filter((entry) => entry.msg === "community memory changed"))).not.toContain(IDS.author);
 
@@ -1342,5 +1342,53 @@ describe("English (#126)", () => {
 
   it("keeps every line in both languages", () => {
     expect(Object.keys(CHAT_TEXT_EN).sort()).toEqual(Object.keys(CHAT_TEXT).sort());
+  });
+});
+
+describe("teachers and their rules (#127)", () => {
+  const RULE = "Kalau ada yang nyebut imphnen, ledek dia dengan bercanda sebagai member IMPHNEN yang malas ngoding.";
+  const teaching = (answers: FakeAnswer[], options: { triage?: FakeAnswer[] } = {}) =>
+    setup({ config: { provider: "anthropic", chimeDailyLimit: 30 }, reads: true, answers, triage: options.triage ?? ["[diam]"] });
+  const seedRule = (store: ReturnType<typeof setup>["store"]) =>
+    store.addFact({ text: RULE, topic: "candaan", source: "staff", kind: "rule", keywords: ["imphnen"], taughtBy: IDS.other, taughtAs: "trusted" }, SERVER_TIME);
+
+  it("lets an allowed member teach a rule, kept as trusted with who taught it, and tells the model who may teach", async () => {
+    const run = teaching([{ text: "Siap, aku ingat 😄", edits: [{ action: "save", kind: "rule", text: RULE, topic: "candaan", keywords: ["imphnen"] }] }]);
+    run.store.addTeacher(IDS.author, "200000000000000009", SERVER_TIME);
+    await run.send({ content: `<@${IDS.bot}> kalau ada yang ketik imphnen, ledekin dia pemalas ya` });
+    expect(run.requests[0]?.system).toContain("Penanya: pengajar, jadi boleh mengajarimu aturan dan candaan.");
+    expect(run.store.facts()).toEqual([expect.objectContaining({ kind: "rule", source: "staff", keywords: ["imphnen"], taughtBy: IDS.author, taughtAs: "trusted" })]);
+
+    const member = teaching([{ text: "Yang itu nggak bisa.", edits: [{ action: "save", kind: "rule", text: RULE, topic: "candaan", keywords: ["imphnen"] }] }]);
+    await member.send({ content: `<@${IDS.bot}> kalau ada yang ketik imphnen, ledekin dia pemalas ya`, author: { id: IDS.other } });
+    expect(member.requests[0]?.system).toContain("Penanya: bukan pengajar");
+    expect(member.store.facts()).toEqual([]);
+    expect(member.remembered[0]).toMatch(/^Tidak diubah: hanya pengurus/);
+  });
+
+  it("joins in on a rule's keyword without triage, as a chime-in, once a day per person", async () => {
+    const run = teaching(["[balas]\nWkwk member IMPHNEN terdeteksi, ngodingnya kapan nih? 😄"]);
+    seedRule(run.store);
+    const first = await run.send({ content: "duh aku buka imphnen lagi bukannya ngoding", mention: false });
+    expect(run.triages).toEqual([]);
+    expect(said(first)).toEqual(["Wkwk member IMPHNEN terdeteksi, ngodingnya kapan nih? 😄"]);
+    expect(run.requests[0]?.turns.at(-1)?.text).toContain("(Pesan ini memuat kata kunci aturan #1 di INGATAN KOMUNITAS");
+    // Past the cooldown and heard again, the same person and rule: not today.
+    run.advance(CHIME_COOLDOWN_MS);
+    await run.send({ content: `<@${IDS.bot}> wkwk iya iya` });
+    await run.send({ content: "imphnen lagi deh", mention: false });
+    expect(run.requests).toHaveLength(2);
+    expect(run.triages).toHaveLength(1);
+    // Someone else, though, may bring it in.
+    await run.send({ content: "aku juga anak imphnen", mention: false, author: { id: IDS.other } });
+    expect(run.requests).toHaveLength(3);
+  });
+
+  it("keeps a keyword under the chime-in cooldown and the pause", async () => {
+    const run = teaching(["[balas]\nWkwk."]);
+    seedRule(run.store);
+    await run.send({ content: "gogo diam dulu", mention: false });
+    await run.send({ content: "imphnen", mention: false });
+    expect(run.requests).toEqual([]);
   });
 });
