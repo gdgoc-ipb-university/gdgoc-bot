@@ -73,6 +73,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `CHAT_FOLLOW` | No | `true` (default) lets the chat read every message in its channels and their threads, to follow their conversations, once the Message Content intent is on for the application in the Developer Portal ([ADR 0007](docs/decisions/0007-chat-names-people-and-reads-its-channels.md)). `false` keeps it to messages for the bot. |
 | `CHAT_DAILY_LIMIT` | No | Requests to the model per quota day, from 1 to 10,000. With Gemini the day starts at midnight Pacific time, and the default 400 sits under the free tier's 500. With OpenRouter it starts at midnight UTC, and the default 40 sits under the 50 free requests a day an account gets until it has bought 10 credits, leaving 10 for the live eval and retries; set about 950 once it has bought them (1,000 a day). With Anthropic it's a cost cap, counted per day in WIB, and defaults to 300. |
 | `CHAT_USER_DAILY_LIMIT` | No | Requests one person may cause per quota day, with a mention or without, from 1 to 1,000. Defaults to 20. Kept in memory, so a restart starts it afresh; `CHAT_DAILY_LIMIT` still holds. |
+| `CHAT_TRIAGE_DAILY_LIMIT` | No | Triage requests per quota day, deciding on messages without a mention (#92), from 0 to 10,000, apart from `CHAT_DAILY_LIMIT` and `CHAT_USER_DAILY_LIMIT`. Defaults to 1,000 with Anthropic, and to 0 with Gemini and OpenRouter, where each would spend the free quota. 0 answers only mentions, replies and DMs. |
 
 ## Logs
 

@@ -11,6 +11,8 @@ import { MAX_OUTPUT_TOKENS, ModelError, type ChatModel, type ModelAnswer } from 
 export const ANTHROPIC_TIMEOUT_MS = 15_000;
 /** The SDK tries once more after a 429, a 5xx, an overload or a lost connection. */
 export const ANTHROPIC_MAX_RETRIES = 1;
+/** A triage answer is one tag and maybe an emoji (#92). */
+export const BRIEF_MAX_TOKENS = 16;
 
 /** Only the part of the SDK the chat uses, so tests can stand in for it. */
 export interface AnthropicClient {
@@ -77,15 +79,16 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
   };
 
   return {
-    async answer({ system, turns }) {
+    async answer({ system, turns, brief }) {
       let message: Anthropic.Message;
       try {
         message = await sdk.messages.create({
           model,
-          max_tokens: MAX_OUTPUT_TOKENS,
+          // A triage decides in a few tokens, without thinking.
+          max_tokens: brief ? BRIEF_MAX_TOKENS : MAX_OUTPUT_TOKENS,
           system,
           messages: turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text })),
-          ...thinkingOf(thinkingLevel),
+          ...thinkingOf(brief ? "minimal" : thinkingLevel),
         });
       } catch (error) {
         // Anything but the SDK's own error is a bug here, and stays one.

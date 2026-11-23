@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { EVENT_LIMIT, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, cleanQuestion, formatSite, neutralize, type PromptInput } from "./prompt.ts";
+import { EVENT_LIMIT, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, buildTriage, cleanQuestion, formatSite, neutralize, type PromptInput } from "./prompt.ts";
 
 const BOT_ID = "111111111111111111";
 
@@ -140,6 +140,31 @@ describe("buildRequest", () => {
       /<\/pesan>\n\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/,
     );
     expect(buildRequest(INPUT).turns.at(-1)?.text).toMatch(/<\/pesan>$/);
+  });
+
+  it("triages with a short prompt and the channel's messages, never the knowledge", () => {
+    const request = buildTriage({
+      name: "Gogo",
+      context: [
+        { speaker: "Rina", text: "halo <b>semua</b>", at: SERVER_TIME },
+        { speaker: undefined, text: "Halo!", at: SERVER_TIME, replyTo: "Rina" },
+      ],
+      asker: "Budi",
+      question: "oi gogo",
+      at: SERVER_TIME,
+    });
+    expect(request.brief).toBe(true);
+    expect(request.system).toContain("Sekarang tugasmu hanya memutuskan apakah pesan sekarang=\"ya\" perlu kamu tanggapi.");
+    expect(request.system).toContain("Jangan menyela obrolan antar member.");
+    expect(request.system).not.toContain("PENGETAHUAN");
+    expect(request.system.length).toBeLessThan(2_000);
+    expect(request.turns).toHaveLength(1);
+    const text = request.turns[0]?.text ?? "";
+    expect(text).toContain('<pesan dari="Rina" jam="');
+    expect(text).toContain("halo ‹b›semua‹/b›");
+    expect(text).toMatch(/<pesanmu jam="[\d.]+" membalas="Rina">\nHalo!\n<\/pesanmu>/);
+    expect(text).toMatch(/<pesan dari="Budi" jam="[\d.]+" sekarang="ya">\noi gogo\n<\/pesan>\n\n\(Jawab satu baris saja/);
+    expect(buildTriage({ name: "Gogo", context: [], asker: "Budi", question: "hai", at: SERVER_TIME }).turns[0]?.text).toMatch(/^Belum ada pesan lain di channel ini\./);
   });
 
   it("says when the site's data is missing, rather than leave the model to guess", () => {
