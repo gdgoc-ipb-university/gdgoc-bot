@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it, vi } from "vitest";
-import { ANTHROPIC_TIMEOUT_MS, BRIEF_MAX_TOKENS, createAnthropic, incidentOf, type AnthropicClient, type AnthropicOptions, type AnthropicWatch } from "./anthropic.ts";
+import { ANTHROPIC_TIMEOUT_MS, BRIEF_MAX_TOKENS, NOTE_TOOL, createAnthropic, incidentOf, type AnthropicClient, type AnthropicOptions, type AnthropicWatch } from "./anthropic.ts";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
 
@@ -109,6 +109,41 @@ describe("createAnthropic", () => {
     const cancelled = setup(new Anthropic.APIUserAbortError(), { watch });
     await expect(cancelled.model.answer(REQUEST, { signal: controller.signal })).rejects.toBeInstanceOf(ModelError);
     expect(watch.failed).not.toHaveBeenCalled();
+  });
+
+  it("offers the note tool when asked, never on a triage request (#100)", async () => {
+    const { model, create } = setup({});
+    await model.answer({ ...REQUEST, noteTool: true });
+    expect(create.mock.calls[0]?.[0].tools).toEqual([NOTE_TOOL]);
+    await model.answer({ ...REQUEST, noteTool: true, brief: true });
+    expect(create.mock.calls[1]?.[0]).not.toHaveProperty("tools");
+    await model.answer(REQUEST);
+    expect(create.mock.calls[2]?.[0]).not.toHaveProperty("tools");
+  });
+
+  it("writes the note in one round, then answers without more tools, counting both requests' tokens", async () => {
+    const usage = { input_tokens: 100, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0, output_tokens: 40, output_tokens_details: { thinking_tokens: 10 } } as Anthropic.Usage;
+    const called = message({
+      stop_reason: "tool_use",
+      content: [
+        { type: "thinking", thinking: "", signature: "sig" },
+        { type: "tool_use", id: "toolu_1", name: "update_note", input: { note: "Track Web." }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock,
+      ],
+      usage,
+    });
+    const answered = message({ content: [{ type: "text", text: "Oke, sudah kucatat.", citations: null }], usage });
+    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }) => {
+      void body;
+      void options;
+      return create.mock.calls.length === 1 ? called : answered;
+    });
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const answer = await model.answer({ ...REQUEST, noteTool: true });
+    expect(answer).toMatchObject({ text: "Oke, sudah kucatat.", note: "Track Web.", promptTokens: 2200, cacheReadTokens: 2000, thoughtTokens: 20, answerTokens: 60 });
+    const second = create.mock.calls[1]?.[0];
+    expect(second?.tool_choice).toEqual({ type: "none" });
+    expect(second?.messages.at(-2)).toEqual({ role: "assistant", content: called.content });
+    expect(second?.messages.at(-1)).toEqual({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "Catatan disimpan. Sekarang jawab pesannya." }] });
   });
 
   it("answers with the text blocks only, the stop reason, the model and the tokens", async () => {

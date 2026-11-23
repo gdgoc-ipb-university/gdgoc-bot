@@ -9,7 +9,7 @@ import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
-import { BARE_MENTION, OWN_MESSAGE, buildRequest, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, OWN_MESSAGE, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -48,6 +48,8 @@ export const CHAT_TEXT = {
   resting: (name: string) => `${name} lagi istirahat dulu, coba tanya lagi nanti ya.`,
   restingToday: (name: string) => `${name} udah banyak ngobrol hari ini dan lagi istirahat dulu. Coba lagi besok ya!`,
   enoughToday: (name: string) => `Kamu udah banyak ngobrol sama ${name} hari ini, lanjut besok ya!`,
+  /** After a first note for someone whose memory was off: they asked, so it's on now (#100). */
+  notedFirst: "(Aku simpan di catatan memori. Lihat dengan /memori lihat, matikan dengan /memori mati. Kalau kamu di bawah 18 tahun, minta izin orang tua dulu ya.)",
   overloaded: "Maaf, aku lagi kewalahan nih. Coba tanya lagi sebentar lagi ya.",
   blocked: "Maaf, yang itu aku nggak bisa bantu.",
   failed: "Maaf, aku lagi error. Coba lagi sebentar lagi, atau tanya pengurus lewat Instagram @gdgoc.ipb.",
@@ -407,6 +409,33 @@ export function createChat(options: ChatOptions) {
     return true;
   }
 
+  /**
+   * Keeps the note the model wrote, cleaned, or forgets it when nothing is left; without one,
+   * notes that the member chatted, which keeps their note another 90 days. True when a note
+   * was saved: for someone with no row, their "ingat …" turned memory on, as `manual`.
+   */
+  function keepNote(message: Message, where: Where, written: string | undefined, hadRow: boolean): boolean {
+    const at = now();
+    try {
+      if (written === undefined) {
+        if (hadRow) store.touchNote(message.author.id, at);
+        return false;
+      }
+      const note = cleanNote(written, message.client.user.id);
+      if (!note) {
+        if (hadRow) store.clearNote(message.author.id);
+        log.info("member note cleared", { where });
+        return false;
+      }
+      store.saveNote(message.author.id, note, at);
+      log.info("member note saved", { where, length: note.length, first: !hadRow });
+      return true;
+    } catch (error) {
+      log.error("could not keep the member's note", { error });
+      return false;
+    }
+  }
+
   /** An emoji or silence, as the model chose; a reply is posted by `ask`. */
   async function act(message: Message, where: Where, decision: Exclude<Decision, { kind: "reply" }>, logged: Record<string, unknown>): Promise<void> {
     if (decision.kind === "silent") {
@@ -430,6 +459,9 @@ export function createChat(options: ChatOptions) {
     const followed = deciding === "unprompted" ? true : undefined;
     const name = message.client.user.displayName;
     const conversation = message.channelId;
+    // Only the asker's own note, and only with Anthropic, whose tool writes it (#100).
+    const notes = config.provider === "anthropic";
+    const kept = notes ? store.memberNote(message.author.id) : undefined;
     // What the channel said lately, when the bot reads it, but the burst it answers; the stored exchanges from before that.
     const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => !burst.ids.includes(other.id));
     const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
@@ -458,6 +490,7 @@ export function createChat(options: ChatOptions) {
       question,
       repliedTo: repliedTo?.text,
       repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
+      memory: notes ? { mode: kept?.mode ?? "mati", note: kept?.note, dm: where === "dm" } : undefined,
     });
 
     let result: ModelAnswer;
@@ -499,7 +532,8 @@ export function createChat(options: ChatOptions) {
       log.info("chat dropped a draft", { where, followed, why: "next message" });
       return;
     }
-    await reply(message, text);
+    const noted = notes ? keepNote(message, where, result.note, kept !== undefined) : false;
+    await reply(message, noted && !kept ? `${text}\n\n${CHAT_TEXT.notedFirst}` : text);
     try {
       store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
     } catch (error) {
