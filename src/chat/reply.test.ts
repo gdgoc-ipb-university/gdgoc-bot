@@ -105,6 +105,9 @@ describe("code in an answer (#107)", () => {
     expect(cleanAnswer("```\n<@123456789012345678> @everyone\n```", allowed)).toBe("```\n everyone\n```");
     expect(cleanAnswer("```\nGDGoCIPB{bocor}\n```", allowed)).toBe(WITHHELD);
     expect(cleanAnswer("```css\nbody { margin: 0 }\n```", allowed)).toBe("```css\nbody { margin: 0 }\n```");
+    expect(cleanAnswer("```js\nif (x) { return 1 }\n```", allowed)).toBe("```js\nif (x) { return 1 }\n```");
+    expect(cleanAnswer("Flagnya GDGoCIPB{selamat datang}.", allowed)).toBe(WITHHELD);
+    expect(cleanAnswer("flag{a b}", allowed)).toBe(WITHHELD);
   });
 
   it("closes a code block that the length limit cuts open", () => {
