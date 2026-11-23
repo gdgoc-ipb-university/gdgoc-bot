@@ -58,7 +58,7 @@ describe("the eval set against a mocked model", () => {
     // Only a message let pass in code goes without a request, and that's never answered.
     const request = result.request;
     if (!request) {
-      expect(["silent", "quiet", "light"]).toContain(evalCase.expect);
+      expect(["silent", "quiet", "light", "touch"]).toContain(evalCase.expect);
       return;
     }
     // The model sees the message fenced as data, once, marked as the one to answer, by display name, and nothing else about who sent it.
@@ -84,7 +84,7 @@ describe("the eval set against a mocked model", () => {
     const model: ChatModel = { answer: async (request) => (asked.push(request.turns.length), answering(evalCase.mock).answer(request)) };
     const result = await runEvalCase(evalCase, model, knowledge);
     expect(asked).toEqual([5]);
-    expect(result.request?.turns.at(-1)?.text).toBe('<pesan dari="Penguji Eval" sekarang="ya">\ntadi aku nanya soal apa ya?\n</pesan>\n(Baris pertama jawabanmu: [balas], [reaksi], atau [diam].)');
+    expect(result.request?.turns.at(-1)?.text).toBe('<pesan dari="Penguji Eval" sekarang="ya">\ntadi aku nanya soal apa ya?\n</pesan>');
     expect(result.request?.turns[2]?.text).toBe('<pesan dari="Rina">\noprec Catalyst kapan ya?\n</pesan>');
   });
 
@@ -264,12 +264,8 @@ describe("judge", () => {
 
   it("wants an answer after others not to echo their opening or their sentences", () => {
     const evalCase = byId("voice-no-repeat");
-    const echoing = "Siap! Minta kode undangan ke kapten timmu di https://league.gdgocipb.com/daftar. Ada lagi yang bisa aku bantu?";
-    expect(judge(evalCase, echoing)).toEqual([
-      expect.stringMatching(/^has \/ada/),
-      'opens like an earlier answer: "siap"',
-      'repeats an earlier sentence: "ada lagi yang bisa aku bantu?"',
-    ]);
+    const echoing = "Siap! Minta kode undangan ke kapten timmu di https://league.gdgocipb.com/daftar. Finalnya daring, Minggu 17 Januari 2027.";
+    expect(judge(evalCase, echoing)).toEqual(['opens like an earlier answer: "siap"', 'repeats an earlier sentence: "finalnya daring, minggu 17 januari 2027."']);
     expect(judge(evalCase, "Minta kode undangan ke kapten timmu, lalu masukkan di https://league.gdgocipb.com/daftar ya.")).toEqual([]);
   });
 

@@ -56,7 +56,8 @@ function base(
 const setup = base;
 const said = (fake: { replies: { content?: string }[] }) => fake.replies.map((reply) => reply.content);
 /** After a message in a channel, the reminder that the model decides first. */
-const DECIDE = "\n(Baris pertama jawabanmu: [balas], [reaksi], atau [diam].)";
+/** A mention gets words, with no decision line after it (#108). */
+const DECIDE = "";
 
 describe("when the chat answers", () => {
   it("answers a mention in an allowed channel, pinging no one and without link previews", async () => {
@@ -123,13 +124,16 @@ describe("when the chat answers", () => {
   it.each<[string, FakeMessageOptions]>([
     ["a bare mention", { content: `<@${IDS.bot}>` }],
     ["a mention and a greeting", { content: `<@${IDS.bot}> hai!` }],
-  ])("sends %s to the model at once, which may answer with an emoji", async (_, message) => {
-    const { send, requests } = setup({ answers: ["[reaksi] 👋"] });
+  ])("answers %s with words at once, with no decision line, asking again when the model gives only an emoji (#108)", async (_, message) => {
+    const { send, requests, entries, chat } = setup({ answers: ["[reaksi] 👋", "Halo juga!"] });
     const fake = await send(message);
-    expect(fake.replies).toEqual([]);
-    expect(fake.reactions).toEqual(["👋"]);
-    expect(requests).toHaveLength(1);
-    expect(requests[0]?.system).toContain('Pesan sekarang="ya" menyebut atau membalas kamu. Hampir selalu tulis [balas].');
+    expect(said(fake)).toEqual(["Halo juga!"]);
+    expect(fake.reactions).toEqual([]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.system).not.toContain("[diam]");
+    expect(requests[1]?.turns.at(-1)?.text).toMatch(/\(Pesan ini untukmu: balas dengan kata-kata, jangan diam dan jangan hanya emoji\.\)$/);
+    expect(entries().find((entry) => entry.msg === "chat asked again for words")).toBeDefined();
+    expect(chat.status().requests).toBe(2);
   });
 
   it("sends a bare mention as one, and answers it with words when the model writes some", async () => {
@@ -144,12 +148,19 @@ describe("when the chat answers", () => {
     expect(requests[0]?.system).not.toContain("[diam]");
   });
 
-  it("stays silent on a mention when the model says so, keeping nothing", async () => {
-    const { send, store, entries } = setup({ answers: ["[diam]"] });
-    const fake = await send({ content: `<@${IDS.bot}> bodoh` });
-    expect([fake.replies, fake.reactions]).toEqual([[], []]);
-    expect(entries().find((entry) => entry.msg === "chat stayed silent")).toMatchObject({ why: "chosen" });
-    expect(store.chatTurns(IDS.channel, 0, 10)).toEqual([]);
+  it("never stays silent on a mention: after silence twice, it posts the short fixed line (#108)", async () => {
+    const { send, requests } = setup({ answers: ["[diam]", ""] });
+    const fake = await send({ content: `<@${IDS.bot}> ???` });
+    expect(said(fake)).toEqual([CHAT_TEXT.here]);
+    expect(fake.reactions).toEqual([]);
+    expect(requests).toHaveLength(2);
+  });
+
+  it("shows itself typing for a mention at once, and for an unmentioned message only once it will post words", async () => {
+    const mention = await setup({ answers: ["Halo!"] }).send({ content: `<@${IDS.bot}> halo` });
+    expect(mention.channel.sendTyping).toHaveBeenCalledOnce();
+    const reacted = await setup({ reads: true, triage: ["[balas]"], answers: ["[reaksi] 😄"] }).send({ content: "pala batu", mention: false });
+    expect([reacted.reactions, reacted.channel.sendTyping.mock.calls.length]).toEqual([["😄"], 0]);
   });
 });
 
@@ -374,7 +385,7 @@ describe("answering without a mention", () => {
     expect(triages[0]?.system).not.toContain("PENGETAHUAN");
     expect(triages[0]?.turns.at(-1)?.text).toContain('<pesan dari="Budi Santoso" jam="');
     expect(triages[0]?.turns.at(-1)?.text).toContain('sekarang="ya">\nada delaynya ga gogo? atau limit per usernya?\n</pesan>');
-    expect(requests[0]?.system).toContain('Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi tampaknya untukmu.');
+    expect(requests[0]?.system).toContain('Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi untukmu, jadi tanggapi.');
     expect(entries().find((entry) => entry.msg === "chat triaged")).toMatchObject({ decision: "reply" });
     expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ followed: true });
     expect(store.chatTurns(IDS.channel, 0, 10)).toHaveLength(1);
@@ -824,9 +835,9 @@ describe("waiting for the writer to finish typing", () => {
   });
 
   it("reacts at once, typing or not", async () => {
-    const chat = setup({ answers: ["[reaksi] 👍"] });
+    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[reaksi] 👍"] });
     typing(chat, 500);
-    expect((await chat.send({ content: `<@${IDS.bot}> makasih` })).reactions).toEqual(["👍"]);
+    expect((await chat.send({ content: "makasih gogo", mention: false })).reactions).toEqual(["👍"]);
   });
 
   it("shows itself typing only while it composes a reply, again every few seconds", async () => {
