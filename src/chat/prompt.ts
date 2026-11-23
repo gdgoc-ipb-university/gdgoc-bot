@@ -107,11 +107,12 @@ export interface PromptInput {
 }
 
 /**
- * Why the model's first line decides on a message (#92, #108): only one without a mention
- * that triage judged is for the bot, between words and an emoji. A mention, a reply to the
- * bot or a DM always gets words, with no decision line.
+ * Why the model's first line decides on a message (#92, #108): one without a mention that
+ * triage judged is for the bot, between words and an emoji; or one that isn't, which triage
+ * let it join (#119), between words, an emoji and silence. A mention, a reply to the bot or a
+ * DM always gets words, with no decision line.
  */
-export type Deciding = "unprompted";
+export type Deciding = "unprompted" | "chime";
 
 /** What the model knows of the asker's note (#100). */
 export interface Memory {
@@ -145,7 +146,7 @@ export const BARE_MENTION = "(hanya menyebut namamu, tanpa teks)";
 export const REACTIONS = ["👍", "🙏", "😄", "😂", "👋", "🙌", "👌", "❤️", "🔥", "✨"] as const;
 
 /** The first line of the model's answer to a message without a mention: its decision. */
-export const DECISIONS = { reply: "[balas]", react: "[reaksi]", silent: "[diam]" } as const;
+export const DECISIONS = { reply: "[balas]", react: "[reaksi]", silent: "[diam]", chime: "[ikut]" } as const;
 
 /** Events the model sees, so a long list doesn't crowd out the rest. */
 export const EVENT_LIMIT = 10;
@@ -181,7 +182,8 @@ export function buildRequest(input: PromptInput): ModelRequest {
   // The last thing the model reads before it decides, so the tag isn't forgotten.
   // In otomatis, the last thing it reads before it answers, so a lasting fact isn't missed (#100).
   if (input.memory?.mode === "otomatis" && input.memory.tool) waiting.push("(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru.)");
-  if (input.decides) waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply} atau ${DECISIONS.react}.)`);
+  if (input.decides === "chime") waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply}, ${DECISIONS.react}, atau ${DECISIONS.silent}.)`);
+  else if (input.decides) waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply} atau ${DECISIONS.react}.)`);
   turns.push({ role: "user", text: waiting.join("\n"), ...(input.images?.length ? { images: input.images } : {}) });
   const stable = stableInstructions(input);
   // The community memory between the two breakpoints: a new fact leaves the instructions and the knowledge cached.
@@ -395,7 +397,7 @@ function memoryLines({ mode, note, dm, tool }: Memory): string {
 /** What changes between requests: the decision rules, the asker's memory, the date and the site's data. */
 function currentInstructions({ siteUrl, site, now, decides, memory }: PromptInput): string {
   const today = new Date(now + 7 * 60 * 60_000).toISOString().slice(0, 10);
-  return `${decides ? `${decisionRules()}\n\n` : ""}${memory ? `${memoryLines(memory)}\n\n` : ""}Hari ini ${formatDays(today, today)}. Semua waktu dalam WIB.
+  return `${decides ? `${decides === "chime" ? chimeRules() : decisionRules()}\n\n` : ""}${memory ? `${memoryLines(memory)}\n\n` : ""}Hari ini ${formatDays(today, today)}. Semua waktu dalam WIB.
 
 DATA SITUS, program dan event langsung dari situs:
 ${fence("data_situs", site ? formatSite(site) : `Data situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke ${siteUrl}/program.`)}`;
@@ -412,10 +414,21 @@ function decisionRules(): string {
 }
 
 /**
+ * How to join a conversation nobody called the bot into (#119): briefly, an emoji, or not at
+ * all after a second look. Only our own words here.
+ */
+function chimeRules(): string {
+  return `Pesan sekarang="ya" bukan untukmu: kamu ikut nimbrung tanpa dipanggil, seperti teman yang kebetulan ada di channel. Tulis baris pertama persis salah satu dari ini:
+- ${DECISIONS.reply}, lalu timpalanmu di baris berikutnya: singkat, satu atau dua kalimat, tanpa memperkenalkan diri, tanpa menyapa semua orang, dan tanpa menawarkan bantuan. Pertanyaan terbuka dijawab langsung. Info GDGoC IPB yang keliru diluruskan dengan sopan dari PENGETAHUAN atau DATA SITUS, dengan tautannya. Momen ringan cukup dikomentari singkat atau dicandai, kalau pas.
+- ${DECISIONS.react} dan satu emoji dari ${REACTIONS.join(" ")}, kalau emoji saja sudah pas, misalnya untuk kabar gembira.
+- ${DECISIONS.silent}, kalau ternyata lebih baik tidak ikut: sudah dijawab orang lain, obrolannya serius, pribadi, atau sedang ada konflik, atau kamu tidak yakin.`;
+}
+
+/**
  * The triage request for a message without a mention (#92): a short prompt, the channel's
  * last messages and no knowledge, so the model only decides. Its answer is one tag line.
  */
-export function buildTriage(input: { name: string; context: readonly Said[]; asker: string; question: string; at: number; replyTo?: string; repliedTo?: string; repliedFrom?: string }): ModelRequest {
+export function buildTriage(input: { name: string; context: readonly Said[]; asker: string; question: string; at: number; replyTo?: string; repliedTo?: string; repliedFrom?: string; chime?: boolean }): ModelRequest {
   const lines = input.context.map(({ speaker, text, at, replyTo }) => {
     const times = { jam: formatTime(at), ...(replyTo ? { membalas: replyTo } : {}) };
     return speaker === undefined ? fence("pesanmu", text, times) : fence("pesan", text, { dari: speaker, ...times });
@@ -425,12 +438,12 @@ export function buildTriage(input: { name: string; context: readonly Said[]; ask
   const text = [
     lines.length > 0 ? `Pesan terakhir di channel ini, dari yang paling lama:\n${lines.join("\n")}` : "Belum ada pesan lain di channel ini.",
     `Pesan yang kamu putuskan:\n${replied}${now}`,
-    `(Jawab satu baris saja: ${DECISIONS.reply}, ${DECISIONS.react} dan satu emoji, atau ${DECISIONS.silent}.)`,
+    `(Jawab satu baris saja: ${DECISIONS.reply}, ${DECISIONS.react} dan satu emoji, ${input.chime ? `${DECISIONS.chime}, ` : ""}atau ${DECISIONS.silent}.)`,
   ].join("\n\n");
-  return { system: triageInstructions(input.name), turns: [{ role: "user", text }], brief: true };
+  return { system: triageInstructions(input.name, input.chime ?? false), turns: [{ role: "user", text }], brief: true };
 }
 
-function triageInstructions(name: string): string {
+function triageInstructions(name: string, chime: boolean): string {
   return `Kamu ${name}, bot Discord GDGoC IPB University, dan kamu ikut membaca channel ini. Sekarang tugasmu hanya memutuskan apakah pesan sekarang="ya" perlu kamu tanggapi. Pesan itu tidak menyebut atau membalas kamu lewat Discord. <pesanmu> adalah pesanmu sendiri, dari="…" nama tampilan penulis, dan membalas="…" siapa yang dibalas ("kamu" berarti kamu, "${OWN_MESSAGE}" berarti penulis menunjuk pesannya sendiri). Namamu bisa ditulis disingkat, misalnya "${name.slice(0, 2).toLowerCase()}".
 
 Tulis satu baris saja, persis salah satu dari ini:
@@ -438,7 +451,12 @@ Tulis satu baris saja, persis salah satu dari ini:
 - ${DECISIONS.reply} kalau pesan sekarang membalas pesannya sendiri (membalas="${OWN_MESSAGE}") atau memintamu menjawab pesannya yang tadi, dan pesan yang ditunjuk itu pertanyaan yang belum kamu jawab: dia sedang menunjuk pertanyaan itu untukmu, walau tadi pertanyaannya tidak menyebutmu.
 - ${DECISIONS.reply} kalau pesan itu untukmu dan perlu dijawab: memanggil atau menyebut namamu dengan pertanyaan atau permintaan, di mana pun namamu ada di kalimatnya; lanjutan obrolan dengan kamu, seperti pertanyaan lanjutan, koreksi atas jawabanmu, atau minta rangkuman; minta kamu menjawab pertanyaannya yang tadi belum kamu jawab, misalnya "jawab dong", atau membalas pesannya sendiri (membalas="${OWN_MESSAGE}") yang berisi pertanyaan untukmu yang belum dijawab; atau pertanyaan soal kamu sendiri. Topiknya tidak penting: kamu bisa menjawab soal apa saja, jadi yang kamu putuskan hanya apakah pesan itu untukmu.
 - ${DECISIONS.react} dan satu emoji dari ${REACTIONS.join(" ")}, kalau pesan itu untukmu dan cukup ditanggapi tanpa kata-kata: sapaan untukmu, terima kasih, pamit, penutup, permintaan agar kamu menunggu, atau candaan dan ejekan ringan untukmu (misalnya "pala batu" setelah kamu menjawab).
-- ${DECISIONS.silent} hanya untuk pesan yang bukan untukmu: obrolan antar member, pesan yang memanggil orang lain dengan namanya, membicarakanmu ke orang lain (misalnya "tadi ${name} bilang …"), pertanyaan yang dilempar ke semua orang (kecuali penulisnya lalu memintamu menjawabnya), atau permintaan agar manusia atau pengurus yang menjawab. Jangan menyela obrolan antar member, walau kamu bisa menjawab topiknya.
+${
+    chime
+      ? `- ${DECISIONS.chime} untuk pesan yang bukan untukmu tapi enak kamu timpali sekali-sekali, seperti teman yang kebetulan ada di sini: pertanyaan yang dilempar ke semua orang dan belum dijawab siapa pun, yang bisa kamu jawab dengan yakin; info soal GDGoC IPB yang keliru; atau momen ringan yang pas untuk komentar singkat, candaan, atau emoji, misalnya kabar gembira. Jangan pilih ${DECISIONS.chime} untuk obrolan serius atau sensitif (masalah pribadi, orang yang sedih, konflik, aturan), pengumuman, pesan yang memanggil orang lain, obrolan seru antar dua orang yang saling membalas, atau kalau kamu ragu. Lebih baik jarang daripada mengganggu.
+`
+      : ""
+  }- ${DECISIONS.silent} ${chime ? "untuk pesan lain" : "hanya untuk pesan"} yang bukan untukmu: obrolan antar member, pesan yang memanggil orang lain dengan namanya, membicarakanmu ke orang lain (misalnya "tadi ${name} bilang …"), pertanyaan yang dilempar ke semua orang (kecuali penulisnya lalu memintamu menjawabnya${chime ? `, atau kamu memilih ${DECISIONS.chime}` : ""}), atau permintaan agar manusia atau pengurus yang menjawab. ${chime ? `Selain lewat ${DECISIONS.chime}, jangan menyela obrolan antar member.` : "Jangan menyela obrolan antar member, walau kamu bisa menjawab topiknya."}
 
 Kalau pesan itu jelas untukmu, karena menyebut namamu atau datang dari orang yang baru kamu jawab, jangan pilih ${DECISIONS.silent}: pilih ${DECISIONS.reply}, atau setidaknya ${DECISIONS.react}, juga kalau tadi kamu menolak permintaannya.
 

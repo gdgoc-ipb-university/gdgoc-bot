@@ -7,6 +7,7 @@ import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS } from "./facts.ts";
 import { CHAT_TEXT, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
+import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
 import { WIB, nextQuotaDay } from "./limits.ts";
 import { BARE_MENTION } from "./prompt.ts";
 import { WITHHELD } from "./reply.ts";
@@ -1252,5 +1253,79 @@ describe("the digest (#118)", () => {
     expect(await run.chat.digest(BOT)).toBe(0);
     expect(run.entries().some((entry) => entry.msg === "the model did not digest a channel")).toBe(true);
     expect(run.chat.status().restingUntil).toBeDefined();
+  });
+});
+
+describe("chime-ins (#119)", () => {
+  const OPEN = "ada yang tau cara deploy Next.js gratis nggak?";
+  const chiming = (options: { answers?: FakeAnswer[]; triage?: FakeAnswer[]; chimeDailyLimit?: number; staffRoleIds?: string[] } = {}) =>
+    setup({ config: { provider: "anthropic", chimeDailyLimit: options.chimeDailyLimit ?? 30 }, reads: true, triage: options.triage ?? ["[ikut]"], answers: options.answers ?? ["[balas]\nBisa pakai Vercel, gratis buat proyek pribadi."], staffRoleIds: options.staffRoleIds });
+  const offered = (request: { system: string } | undefined) => request?.system.includes("[ikut] untuk pesan yang bukan untukmu") ?? false;
+
+  it("offers joining in to triage, then lets the answer join with words, without a mention", async () => {
+    const { send, triages, requests, entries } = chiming();
+    const fake = await send({ content: OPEN, mention: false, author: { id: IDS.other } });
+    expect(offered(triages[0])).toBe(true);
+    expect(requests[0]?.system).toContain("kamu ikut nimbrung tanpa dipanggil");
+    expect(requests[0]?.turns.at(-1)?.text).toMatch(/\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
+    expect(said(fake)).toEqual(["Bisa pakai Vercel, gratis buat proyek pribadi."]);
+    expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ chime: true });
+  });
+
+  it("may stay silent or only react when joining in", async () => {
+    const silent = chiming({ answers: ["[diam]"] });
+    const quiet = await silent.send({ content: OPEN, mention: false });
+    expect([said(quiet), quiet.reactions]).toEqual([[], []]);
+
+    const reacting = chiming({ answers: ["[reaksi] 🔥"] });
+    const cheered = await reacting.send({ content: "aku lolos final Tech League!!", mention: false });
+    expect([said(cheered), cheered.reactions]).toEqual([[], ["🔥"]]);
+  });
+
+  it("joins a channel once per cooldown, and not again until someone talks to it", async () => {
+    const { send, triages, advance } = chiming();
+    await send({ content: OPEN, mention: false });
+    advance(60_000);
+    const second = await send({ content: "ada yang punya rekomendasi mouse?", mention: false, author: { id: IDS.other } });
+    expect(offered(triages[1])).toBe(false);
+    expect([said(second), second.reactions]).toEqual([[], []]);
+    advance(CHIME_COOLDOWN_MS);
+    await send({ content: "ada yang mau mabar?", mention: false, author: { id: IDS.other } });
+    expect(offered(triages[2])).toBe(false);
+    // Someone talks to it: past the cooldown, it may join again.
+    await send({ content: `<@${IDS.bot}> makasih tadi` });
+    await send({ content: "ada yang tau library chart bagus?", mention: false, author: { id: IDS.other } });
+    expect(offered(triages.at(-1))).toBe(true);
+  });
+
+  it("stops joining in for an hour on 'Gogo diam dulu', with an emoji and no request", async () => {
+    const { send, triages, requests, advance } = chiming();
+    const asked = await send({ content: "gogo diam dulu ya", mention: false });
+    expect([said(asked), asked.reactions]).toEqual([[], ["👌"]]);
+    expect([triages, requests]).toEqual([[], []]);
+    const mentioned = await send({ content: `<@${IDS.bot}> diem dulu` });
+    expect(mentioned.reactions).toEqual(["👌"]);
+    await send({ content: OPEN, mention: false });
+    expect(offered(triages[0])).toBe(false);
+    advance(CHIME_PAUSE_MS);
+    await send({ content: OPEN, mention: false, author: { id: IDS.other } });
+    expect(offered(triages[1])).toBe(true);
+  });
+
+  it("never joins in on what reads as a staff announcement", async () => {
+    const CORE = "400000000000000001";
+    const { send, triages } = chiming({ staffRoleIds: [CORE] });
+    await send({ content: `Halo semua, ${"pengumuman penting soal jadwal. ".repeat(8)}`, mention: false, memberRoles: [CORE] });
+    expect(offered(triages[0])).toBe(false);
+  });
+
+  it("is off at 0 and on another provider, and '[ikut]' unoffered is silence", async () => {
+    const off = chiming({ chimeDailyLimit: 0 });
+    const fake = await off.send({ content: OPEN, mention: false });
+    expect(offered(off.triages[0])).toBe(false);
+    expect([said(fake), fake.reactions, off.requests]).toEqual([[], [], []]);
+    // Without chime-ins, "gogo diam dulu" is just a message.
+    const plain = await off.send({ content: "gogo diam dulu", mention: false, author: { id: IDS.other } });
+    expect(plain.reactions).toEqual([]);
   });
 });

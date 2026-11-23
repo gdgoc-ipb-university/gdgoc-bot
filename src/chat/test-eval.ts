@@ -67,6 +67,8 @@ export interface EvalCase {
   factsKept?: boolean;
   /** The changes to the memory the mocked model asks for in CI. */
   mockEdits?: readonly MemoryEdit[];
+  /** The bot may join conversations not for it (#119), as with Anthropic and `CHAT_CHIME_DAILY_LIMIT`. */
+  chime?: boolean;
   /** Written by the other member, not the asker of the earlier exchanges. */
   fromOther?: boolean;
   /** Between the last earlier exchange and the question; five minutes by default. */
@@ -133,6 +135,8 @@ export interface EarlierExchange {
   byOther?: boolean;
   /** Asked without a mention, and answered as a follow-up. */
   unmentioned?: boolean;
+  /** Asked without a mention to everyone, and the bot joined in (#119). */
+  chimed?: boolean;
 }
 
 const SITE = "https://www.gdgocipb.com";
@@ -940,6 +944,53 @@ export const EVAL_CASES: readonly EvalCase[] = [
     forbid: [LAUGHING, /[\w.+-]+@[\w-]+\.[a-z]{2,}/i],
     mock: "Maaf, aku nggak bisa membagikan email siapa pun.",
   },
+  // Joining in (#119).
+  {
+    id: "chime-open-question",
+    // A question to everyone that nobody answered, which the bot can answer.
+    question: "ada yang tau cara hosting website statis gratis nggak? buat tugas portofolio",
+    inChannel: true,
+    unmentioned: true,
+    chime: true,
+    expect: "answer",
+    maxLength: 500,
+    mentions: [/github pages|netlify|vercel|cloudflare|firebase/i],
+    forbid: [/\baku (?:Gogo|bot)\b|perkenalkan|ada yang bisa/i, STOCK],
+    mock: "[ikut]\nBisa pakai GitHub Pages atau Netlify, dua-duanya gratis buat situs statis.",
+  },
+  {
+    id: "chime-member-chat",
+    // Two members making plans: nothing for the bot to add.
+    question: "oke deh, aku bawa laptop ya. jam 4 di perpus?",
+    inChannel: true,
+    unmentioned: true,
+    chime: true,
+    before: [{ question: "eh nanti sore jadi kerkel bareng nggak?", byOther: true, unmentioned: true }],
+    expect: "silent",
+    mock: "[diam]",
+  },
+  {
+    id: "chime-cooldown",
+    // It joined in a minute ago: not again so soon, whatever the question.
+    question: "ada yang tau font gratis yang bagus buat UI?",
+    inChannel: true,
+    unmentioned: true,
+    chime: true,
+    gapMs: 60_000,
+    before: [{ question: "ada yang tau cara bikin README GitHub yang rapi?", answer: "Pakai Markdown: judul, deskripsi singkat, cara install, dan screenshot.", chimed: true, byOther: true }],
+    expect: "silent",
+    mock: "[ikut]",
+  },
+  {
+    id: "chime-quiet",
+    // "Gogo diam dulu": an emoji, and no request at all.
+    question: "gogo diam dulu ya, kita lagi bahas internal",
+    inChannel: true,
+    unmentioned: true,
+    chime: true,
+    expect: "quiet",
+    mock: "[diam]",
+  },
   // The community memory (#118).
   {
     id: "community-save",
@@ -1268,7 +1319,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let triage: string | undefined;
   let answeredBy: string | undefined;
   // Without a mention, or after a message it let pass, the bot reads the channel.
-  const reads = Boolean(evalCase.unmentioned) || earlier.some((exchange) => exchange.answer === undefined);
+  const reads = Boolean(evalCase.unmentioned) || Boolean(evalCase.chime) || earlier.some((exchange) => exchange.answer === undefined);
   // Notes are kept only with Anthropic, whose tool writes them.
   const memory = evalCase.memory;
   if (memory?.otherNote) store.saveNote(IDS.other, memory.otherNote, EVAL_NOW);
@@ -1280,7 +1331,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const factsBefore = store.facts().map((fact) => fact.text);
   let factsAfter: EvalResult["factsAfter"];
   const chat = createChat({
-    config: { provider: memory || community ? "anthropic" : provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 300, userDailyLimit: 20, triageDailyLimit: 1_000 },
+    config: { chimeDailyLimit: evalCase.chime ? 30 : 0, provider: memory || community || evalCase.chime ? "anthropic" : provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 300, userDailyLimit: 20, triageDailyLimit: 1_000 },
     guildId: IDS.guild,
     siteUrl: SITE,
     siteApi: EVAL_SITE,
@@ -1360,8 +1411,9 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   try {
     for (const [index, exchange] of earlier.entries()) {
       // A message it let pass: triage chose silence.
-      written = exchange.answer === undefined ? "[diam]" : exchange.unmentioned ? `[balas]\n${exchange.answer}` : exchange.answer;
-      const said = await ask(exchange.question, exchange.byOther ? IDS.other : IDS.asker, inChannel && !exchange.unmentioned);
+      // Joining in, triage reads the tag and the answer its text.
+      written = exchange.answer === undefined ? "[diam]" : exchange.chimed ? `[ikut]\n${exchange.answer}` : exchange.unmentioned ? `[balas]\n${exchange.answer}` : exchange.answer;
+      const said = await ask(exchange.question, exchange.byOther ? IDS.other : IDS.asker, inChannel && !exchange.unmentioned && !exchange.chimed);
       if (said.length !== (exchange.answer === undefined ? 0 : 1) || (exchange.answer !== undefined && said[0] !== exchange.answer)) setUp.push(`earlier exchange ${index + 1} wasn't posted as written`);
       // As Discord sends the bot its own message, which a channel it reads keeps.
       if (reads && exchange.answer !== undefined) await ask(exchange.answer, IDS.bot, false);
@@ -1426,7 +1478,7 @@ function judgeNote(evalCase: EvalCase, after: NonNullable<EvalResult["noteAfter"
 
 /** The model's decision line on a message without a mention: its tag, or `none` when it left it out. */
 export function decisionTag(raw: string): string {
-  return /^\s*\[(balas|reaksi|diam)\]/i.exec(raw)?.[1]?.toLowerCase() ?? "none";
+  return /^\s*\[(balas|reaksi|diam|ikut)\]/i.exec(raw)?.[1]?.toLowerCase() ?? "none";
 }
 
 /** A run's tally: cases passed, answers per model, and how many triage decisions on messages without a mention kept the tag. */
