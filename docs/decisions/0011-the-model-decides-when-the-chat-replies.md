@@ -50,11 +50,24 @@ Aldio said: "Remove the gogo bot delay" and "The model could decide whether the 
 
 ## Consequences
 
-- **What is sent, and to whom.** Every message in the chat channels that passes the hard filters now goes to the provider, with the 10 before it, for triage, not only when the bot answers there. The bot's privacy lines say so. `/privasi` on the site describes only answers and their context (gdgoc-web#380). **Open for Aldio:** whether it needs a line for triage before this ships.
+- **What is sent, and to whom.** Every message in the chat channels that passes the hard filters now goes to the provider, with the 10 before it, for triage, not only when the bot answers there. The bot's privacy lines say so, and gdgoc-web#389 updates `/privasi`; that page change must be released before the bot release that ships this.
 - **Cost.**
   - A triage is about a thousand tokens and no thinking, about $0.0001 with Claude Haiku.
   - The cap of 1,000 a day bounds it at about 10 US cents a day, $3 a month.
   - Most chatter ends at triage.
-- **Speed.** A mention is answered at once, about a second, with no hold. A message without one waits for triage first, about half a second more.
+- **Speed and cost, measured.** The live eval ran on Evergarden on 23 November 2026 against `claude-haiku-5-5`, 56 cases, with the account's key read from `arisu`'s credentials and never printed.
+
+  | Run | Cache | Effort | Passed | Answer, mean | Triage, mean | Run cost |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | Before caching | no | `low` | 48/56 | about 1.2 s | about 1.0 s | $0.042 |
+  | Caching | yes | `low` | 48/56 | 1.31 s | 0.96 s | $0.013 |
+  | Caching, no thinking | yes | `minimal` | 47/56 | 1.27 s | 0.99 s | $0.013 |
+  | Final, with the triage fixes | yes | `low` | 49/56 | 1.27 s | 0.97 s | $0.014 |
+
+  - **Latency.** In the final run, an answer took a median of 1.25 s (p90 1.52 s) and a triage 0.90 s (p90 1.19 s). A message, triage and answer together, took a median of 1.25 s (p90 2.14 s).
+  - **Caching.** About 7,400 of an answer's 8,400 prompt tokens are read from the cache. The cost of an answer falls from about $0.0006 to $0.00024; the time hardly changes.
+  - **Effort.** `minimal` saved no measurable time and failed one more voice check, so `low` stays the default.
+  - **Cost.** A triage costs about $0.00014.
+  - **What still fails.** The seven remaining failures are the refusals and the bot question that add a link or a closing offer (#73), the same as before this change.
 - **Judgment moves into the prompt.** Code no longer guards against answering talk between members; the triage instructions and the eval's `follow-` and `exchange-` cases do. A run of the eval after a change to the instructions is the check.
 - Without a mention, the free providers answer nothing by default. Setting `CHAT_TRIAGE_DAILY_LIMIT` there spends a request of the free quota on every message.

@@ -18,6 +18,9 @@ export interface ModelAnswer {
   answerTokens: number | undefined;
   /** Spent thinking, before the answer; they count against `MAX_OUTPUT_TOKENS` too. */
   thoughtTokens: number | undefined;
+  /** Of `promptTokens`, those read from the provider's prompt cache, and those written to it, where it says. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   /** The model that answered, when the provider says: with fallbacks, not always the first. */
   model?: string;
 }

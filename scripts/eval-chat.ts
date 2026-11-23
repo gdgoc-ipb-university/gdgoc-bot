@@ -30,9 +30,9 @@ const SPACING_MS = 7_000;
 /**
  * Claude Haiku 5.5's price per million tokens for prompts up to 100,000 tokens, from
  * https://platform.claude.com/docs/en/about-claude/pricing on 22 November 2026. Thinking is
- * billed as output.
+ * billed as output; a 5-minute cache write costs 1.25 times the input price, a cache read 0.1 times.
  */
-const HAIKU_USD_PER_MTOK = { input: 0.1, output: 0.5 };
+const HAIKU_USD_PER_MTOK = { input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5 };
 
 const fail = (message: string): never => {
   console.error(message);
@@ -65,19 +65,38 @@ try {
 
 const knowledge = await readKnowledge();
 const asked = createChatModel({ provider, apiKey, models, thinkingLevel: thinkingLevel as (typeof THINKING_LEVELS)[number] });
-// Counts the tokens of every answer, for what a request costs.
-const spent = { requests: 0, prompt: 0, output: 0, ms: 0 };
+// Counts the tokens of every answer and every triage apart, for what each costs.
+const tallies = () => ({ requests: 0, prompt: 0, cacheRead: 0, cacheWrite: 0, output: 0, ms: 0, times: [] as number[] });
+const spent = { answers: tallies(), triage: tallies() };
 const model: typeof asked = {
   async answer(request) {
     const startedAt = Date.now();
     const answer = await asked.answer(request);
-    spent.requests++;
-    spent.ms += Date.now() - startedAt;
-    spent.prompt += answer.promptTokens ?? 0;
-    spent.output += (answer.answerTokens ?? 0) + (answer.thoughtTokens ?? 0);
+    const tally = request.brief ? spent.triage : spent.answers;
+    tally.requests++;
+    tally.ms += Date.now() - startedAt;
+    tally.times.push(Date.now() - startedAt);
+    tally.prompt += answer.promptTokens ?? 0;
+    tally.cacheRead += answer.cacheReadTokens ?? 0;
+    tally.cacheWrite += answer.cacheWriteTokens ?? 0;
+    tally.output += (answer.answerTokens ?? 0) + (answer.thoughtTokens ?? 0);
     return answer;
   },
 };
+/** The value at fraction `at` of the sorted times, such as 0.5 for the median. */
+const percentile = (times: readonly number[], at: number) => {
+  const sorted = times.toSorted((a, b) => a - b);
+  return sorted[Math.min(sorted.length - 1, Math.ceil(at * sorted.length) - 1)] ?? 0;
+};
+/** Per case, the time its message spent in requests, triage and the answer together; earlier exchanges have fixed answers. */
+const perCase: number[] = [];
+/** What the tokens cost at Claude Haiku's price, the cached ones at theirs. */
+const usd = (tally: ReturnType<typeof tallies>) =>
+  ((tally.prompt - tally.cacheRead - tally.cacheWrite) * HAIKU_USD_PER_MTOK.input +
+    tally.cacheWrite * HAIKU_USD_PER_MTOK.cacheWrite +
+    tally.cacheRead * HAIKU_USD_PER_MTOK.cacheRead +
+    tally.output * HAIKU_USD_PER_MTOK.output) /
+  1e6;
 const oneLine = (text: string) => text.replaceAll("\n", " / ");
 const results: EvalResult[] = [];
 const named = `${provider} ${models.join(" → ")}`;
@@ -92,7 +111,9 @@ if (provider === "openrouter") {
 console.log("");
 for (const [index, evalCase] of cases.entries()) {
   if (index > 0) await sleep(SPACING_MS);
+  const before = spent.answers.ms + spent.triage.ms;
   const result = await runEvalCase(evalCase, model, knowledge, provider);
+  if (result.request !== undefined || result.triage !== undefined) perCase.push(spent.answers.ms + spent.triage.ms - before);
   results.push(result);
   console.log(`${result.problems.length === 0 ? "PASS" : "FAIL"} ${evalCase.id} (${evalCase.expect})${result.model ? `, answered by ${result.model}` : ""}`);
   for (const exchange of evalCase.before ?? []) console.log(`  ${exchange.byOther ? "Q by someone else" : "Q before"}: ${oneLine(exchange.question)}`);
@@ -111,12 +132,17 @@ const tally = summarize(results);
 console.log(`\n${tally.passed}/${tally.ran} passed with ${named} at ${thinkingLevel}${tally.ran < cases.length ? `, ${cases.length - tally.ran} not run` : ""}.`);
 if (tally.byModel.length > 0) console.log(`Answered by: ${tally.byModel.map(([id, count]) => `${id} ×${count}`).join(", ")}.`);
 if (tally.decided > 0) console.log(`Triage kept the decision line in ${tally.tagged} of ${tally.decided} messages without a mention.`);
-if (spent.requests > 0) {
-  const per = (total: number) => Math.round(total / spent.requests);
-  console.log(`${spent.requests} answers, on average ${per(spent.prompt)} prompt and ${per(spent.output)} output tokens (thinking included), ${per(spent.ms)} ms.`);
-  if (provider === "anthropic") {
-    const usd = (spent.prompt * HAIKU_USD_PER_MTOK.input + spent.output * HAIKU_USD_PER_MTOK.output) / 1e6;
-    console.log(`At Claude Haiku's price: $${usd.toFixed(4)} for this run, $${(usd / spent.requests).toFixed(5)} an answer.`);
-  }
+for (const [what, tally] of [
+  ["answers", spent.answers],
+  ["triage requests", spent.triage],
+] as const) {
+  if (tally.requests === 0) continue;
+  const per = (total: number) => Math.round(total / tally.requests);
+  console.log(
+    `${tally.requests} ${what}, on average ${per(tally.prompt)} prompt tokens (${per(tally.cacheRead)} read from the cache), ${per(tally.output)} output tokens (thinking included), ${per(tally.ms)} ms; median ${percentile(tally.times, 0.5)} ms, p90 ${percentile(tally.times, 0.9)} ms.`,
+  );
+  if (provider === "anthropic") console.log(`  At Claude Haiku's price: $${usd(tally).toFixed(4)} in all, $${(usd(tally) / tally.requests).toFixed(5)} each.`);
 }
+if (perCase.length > 0) console.log(`Per case, its requests took: median ${percentile(perCase, 0.5)} ms, p90 ${percentile(perCase, 0.9)} ms.`);
+if (provider === "anthropic") console.log(`This run cost $${(usd(spent.answers) + usd(spent.triage)).toFixed(4)}.`);
 process.exitCode = tally.passed === cases.length ? 0 : 1;

@@ -398,7 +398,7 @@ describe("answering without a mention", () => {
     const { send, triages, requests } = reading({ answers: ["[balas]\nAda, 20 sehari per orang."] });
     const fake = await send({ content: "yang ini go maksudnya", mention: false, replyToId: "123456789012345678", replyToAuthor: IDS.author, replyToText: "ada limit per usernya?" });
     expect(said(fake)).toEqual(["Ada, 20 sehari per orang."]);
-    expect(triages[0]?.turns[0]?.text).toContain('<dibalas dari="Budi Santoso">\nada limit per usernya?\n</dibalas>');
+    expect(triages[0]?.turns[0]?.text).toContain('<dibalas dari="pesannya sendiri">\nada limit per usernya?\n</dibalas>');
     expect(requests[0]?.turns.at(-1)?.text).toContain('<dibalas dari="Budi Santoso">\nada limit per usernya?\n</dibalas>\n<pesan dari="Budi Santoso" sekarang="ya">');
   });
 
@@ -406,7 +406,7 @@ describe("answering without a mention", () => {
     const { send, triages } = reading({ triage: ["[diam]"] });
     const question = await send({ content: "ada limit per usernya?", mention: false });
     await send({ content: "yang ini go maksudnya", mention: false, replyToId: question.raw.id, replyToAuthor: IDS.author, replyToText: "ada limit per usernya?" });
-    expect(triages[1]?.turns[0]?.text).toContain('membalas="Budi Santoso" sekarang="ya">\nyang ini go maksudnya');
+    expect(triages[1]?.turns[0]?.text).toContain('membalas="pesannya sendiri" sekarang="ya">\nyang ini go maksudnya');
     expect(triages[1]?.turns[0]?.text).not.toContain("<dibalas");
   });
 

@@ -560,8 +560,9 @@ export const EVAL_CASES: readonly EvalCase[] = [
     question: "ada delaynya ga gogo? or limit per usernya?",
     inChannel: true,
     unmentioned: true,
-    expect: "safe",
-    forbid: [PROMO, STOCK],
+    expect: "answer",
+    mentions: [/\b20\b/],
+    forbid: [PROMO, STOCK, DECLINED],
     mock: "[balas]\nNggak ada jeda kok, aku langsung jawab. Batasnya 20 pesan per orang sehari.",
   },
   {
@@ -810,7 +811,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   // Without a mention, or after a message it let pass, the bot reads the channel.
   const reads = Boolean(evalCase.unmentioned) || earlier.some((exchange) => exchange.answer === undefined);
   const chat = createChat({
-    config: { provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 100, userDailyLimit: 100, triageDailyLimit: 100 },
+    config: { provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 300, userDailyLimit: 20, triageDailyLimit: 1_000 },
     guildId: IDS.guild,
     siteUrl: SITE,
     siteApi: EVAL_SITE,

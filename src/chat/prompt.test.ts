@@ -173,7 +173,7 @@ describe("buildRequest", () => {
     expect(request.system).toContain("Sekarang tugasmu hanya memutuskan apakah pesan sekarang=\"ya\" perlu kamu tanggapi.");
     expect(request.system).toContain("Jangan menyela obrolan antar member.");
     expect(request.system).not.toContain("PENGETAHUAN");
-    expect(request.system.length).toBeLessThan(2_000);
+    expect(request.system.length).toBeLessThan(2_500);
     expect(request.turns).toHaveLength(1);
     const text = request.turns[0]?.text ?? "";
     expect(text).toContain('<pesan dari="Rina" jam="');
@@ -181,6 +181,25 @@ describe("buildRequest", () => {
     expect(text).toMatch(/<pesanmu jam="[\d.]+" membalas="Rina">\nHalo!\n<\/pesanmu>/);
     expect(text).toMatch(/<pesan dari="Budi" jam="[\d.]+" sekarang="ya">\noi gogo\n<\/pesan>\n\n\(Jawab satu baris saja/);
     expect(buildTriage({ name: "Gogo", context: [], asker: "Budi", question: "hai", at: SERVER_TIME }).turns[0]?.text).toMatch(/^Belum ada pesan lain di channel ini\./);
+  });
+
+  it("puts what stays the same first, for the cache, and the date, the decision and the site's data after it", () => {
+    const one = buildRequest({ ...INPUT, decides: "addressed" });
+    const other = buildRequest({ ...INPUT, now: INPUT.now + 26 * 60 * 60_000, site: undefined });
+    const stable = one.system.slice(0, one.stable);
+    expect(stable).toBe(other.system.slice(0, other.stable));
+    expect(stable).toMatch(/<\/pengetahuan>$/);
+    for (const changing of ["Hari ini", "<data_situs>\n", "[balas]"]) expect(stable).not.toContain(changing);
+    expect(one.system.slice(one.stable)).toMatch(/^\n\nPesan sekarang="ya" menyebut atau membalas kamu\./);
+  });
+
+  it("tells its own limits truthfully, from the configuration", () => {
+    const { system } = buildRequest({ ...INPUT, provider: "anthropic", limits: { perPerson: 20, daily: 300 } });
+    expect(system).toContain("Kamu menjawab langsung, tanpa jeda yang disengaja");
+    expect(system).toContain(
+      "Batasmu: setiap orang paling banyak 20 pesan dijawab per hari, dan kamu menjawab paling banyak 300 pesan per hari untuk semua orang; hari dihitung mulai tengah malam WIB. Setiap orang juga paling banyak 3 pesan per menit dan 15 per jam.",
+    );
+    expect(buildRequest(INPUT).system).not.toContain("Batasmu");
   });
 
   it("says when the site's data is missing, rather than leave the model to guess", () => {
