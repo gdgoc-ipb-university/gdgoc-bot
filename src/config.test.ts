@@ -89,6 +89,7 @@ describe("loadConfig", () => {
       CHAT_DMS: "True",
       CHAT_FOLLOW: "FALSE",
       CHAT_DAILY_LIMIT: "250",
+      MEMORY_LOG_CHANNEL_ID: "999999999999999991",
     });
     expect(config).toMatchObject({
       siteApi: { url: "https://example-deployment.convex.site", key: "read-key" },
@@ -117,6 +118,7 @@ describe("loadConfig", () => {
         dms: true,
         follow: false,
         dailyLimit: 250,
+        memoryLogChannelId: "999999999999999991",
       },
     });
   });
@@ -190,6 +192,7 @@ describe("loadConfig", () => {
       CHAT_DAILY_LIMIT: "0",
       CHAT_USER_DAILY_LIMIT: "lots",
       CHAT_TRIAGE_DAILY_LIMIT: "-1",
+      MEMORY_LOG_CHANNEL_ID: "#gogo-ingatan",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -227,6 +230,7 @@ describe("loadConfig", () => {
       "CHAT_DAILY_LIMIT is not a whole number from 1 to 10000",
       "CHAT_USER_DAILY_LIMIT is not a whole number from 1 to 1000",
       "CHAT_TRIAGE_DAILY_LIMIT is not a whole number from 0 to 10000",
+      "MEMORY_LOG_CHANNEL_ID is not a Discord id",
     ]);
     expect(problems.join(" ")).not.toMatch(/secret.looking|test-token-value/);
   });

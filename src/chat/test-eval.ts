@@ -1243,7 +1243,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       system: false,
       webhookId: null,
       author: { id: authorId, bot, username: "penguji_eval", globalName: NAMES[authorId] ?? null },
-      member: inChannel ? { nickname: null } : null,
+      member: inChannel ? { nickname: null, permissions: { has: () => false }, roles: { cache: new Map() } } : null,
       guild: inChannel
         ? {
             members: {

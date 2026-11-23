@@ -81,6 +81,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
         model: options.chatModel,
         incidentWebhookUrl: config.incidentWebhookUrl,
         notesOpen: config.memberCommandsPublic,
+        staffRoleIds: config.staffRoleIds,
       })
     : undefined;
   if (!config.chat) log.info("the chat is off: neither CHAT_CHANNEL_IDS nor CHAT_DMS is set");

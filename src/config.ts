@@ -103,6 +103,8 @@ export interface ChatConfig {
    * `dailyLimit`. 0 answers only mentions, replies and DMs.
    */
   triageDailyLimit: number;
+  /** A staff-only channel where each change the chat makes to the community memory is posted (#118); unset, only logged. */
+  memoryLogChannelId?: string | undefined;
 }
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
@@ -322,6 +324,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (!Number.isInteger(triageDailyLimit) || triageDailyLimit < 0 || triageDailyLimit > 10_000) {
     problems.push("CHAT_TRIAGE_DAILY_LIMIT is not a whole number from 0 to 10000");
   }
+  const memoryLogChannelId = snowflake("MEMORY_LOG_CHANNEL_ID", optional("MEMORY_LOG_CHANNEL_ID"));
   const chatWanted = chatChannelIds.length > 0 || dmSwitch === "true";
   const { key: apiKey, name: keyName } = {
     openrouter: { key: openRouterApiKey, name: "OPENROUTER_API_KEY" },
@@ -361,6 +364,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             dailyLimit,
             userDailyLimit,
             triageDailyLimit,
+            memoryLogChannelId,
           }
         : undefined,
   };

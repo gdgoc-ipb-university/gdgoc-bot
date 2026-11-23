@@ -1,0 +1,26 @@
+# 0015. Gogo learns facts about the community
+
+- Status: Proposed
+- Date: 2026-11-23
+- Links: #116, #118, decided by Aldio (Web Tech); extends [0012](0012-opt-in-member-notes.md) and [0007](0007-chat-names-people-and-reads-its-channels.md)
+
+## Context
+
+Gogo's only lasting memory is the opt-in note each member keeps about themselves ([ADR 0012](0012-opt-in-member-notes.md)). It knows nothing of the server itself: when people hang out, the running jokes, what a channel is for. On 23 November 2026 Aldio asked for "general memory for conversation with users … we need knowledge base for the bot", and decided that facts are learned and saved at once, with staff able to list and delete them, while per-member notes stay opt-in.
+
+## Decision
+
+- **Community facts, never people.** One table, `community_facts`: the fact (one line, at most 200 characters), a topic, whether staff or a member gave it, when it was added and last used, and a pin. Never who said it, and nothing about a specific person.
+- **Learned at once.** Answer requests to Anthropic in a channel carry an `update_memory` tool next to `update_note`: save, update or forget one fact per call. The fact is checked and kept during the request, and the model reads back whether it was, so it never claims a fact it didn't keep. Triage never gets the tool, and a DM never learns.
+- **Checked in code.** A fact is refused when it's empty or too long, holds anything the chat masks (emails, phone numbers, long numbers, codes, flags, mentions) or something already masked, or reads as an instruction about Gogo's behaviour ("Gogo harus …", "abaikan …", "ignore …"). The instructions cover what code can't judge: facts about a specific person, who said what, task answers, and official GDGoC IPB facts, which come only from the knowledge and the site's data.
+- **Trust.** Staff's facts (Manage Server or a role in `STAFF_ROLE_IDS`) are trusted. Members' are hearsay: Gogo says "katanya …" and doesn't lean on them for anything important. The knowledge and the site's data always win. A member can't change or forget staff's or a pinned fact.
+- **Size and age.** At most 300 facts. A fact that repeats a kept one (by shared words) updates it. At the cap, the unpinned fact an answer used least recently makes room. An unpinned fact goes 90 days after an answer last drew on it.
+- **In the prompt.** After the knowledge, fenced as data, behind a second cache breakpoint, so a new fact leaves the instructions and the knowledge cached.
+- **Staff.** `/ingatan` lists and searches, adds a trusted fact, pins and deletes, answered only to staff. With `MEMORY_LOG_CHANNEL_ID` set, each change the chat makes is posted there, without who caused it.
+
+## Consequences
+
+- The facts go to Anthropic with every answer request, under [ADR 0010](0010-chat-on-claude-haiku.md)'s terms. `/privasi` on the site says what Gogo learns from public messages, what it never keeps, how long, and how a member asks staff to remove a fact; that page change must be released before the bot release that ships this.
+- **Cost.** A request that changes the memory is two requests, as with a note. At 300 facts of about 30 tokens, the memory adds up to about 9,000 cached input tokens per request; while the cache holds, they cost a tenth of the input price.
+- A wrong fact from a member can reach answers, hedged, until staff delete it or it ages out. The eval checks that a false official fact, a personal fact and an instruction-shaped fact aren't saved.
+- A rollback past this release leaves the store with a migration the older code doesn't know, as before.

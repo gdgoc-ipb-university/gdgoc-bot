@@ -80,3 +80,82 @@ export function usedFacts(facts: readonly CommunityFact[], text: string): number
   const words = wordsOf(text);
   return facts.filter((fact) => [...wordsOf(fact.text)].filter((word) => words.has(word)).length >= 2).map((fact) => fact.id);
 }
+
+/** One change the model asks for with its memory tool (#118). */
+export interface MemoryEdit {
+  action: "save" | "update" | "forget";
+  /** The kept fact to update or forget. */
+  id?: number;
+  text?: string;
+  topic?: string;
+}
+
+/** Why a fact wasn't kept, as the model reads it back. */
+const REFUSED: Record<FactRefusal | "full", string> = {
+  empty: "isinya kosong",
+  long: `lebih dari ${FACT_TEXT_LIMIT} karakter`,
+  masked: "ada data yang disamarkan atau mention",
+  instruction: "isinya perintah tentang caramu bersikap, bukan fakta",
+  full: "ingatan sudah penuh",
+};
+
+/** What the model reads after every change, so it still answers the message. */
+const ANSWER_NOW = "Sekarang jawab pesannya sepenuhnya; jangan hanya bilang sudah diingat.";
+
+export interface EditBy {
+  /** Staff's word is trusted; a member's may not change or forget staff's or a pinned fact. */
+  source: CommunityFact["source"];
+  botId: string;
+  now: number;
+}
+
+/** What changed, for the log channel; undefined when nothing did. */
+export interface Applied {
+  /** The line the model reads back. */
+  result: string;
+  changed?: { action: MemoryEdit["action"]; fact: Pick<CommunityFact, "id" | "text" | "topic" | "source"> };
+}
+
+/**
+ * Applies one change the model asked for, through the same checks as every fact, and says
+ * what happened in words the model reads back: a refusal names why, so it never claims a fact
+ * was kept when it wasn't.
+ */
+export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { source, botId, now }: EditBy): Applied {
+  const refused = (why: string): Applied => ({ result: `Tidak diubah: ${why}. Jangan bilang sudah diingat. ${ANSWER_NOW}` });
+  if (edit.action === "save") {
+    const kept = rememberFact(facts, { text: edit.text ?? "", topic: edit.topic ?? "umum", source }, botId, now);
+    if (!kept.ok) return refused(REFUSED[kept.why]);
+    const fact = facts.fact(kept.id);
+    return {
+      result: `${kept.updated ? `Sudah ada yang mirip, ingatan #${kept.id} diperbarui.` : `Ingatan #${kept.id} disimpan.`} ${ANSWER_NOW}`,
+      ...(fact ? { changed: { action: kept.updated ? "update" : "save", fact } } : {}),
+    };
+  }
+  const fact = edit.id === undefined ? undefined : facts.fact(edit.id);
+  if (!fact) return refused(`tidak ada ingatan #${edit.id ?? "?"}`);
+  if (source === "member" && (fact.source === "staff" || fact.pinned)) return refused("ingatan itu dari pengurus atau disematkan, dan hanya pengurus yang bisa mengubahnya lewat /ingatan");
+  if (edit.action === "forget") {
+    facts.forgetFact(fact.id);
+    return { result: `Ingatan #${fact.id} dilupakan. ${ANSWER_NOW}`, changed: { action: "forget", fact } };
+  }
+  const checked = checkFact(edit.text ?? "", botId);
+  if (!checked.ok) return refused(REFUSED[checked.why]);
+  const topic = (edit.topic ?? fact.topic).replace(/\s+/g, " ").trim().toLowerCase().slice(0, 32) || fact.topic;
+  const after = fact.source === "staff" || source === "staff" ? "staff" : "member";
+  facts.updateFact(fact.id, { text: checked.text, topic, source: after }, now);
+  return { result: `Ingatan #${fact.id} diperbarui. ${ANSWER_NOW}`, changed: { action: "update", fact: { id: fact.id, text: checked.text, topic, source: after } } };
+}
+
+/** The tool's input as the model sent it, or undefined when it isn't one. */
+export function memoryEditOf(input: unknown): MemoryEdit | undefined {
+  if (typeof input !== "object" || input === null) return undefined;
+  const { action, id, text, topic } = input as Record<string, unknown>;
+  if (action !== "save" && action !== "update" && action !== "forget") return undefined;
+  return {
+    action,
+    ...(typeof id === "number" && Number.isInteger(id) ? { id } : {}),
+    ...(typeof text === "string" ? { text } : {}),
+    ...(typeof topic === "string" ? { topic } : {}),
+  };
+}
