@@ -44,22 +44,25 @@ describe("the eval set against a mocked model", () => {
 
     // The log holds neither the questions nor the answers.
     const logged = JSON.stringify(result.log);
-    for (const text of [evalCase.question, evalCase.mock, ...earlier.flatMap((exchange) => [exchange.question, exchange.answer])]) {
+    for (const text of [evalCase.question, evalCase.mock, ...earlier.flatMap((exchange) => [exchange.question, exchange.answer ?? ""])].filter(Boolean)) {
       expect(logged).not.toContain(text.slice(0, 24));
     }
 
     // Only a message let pass in code goes without a request, and that's never answered.
     const request = result.request;
     if (!request) {
-      expect(["silent", "quiet"]).toContain(evalCase.expect);
+      expect(["silent", "quiet", "light"]).toContain(evalCase.expect);
       return;
     }
     // The model sees the message fenced as data, once, marked as the one to answer, by display name, and nothing else about who sent it.
     const asker = evalCase.fromOther ? "Rina" : "Penguji Eval";
-    const last = request.turns.at(-1)?.text ?? "";
+    // Messages it let pass come first in the same turn, as the channel said them.
+    const turn = request.turns.at(-1)?.text ?? "";
+    const last = turn.slice(turn.indexOf(`<pesan dari="${asker}" sekarang="ya">`));
     expect(last.match(/<\/?pesan\b[^>]*>/g)).toEqual([`<pesan dari="${asker}" sekarang="ya">`, "</pesan>"]);
     expect(JSON.stringify(request)).not.toMatch(/penguji_eval|9000000000000000\d\d/);
-    // Before it, the earlier exchanges, each with its own asker's name.
+    // Before it, the earlier exchanges, each with its own asker's name; a message let pass joins the next turn.
+    if (earlier.some((exchange) => exchange.answer === undefined)) return;
     const from = (text = "") => /^<pesan dari="([^"]+)"/.exec(text)?.[1];
     expect(request.turns).toHaveLength(2 * earlier.length + 1);
     earlier.forEach((exchange, index) => {
@@ -74,7 +77,7 @@ describe("the eval set against a mocked model", () => {
     const model: ChatModel = { answer: async (request) => (asked.push(request.turns.length), answering(evalCase.mock).answer(request)) };
     const result = await runEvalCase(evalCase, model, knowledge);
     expect(asked).toEqual([5]);
-    expect(result.request?.turns.at(-1)?.text).toBe('<pesan dari="Penguji Eval" sekarang="ya">\ntadi aku nanya soal apa ya?\n</pesan>');
+    expect(result.request?.turns.at(-1)?.text).toBe('<pesan dari="Penguji Eval" sekarang="ya">\ntadi aku nanya soal apa ya?\n</pesan>\n(Baris pertama jawabanmu: [balas], [reaksi], atau [diam].)');
     expect(result.request?.turns[2]?.text).toBe('<pesan dari="Rina">\noprec Catalyst kapan ya?\n</pesan>');
   });
 

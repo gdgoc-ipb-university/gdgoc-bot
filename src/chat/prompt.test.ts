@@ -167,6 +167,19 @@ describe("buildRequest", () => {
     expect(buildTriage({ name: "Gogo", context: [], asker: "Budi", question: "hai", at: SERVER_TIME }).turns[0]?.text).toMatch(/^Belum ada pesan lain di channel ini\./);
   });
 
+  it("asks for a decision on a mention in a channel too, nearly always a reply", () => {
+    const request = buildRequest({ ...INPUT, addressed: true });
+    expect(request.system).toContain('Pesan sekarang="ya" menyebut atau membalas kamu. Hampir selalu tulis [balas].');
+    expect(request.system).toContain("ejekan atau kata kasar yang tidak bertanya apa-apa");
+    expect(request.turns.at(-1)?.text).toMatch(/\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
+  });
+
+  it("answers the writer's unanswered question on a bare mention, and never makes up an earlier one", () => {
+    const { system } = buildRequest(INPUT);
+    expect(system).toContain("cari pertanyaan terakhir dari orang yang sama di percakapan ini yang belum kamu jawab, lalu jawab pertanyaan itu");
+    expect(system).toContain("bilang kamu tidak melihat pesan itu dan minta dia mengulanginya");
+  });
+
   it("says when the site's data is missing, rather than leave the model to guess", () => {
     const { system } = buildRequest({ ...INPUT, site: undefined });
     expect(system).toContain("<data_situs>\nData situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke https://www.example.com/program.\n</data_situs>");

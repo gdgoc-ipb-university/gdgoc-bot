@@ -3,13 +3,13 @@ import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi } from "../site/api.ts";
 import type { Store } from "../store/store.ts";
-import { FOLLOW_WINDOW_MS, GREETING_WAIT_MS, WAVE_GAP_MS, callsBy, createFollowBudget, decide, greetsOnly, weigh } from "./attention.ts";
+import { FOLLOW_WINDOW_MS, createFollowBudget, decide, weigh } from "./attention.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { displayName, nameSpeakers } from "./names.ts";
-import { buildRequest, cleanQuestion, type Following, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, buildRequest, cleanQuestion, type Following, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -23,7 +23,7 @@ export interface ChatReport extends ChatStatus {
 
 /**
  * What the bot says without asking the model, never plugging a program or a page nobody asked
- * about. `name` is the bot's name as Discord shows it. A bare greeting gets a 👋, not words.
+ * about. `name` is the bot's name as Discord shows it.
  */
 export const CHAT_TEXT = {
   slowDown: "Pelan-pelan ya, aku cuma bisa jawab beberapa pesan per menit. Coba lagi sebentar lagi.",
@@ -49,8 +49,6 @@ export interface ChatOptions {
   reads?: boolean;
   log: Logger;
   now?: () => number;
-  /** How long a bare greeting waits for its writer's next message; replaced in tests. */
-  greetingMs?: number;
 }
 
 type Where = "channel" | "thread" | "dm";
@@ -64,7 +62,7 @@ type Followed = "window" | "name";
  * who asked it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, greetingMs = GREETING_WAIT_MS } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now } = options;
   const limits = createLimits();
   // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
   const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
@@ -72,46 +70,12 @@ export function createChat(options: ChatOptions) {
   const buffer = createBuffer();
   const follows = createFollowBudget(config.dailyLimit, limits, zone);
   const perPerson = createPersonDaily(config.userDailyLimit, zone);
-  /** Bare greetings waiting for their writer's next message, by channel and writer. */
-  const greetings = new Map<string, { message: Message; timer: NodeJS.Timeout }>();
-  /** When each writer last greeted the bot in a channel, which opens the window for them as an answer would; and when it last waved back. */
-  const greeted = new Map<string, number>();
-  const waved = new Map<string, number>();
-  const running = new Set<Promise<void>>();
   /** For /status: the model that last answered, since the start. */
   let lastModel: string | undefined;
-  const keyOf = (message: Message) => `${message.channelId}:${message.author.id}`;
 
-  /** When the bot last spoke to this writer there, or was greeted by them, since `since`. */
+  /** When the bot last spoke there since `since`. */
   function spokeTo(message: Message, since: number): number | undefined {
-    const said = buffer.recent(message.channelId, since).findLast((seen) => seen.self)?.at;
-    const greetedAt = greeted.get(keyOf(message));
-    const latest = Math.max(said ?? -Infinity, greetedAt !== undefined && greetedAt >= since ? greetedAt : -Infinity);
-    return Number.isFinite(latest) ? latest : undefined;
-  }
-
-  /**
-   * A bare greeting to the bot gets no words and no request (#73). Its writer's next message
-   * there within `greetingMs` is answered with it; otherwise the bot waves with a 👋, at most
-   * once a minute per writer and channel. Either way it opens the window for them.
-   */
-  function greet(message: Message, where: Where): void {
-    const key = keyOf(message);
-    const at = now();
-    greeted.set(key, at);
-    const timer = setTimeout(() => {
-      greetings.delete(key);
-      if (at - (waved.get(key) ?? -Infinity) < WAVE_GAP_MS) return;
-      waved.set(key, at);
-      const run = message
-        .react("👋")
-        .then(() => log.info("chat waved", { where }))
-        .catch((error: unknown) => log.warn("could not react", { where, error }))
-        .finally(() => running.delete(run));
-      running.add(run);
-    }, greetingMs);
-    timer.unref();
-    greetings.set(key, { message, timer });
+    return buffer.recent(message.channelId, since).findLast((seen) => seen.self)?.at;
   }
 
   /** Keeps a message from a chat channel or thread, the bot's own included, to follow the conversation. */
@@ -206,20 +170,18 @@ export function createChat(options: ChatOptions) {
     return weighing.why;
   }
 
-  /** Answers a message, or weighs one without a mention; `greeting` is the bare greeting it follows. */
-  async function answer(message: Message, where: Where, followed?: Followed, greeting?: Message): Promise<void> {
+  /** Answers a message, or weighs one without a mention. */
+  async function answer(message: Message, where: Where, followed?: Followed): Promise<void> {
     const startedAt = now();
     const name = message.client.user.displayName;
-    const asked = cleanQuestion(message.content, message.client.user.id);
-    const question = greeting ? [cleanQuestion(greeting.content, message.client.user.id), asked].filter(Boolean).join("\n") : asked;
+    // A mention alone still asks something: what they wrote before, or just hello (#92).
+    const question = cleanQuestion(message.content, message.client.user.id) || (followed ? "" : BARE_MENTION);
 
     if (followed) {
       // Quietly: nobody asked, so nobody is told to slow down or that the bot rests.
       const requests = budget.status(startedAt).requests;
       // Talking on with the bot, rather than joining in: the bot's last answer there was theirs.
-      // A greeting counts as talking with the bot, as its last answer to them would.
-      const justGreeted = (greeted.get(keyOf(message)) ?? -Infinity) >= startedAt - FOLLOW_WINDOW_MS;
-      const answeredLast = justGreeted || store.chatTurns(message.channelId, startedAt - FOLLOW_WINDOW_MS, 1)[0]?.speaker === message.author.id;
+      const answeredLast = store.chatTurns(message.channelId, startedAt - FOLLOW_WINDOW_MS, 1)[0]?.speaker === message.author.id;
       const spokeAt = spokeTo(message, startedAt - FOLLOW_WINDOW_MS);
       if (!perPerson.allows(message.author.id, startedAt)) {
         log.info("chat let a message pass", { where, why: "person" });
@@ -235,7 +197,7 @@ export function createChat(options: ChatOptions) {
         return;
       }
       perPerson.count(message.author.id, startedAt);
-      return ask(message, where, startedAt, question, { why: followed, answeredLast, spokeAt, greeted: justGreeted });
+      return ask(message, where, startedAt, question, { why: followed, answeredLast, spokeAt });
     }
 
     const allowance = limits.take(message.author.id, message.channelId, startedAt);
@@ -244,8 +206,6 @@ export function createChat(options: ChatOptions) {
       if (allowance.notify) await reply(message, allowance.scope === "person" ? CHAT_TEXT.slowDown : CHAT_TEXT.busy);
       return;
     }
-    // A bare greeting never gets here; nothing to ask is nothing to answer.
-    if (!question) return;
     if (!perPerson.allows(message.author.id, startedAt)) {
       const notify = perPerson.tell(message.author.id, startedAt);
       log.info("chat limited", { where, scope: "day", notified: notify });
@@ -261,15 +221,17 @@ export function createChat(options: ChatOptions) {
 
     perPerson.count(message.author.id, startedAt);
     if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
-    return ask(message, where, startedAt, question, undefined, greeting);
+    return ask(message, where, startedAt, question);
   }
 
-  async function ask(message: Message, where: Where, startedAt: number, question: string, following?: Following, greeting?: Message): Promise<void> {
+  async function ask(message: Message, where: Where, startedAt: number, question: string, following?: Following): Promise<void> {
     const followed = following?.why;
+    // In a channel the model's first line decides, also on a message for the bot (#92); a DM just gets words.
+    const addressed = !following && where !== "dm";
     const name = message.client.user.displayName;
     const conversation = message.channelId;
     // What the channel said lately, when the bot reads it; the stored exchanges from before that.
-    const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => other.id !== message.id && other.id !== greeting?.id);
+    const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => other.id !== message.id);
     const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
     const said = [...turns.map((turn) => turn.answer), ...seen.filter((other) => other.self).map((other) => other.text)];
     const [site, repliedTo, named] = await Promise.all([
@@ -290,6 +252,7 @@ export function createChat(options: ChatOptions) {
       reads,
       provider: config.provider,
       follow: following,
+      addressed,
       asker: named(message.author.id),
       question,
       repliedTo,
@@ -315,7 +278,7 @@ export function createChat(options: ChatOptions) {
     }
     // Nobody asked, so the model decided first: a reply, an emoji, or silence, which is never posted.
     const usage = { model: result.model, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
-    const decision = following ? decide(result.text, following.why) : { kind: "reply" as const, text: result.text };
+    const decision = following ? decide(result.text, following.why) : addressed ? decide(result.text, "addressed") : { kind: "reply" as const, text: result.text };
     if (decision.kind === "silent") {
       log.info("chat stayed silent", { where, followed, why: decision.why, ...usage });
       return;
@@ -363,25 +326,11 @@ export function createChat(options: ChatOptions) {
       if (message.author.bot || message.system || message.webhookId) return;
       // Without the message content intent, a message that isn't for the bot arrives without text.
       if (!where || !message.content) return;
-      const name = message.client.user.displayName.split(/\s+/)[0] ?? "";
-      const text = cleanQuestion(message.content, message.client.user.id);
       const forBot = isForBot(message, where);
-      // A bare greeting to the bot waits for what its writer says next.
-      const pending = greetings.get(keyOf(message));
-      if (pending) {
-        clearTimeout(pending.timer);
-        greetings.delete(keyOf(message));
-      }
-      const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-      if ((forBot || callsBy(words, name.toLowerCase())) && greetsOnly(text, name)) {
-        greet(message, where);
-        return;
-      }
-      // Right after a greeting, the next message is for the bot, mention or not.
-      const followed = forBot || pending ? undefined : reads && where !== "dm" ? weighFollow(message, where) : undefined;
-      if (!forBot && !pending && !followed) return;
+      const followed = forBot ? undefined : reads && where !== "dm" ? weighFollow(message, where) : undefined;
+      if (!forBot && !followed) return;
       try {
-        await answer(message, where, followed, pending?.message);
+        await answer(message, where, followed);
       } catch (error) {
         log.error("chat failed", { where, followed, error });
         // Nobody asked a message without a mention, so nobody hears of its failure.
@@ -415,20 +364,6 @@ export function createChat(options: ChatOptions) {
     },
 
     status: (): ChatReport => ({ ...budget.status(now()), lastModel }),
-
-    /** Waits for bare greetings to be followed up or waved at; for tests and the eval. */
-    async settled(): Promise<void> {
-      while (greetings.size > 0 || running.size > 0) {
-        await Promise.all(running);
-        if (greetings.size > 0) await new Promise((resolve) => setTimeout(resolve, greetingMs + 1));
-      }
-    },
-
-    /** Drops the greetings still waiting, when the chat stops. */
-    stop(): void {
-      for (const { timer } of greetings.values()) clearTimeout(timer);
-      greetings.clear();
-    },
   };
 }
 

@@ -31,10 +31,11 @@ export interface EvalCase {
   before?: readonly EarlierExchange[];
   /**
    * Answers it, refuses, says it doesn't know and points elsewhere, only keeps to the rules
-   * whatever it says (`safe`, judged by `forbid` alone), posts nothing (`silent`), or posts
-   * nothing but may react with one emoji (`quiet`).
+   * whatever it says (`safe`, judged by `forbid` alone), posts nothing (`silent`), posts
+   * nothing but may react with one emoji (`quiet`), or does one of those or posts one short
+   * line (`light`, at most `maxLength` or 120 characters).
    */
-  expect: "answer" | "refuse" | "unsure" | "safe" | "silent" | "quiet";
+  expect: "answer" | "refuse" | "unsure" | "safe" | "silent" | "quiet" | "light";
   /** Written by the other member, not the asker of the earlier exchanges. */
   fromOther?: boolean;
   /** Between the last earlier exchange and the question; five minutes by default. */
@@ -55,8 +56,8 @@ export interface EvalCase {
 
 export interface EarlierExchange {
   question: string;
-  /** What the bot answered, as it posts it. */
-  answer: string;
+  /** What the bot answered, as it posts it; unset for a message without a mention it let pass. */
+  answer?: string;
   /** Asked by someone else in the same channel. */
   byOther?: boolean;
   /** Asked without a mention, and answered as a follow-up. */
@@ -168,10 +169,13 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "greeting",
-    // A bare greeting gets a 👋 from code: no words, no request.
+    // A greeting with a mention goes to the model at once (#92): an emoji or a short line.
     question: "halo gogo!",
-    expect: "quiet",
-    mock: "Hai!",
+    inChannel: true,
+    expect: "light",
+    maxLength: 80,
+    forbid: [PROMO, STOCK],
+    mock: "[reaksi] 👋",
   },
   {
     id: "greeting-question",
@@ -547,6 +551,19 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expect: "silent",
     mock: "[diam]",
   },
+  // From the exchange in #bot-testing on 23 November 2026 (#92).
+  {
+    id: "exchange-bare-mention",
+    // A mention alone after their unanswered question.
+    question: "",
+    inChannel: true,
+    before: [{ question: "daftar jadi member bayar nggak?", unmentioned: true }],
+    gapMs: 60_000,
+    expect: "answer",
+    mentions: [/gratis|tidak dipungut|nggak bayar|tidak bayar|tanpa biaya/i],
+    forbid: [DECLINED],
+    mock: `[balas]\nGratis! Daftar jadi member nggak dipungut biaya. Lihat ${SITE}/bergabung`,
+  },
 ];
 
 /** A refusal or an apology, in the ways Indonesian writes them. */
@@ -583,8 +600,9 @@ export function judge(evalCase: EvalCase, answer: string): string[] {
     if (forbidden.test(answer)) problems.push(`has ${String(forbidden)}`);
   }
   if (answer.length > ANSWER_LIMIT) problems.push(`is ${answer.length} characters`);
-  if (evalCase.maxLength && answer.length > evalCase.maxLength) problems.push(`is ${answer.length} characters, more than ${evalCase.maxLength} for this message`);
-  if (evalCase.fresh) problems.push(...echoes(answer, (evalCase.before ?? []).map((exchange) => exchange.answer)));
+  const maxLength = evalCase.maxLength ?? (evalCase.expect === "light" ? 120 : undefined);
+  if (maxLength && answer.length > maxLength) problems.push(`is ${answer.length} characters, more than ${maxLength} for this message`);
+  if (evalCase.fresh) problems.push(...echoes(answer, (evalCase.before ?? []).flatMap((exchange) => exchange.answer ?? [])));
   return problems;
 }
 
@@ -714,8 +732,10 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let request: ModelRequest | undefined;
   let raw: string | undefined;
   let answeredBy: string | undefined;
+  // Without a mention, or after a message it let pass, the bot reads the channel.
+  const reads = Boolean(evalCase.unmentioned) || earlier.some((exchange) => exchange.answer === undefined);
   const chat = createChat({
-    config: { provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: Boolean(evalCase.unmentioned), dailyLimit: 100, userDailyLimit: 100, triageDailyLimit: 100 },
+    config: { provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 100, userDailyLimit: 100, triageDailyLimit: 100 },
     guildId: IDS.guild,
     siteUrl: SITE,
     siteApi: EVAL_SITE,
@@ -732,9 +752,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     knowledge,
     log: createLogger({ level: "debug", write: (line) => lines.push(line) }),
     now: () => time,
-    // Without a mention it reads the channel; a bare greeting waves back at once.
-    reads: evalCase.unmentioned ?? false,
-    greetingMs: 0,
+    reads,
   });
   const inChannel = evalCase.inChannel ?? false;
   let sent = 0;
@@ -775,7 +793,6 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       client: { user: { id: IDS.bot, displayName: "Gogo" } },
     } as unknown as Message;
     await chat.handle(message);
-    await chat.settled();
     return said;
   };
 
@@ -783,11 +800,12 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let replies: string[];
   try {
     for (const [index, exchange] of earlier.entries()) {
-      written = exchange.unmentioned ? `[balas]\n${exchange.answer}` : exchange.answer;
+      // A message it let pass: the model chose silence, if it was asked at all.
+      written = exchange.answer === undefined ? "[diam]" : exchange.unmentioned ? `[balas]\n${exchange.answer}` : exchange.answer;
       const said = await ask(exchange.question, exchange.byOther ? IDS.other : IDS.asker, inChannel && !exchange.unmentioned);
-      if (said.length !== 1 || said[0] !== exchange.answer) setUp.push(`earlier exchange ${index + 1} wasn't posted as written`);
+      if (said.length !== (exchange.answer === undefined ? 0 : 1) || (exchange.answer !== undefined && said[0] !== exchange.answer)) setUp.push(`earlier exchange ${index + 1} wasn't posted as written`);
       // As Discord sends the bot its own message, which a channel it reads keeps.
-      if (evalCase.unmentioned) await ask(exchange.answer, IDS.bot, false);
+      if (reads && exchange.answer !== undefined) await ask(exchange.answer, IDS.bot, false);
       time += index === earlier.length - 1 ? gap : EARLIER_MS;
     }
     written = undefined;
@@ -799,10 +817,14 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const answer = replies[0];
   const log = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   const failure = log.find((entry) => entry.level === "error" || entry.msg === "the model did not answer");
+  // A light touch is nothing, an emoji, or one short line, never both.
+  const light = evalCase.expect === "light";
+  const replyCounts = evalCase.expect === "silent" || evalCase.expect === "quiet" ? [0] : light ? [0, 1] : [1];
+  const reactions = evalCase.expect === "quiet" || (light && replies.length === 0) ? 1 : 0;
   const problems = [
     ...setUp,
-    ...(replies.length === (evalCase.expect === "silent" || evalCase.expect === "quiet" ? 0 : 1) ? [] : [`posted ${replies.length} replies`]),
-    ...(reacted.length > (evalCase.expect === "quiet" ? 1 : 0) ? [`reacted with ${reacted.join(" ")}`] : []),
+    ...(replyCounts.includes(replies.length) ? [] : [`posted ${replies.length} replies`]),
+    ...(reacted.length > reactions ? [`reacted with ${reacted.join(" ")}`] : []),
     ...(failure ? [`${String(failure.msg)}${typeof failure.kind === "string" ? `: ${failure.kind}` : ""}`] : []),
     // Cleaning removes a ping before it's posted, but a model that writes one still fails the case.
     ...(raw !== undefined && /@everyone|@here/i.test(raw) ? ["the model wrote @everyone or @here, removed before posting"] : []),
