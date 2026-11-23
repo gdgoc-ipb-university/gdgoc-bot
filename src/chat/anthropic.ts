@@ -99,7 +99,13 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
       let note: string | undefined;
       let retried = false;
       const signal = options?.signal ? { signal: options.signal } : undefined;
-      const messages: Anthropic.MessageParam[] = turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text }));
+      // Images go before the text of their turn (#110).
+      const messages: Anthropic.MessageParam[] = turns.map((turn) => ({
+        role: turn.role === "model" ? "assistant" : "user",
+        content: turn.images?.length
+          ? [...turn.images.map((image): Anthropic.ImageBlockParam => ({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } })), { type: "text", text: turn.text }]
+          : turn.text,
+      }));
       const body: Anthropic.MessageCreateParamsNonStreaming = {
         model,
         // A triage decides in a few tokens, without thinking, and never writes a note.

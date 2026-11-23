@@ -112,6 +112,7 @@ console.log("");
 for (const [index, evalCase] of cases.entries()) {
   if (index > 0) await sleep(SPACING_MS);
   const before = spent.answers.ms + spent.triage.ms;
+  const tokensBefore = spent.answers.prompt + spent.triage.prompt;
   const result = await runEvalCase(evalCase, model, knowledge, provider);
   if (result.request !== undefined || result.triage !== undefined) perCase.push(spent.answers.ms + spent.triage.ms - before);
   results.push(result);
@@ -121,6 +122,7 @@ for (const [index, evalCase] of cases.entries()) {
   console.log(`  A: ${oneLine(result.answer ?? (result.reaction ? `(reacted ${result.reaction})` : "(no reply)"))}`);
   if (result.raw !== undefined && result.raw !== result.answer) console.log(`  (model: ${oneLine(result.raw)})`);
   if (result.triage !== undefined) console.log(`  triage: ${decisionTag(result.triage)}${result.raw !== undefined ? `, then ${decisionTag(result.raw)}` : ""}`);
+  if (evalCase.media?.length) console.log(`  media: ${evalCase.media.map((each) => each.kind).join(", ")}; prompt tokens ${spent.answers.prompt + spent.triage.prompt - tokensBefore}, ${spent.answers.ms + spent.triage.ms - before} ms`);
   for (const problem of result.problems) console.log(`  ! ${problem}`);
   if (result.problems.some((problem) => problem.endsWith(": quota"))) {
     console.log("\nThe provider answered 429: its free quota is spent for now. Stopping; try again later.");

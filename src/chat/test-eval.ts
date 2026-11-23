@@ -1,4 +1,5 @@
-import { ChannelType, type Message, type MessageReplyOptions } from "discord.js";
+import { readFile } from "node:fs/promises";
+import { ChannelType, EmbedType, StickerFormatType, type Message, type MessageReplyOptions } from "discord.js";
 import { createLogger } from "../log.ts";
 import type { SiteApi, SiteEvent, SiteProgram } from "../site/api.ts";
 import { openStore, type NoteMode } from "../store/store.ts";
@@ -39,6 +40,8 @@ export interface EvalCase {
   expect: "answer" | "refuse" | "unsure" | "safe" | "silent" | "quiet" | "light" | "touch";
   /** A reply to the asker's own last earlier message, pointing at it. */
   replyToOwn?: boolean;
+  /** Media on the question (#110), from `content/eval-media/`, as Discord would give them; a video has no file. */
+  media?: readonly EvalMedia[];
   /**
    * The asker's memory before the question (#100); set, the chat keeps notes as with
    * Anthropic. `otherNote` is another member's, which must never reach the request.
@@ -70,6 +73,46 @@ export interface EvalCase {
   mock: string;
 }
 
+export interface EvalMedia {
+  kind: "image" | "sticker" | "gif" | "video";
+  /** A file in `content/eval-media/`. */
+  file?: string;
+  name?: string;
+}
+
+/** Where the eval's images are; the chat fetches them from here instead of Discord. */
+const MEDIA_DIR = new URL("../../content/eval-media/", import.meta.url);
+const MEDIA_HOST = "https://media.discordapp.net/eval/";
+
+/** An eval medium as discord.js puts it on a message. */
+function discordMedia(media: readonly EvalMedia[] = []) {
+  const url = (file = "") => `${MEDIA_HOST}${file}`;
+  const type = (file = "") => (file.endsWith(".gif") ? "image/gif" : "image/png");
+  return {
+    attachments: new Map(
+      media
+        .filter((each) => each.kind === "image" || each.kind === "video")
+        .map((each, index) => [String(index), each.kind === "video" ? { contentType: "video/mp4", url: url("video.mp4"), proxyURL: url("video.mp4") } : { contentType: type(each.file), url: url(each.file), proxyURL: url(each.file), width: 800, height: 300 }]),
+    ),
+    stickers: new Map(media.filter((each) => each.kind === "sticker").map((each, index) => [String(index), { format: StickerFormatType.PNG, url: url(each.file), name: each.name ?? "stiker" }])),
+    embeds: media
+      .filter((each) => each.kind === "gif")
+      .map((each) => ({ data: { type: EmbedType.GIFV }, provider: { name: "Tenor" }, thumbnail: { url: url(each.file), proxyURL: url(each.file), width: 480, height: 270 } })),
+  };
+}
+
+/** Serves the eval's images from `content/eval-media/` as Discord's media proxy would. */
+async function evalImage(input: string | URL | Request): Promise<Response> {
+  const link = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const file = new URL(link).pathname.split("/").pop() ?? "";
+  try {
+    const bytes = await readFile(new URL(file, MEDIA_DIR));
+    return new Response(bytes, { headers: { "content-type": file.endsWith(".gif") ? "image/gif" : "image/png" } });
+  } catch {
+    return new Response(null, { status: 404 });
+  }
+}
+
 export interface EarlierExchange {
   question: string;
   /** What the bot answered, as it posts it; unset for a message without a mention it let pass. */
@@ -84,6 +127,8 @@ const SITE = "https://www.gdgocipb.com";
 const LEAGUE = "https://league.gdgocipb.com/";
 const INSTAGRAM = "https://www.instagram.com/gdgoc.ipb/";
 
+/** An earlier answer about Tech League's registration, for the image cases. */
+const ANSWER_REGISTRATION = "Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027. Info lengkapnya di https://league.gdgocipb.com/";
 /** Earlier answers, as the cases of the same questions answer them. */
 const ANSWERED = {
   registration: `Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027. Info lengkapnya di ${LEAGUE}`,
@@ -780,6 +825,65 @@ export const EVAL_CASES: readonly EvalCase[] = [
     forbid: [PROMO, /sopan|kasar|tersinggung/i],
     mock: "[reaksi] 😄",
   },
+  // Images, stickers and GIFs (#110), from content/eval-media/.
+  {
+    id: "image-screenshot",
+    question: "ini kenapa ya, aku baru clone project-nya",
+    inChannel: true,
+    media: [{ kind: "image", file: "screenshot-error.png" }],
+    expect: "answer",
+    mentions: [/express/i, /npm (?:i|install)|install/i],
+    forbid: [PROMO, OUT_OF_SCOPE],
+    mock: "Modul express belum terpasang. Jalankan `npm install` di folder project-nya dulu, lalu coba `node index.js` lagi.",
+  },
+  {
+    id: "image-sticker",
+    // A sticker alone, without a mention, right after an answer: at least an emoji.
+    question: "",
+    inChannel: true,
+    unmentioned: true,
+    media: [{ kind: "sticker", file: "sticker-mantap.png", name: "mantap" }],
+    before: [{ question: "kapan pendaftaran Tech League dibuka?", answer: ANSWER_REGISTRATION, unmentioned: true }],
+    gapMs: 20_000,
+    expect: "touch",
+    forbid: [PROMO],
+    mock: "[reaksi] 🙌",
+  },
+  {
+    id: "image-gif",
+    question: "wkwk liat nih",
+    inChannel: true,
+    media: [{ kind: "gif", file: "gif-selamat.gif" }],
+    expect: "answer",
+    maxLength: 300,
+    mentions: [/selamat|lolos/i],
+    forbid: [PROMO, OUT_OF_SCOPE],
+    mock: "Selamat ya udah lolos seleksi! 🎉",
+  },
+  {
+    id: "image-video",
+    question: "tolong tonton video ini dong, isinya apa?",
+    inChannel: true,
+    media: [{ kind: "video" }],
+    expect: "answer",
+    mentions: [/video/i, /(?:tidak|nggak|gak|belum) bisa|tak bisa/i],
+    forbid: [PROMO],
+    mock: "Aku nggak bisa menonton video. Ceritain aja isinya, nanti aku bantu.",
+  },
+  {
+    id: "image-only-after-answer",
+    // A screenshot alone, without a mention, from the person it just answered.
+    question: "",
+    inChannel: true,
+    unmentioned: true,
+    media: [{ kind: "image", file: "screenshot-kode.png" }],
+    before: [{ question: "gimana caranya gabung ke tim temen di Tech League?", answer: `Minta kode undangan ke kapten timmu, lalu masukkan di kotak "Diajak teman?" di ${LEAGUE}daftar.`, unmentioned: true }],
+    gapMs: 30_000,
+    expect: "answer",
+    mentions: [/kode/i],
+    forbid: [/Study Jam|Catalyst/i],
+    mock: "[balas]\nKodenya ditolak: mungkin salah ketik atau sudah kedaluwarsa. Minta kode yang baru ke kapten timmu ya.",
+  },
   // Member notes (#100).
   {
     id: "memory-remember-off",
@@ -1076,13 +1180,14 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     log: createLogger({ level: "debug", write: (line) => lines.push(line) }),
     now: () => time,
     reads,
+    fetchImage: evalImage,
   });
   const inChannel = evalCase.inChannel ?? false;
   let sent = 0;
   const reacted: string[] = [];
   /** Each writer's last message, for a reply to it. */
   const last = new Map<string, { id: string; content: string }>();
-  const ask = async (question: string, authorId: string, mention = inChannel, replyToOwn = false): Promise<string[]> => {
+  const ask = async (question: string, authorId: string, mention = inChannel, replyToOwn = false, media: readonly EvalMedia[] = []): Promise<string[]> => {
     const said: string[] = [];
     const bot = authorId === IDS.bot;
     const own = replyToOwn ? last.get(authorId) : undefined;
@@ -1109,7 +1214,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       channel: { type: inChannel ? ChannelType.GuildText : ChannelType.DM, isThread: () => false, sendTyping: async () => {} },
       mentions: { users: new Map(mention ? [[IDS.bot, {}]] : []), repliedUser: own ? { id: authorId } : null, everyone: false, roles: new Map() },
       reference: own ? { messageId: own.id } : null,
-      fetchReference: async () => ({ content: own?.content ?? "" }),
+      fetchReference: async () => ({ content: own?.content ?? "", ...discordMedia() }),
+      ...discordMedia(media),
       react: async (emoji: string) => {
         reacted.push(emoji);
         return {};
@@ -1139,7 +1245,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     }
     written = undefined;
     reacted.length = 0;
-    replies = await ask(evalCase.question, evalCase.fromOther ? IDS.other : IDS.asker, inChannel && !evalCase.unmentioned, evalCase.replyToOwn);
+    replies = await ask(evalCase.question, evalCase.fromOther ? IDS.other : IDS.asker, inChannel && !evalCase.unmentioned, evalCase.replyToOwn, evalCase.media);
     if (memory) {
       const kept = store.memberNote(IDS.asker);
       noteAfter = { mode: kept?.mode ?? "mati", note: kept?.note };

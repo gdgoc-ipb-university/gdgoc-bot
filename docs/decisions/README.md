@@ -34,3 +34,4 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0011](0011-the-model-decides-when-the-chat-replies.md) | The model decides when the chat replies, without a hold (proposed) | 2026-11-23 |
 | [0012](0012-opt-in-member-notes.md) | Gogo keeps an opt-in note per member (proposed) | 2026-11-23 |
 | [0013](0013-chat-answers-general-questions.md) | The chat answers general questions, with GDGoC IPB knowledge on top (proposed) | 2026-11-23 |
+| [0014](0014-chat-reads-images.md) | The chat reads images, stickers and GIFs, not video (proposed) | 2026-11-23 |
