@@ -59,8 +59,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   client.on(Events.MessageCreate, listener);
   // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
   const typing = ({ channel, user, startedTimestamp }: ClientEvents[Events.TypingStart][0]) => {
-    if (user.bot || !(channel.isDMBased() || options.config.channelIds.includes(channel.id) || (channel.isThread() && options.config.channelIds.includes(channel.parentId ?? "")))) return;
-    chat.typing(channel.id, user.id, startedTimestamp);
+    if (!user.bot && typingCounts(channel, options.config)) chat.typing(channel.id, user.id, startedTimestamp);
   };
   client.on(Events.TypingStart, typing);
   // Reading its channels, the chat keeps edits and forgets what's deleted.
@@ -89,6 +88,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   return {
     status: () => chat.status(),
     stop() {
+      chat.stop();
       clearInterval(timer);
       client.off(Events.MessageCreate, listener);
       client.off(Events.TypingStart, typing);
@@ -98,6 +98,15 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       store.close();
     },
   };
+}
+
+/** Whether someone typing there matters to the chat: its channels and their threads, and DMs only while they're on. */
+export function typingCounts(
+  channel: { id: string; parentId?: string | null; isDMBased(): boolean; isThread(): boolean },
+  config: Pick<ChatConfig, "dms" | "channelIds">,
+): boolean {
+  if (channel.isDMBased()) return config.dms;
+  return config.channelIds.includes(channel.id) || (channel.isThread() && config.channelIds.includes(channel.parentId ?? ""));
 }
 
 /** The configured provider's client: Anthropic's one model, OpenRouter's free models in order, or Gemini's one model. */
