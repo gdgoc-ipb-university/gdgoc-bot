@@ -55,7 +55,8 @@ export function mediaOf(message: Partial<WithMedia>): Media[] {
     const picked = embed.data.type === EmbedType.GIFV || provider === "tenor" || provider === "giphy";
     // The picker's still preview, never its video.
     const still = embed.thumbnail;
-    if (picked && still?.url) media.push({ kind: "gif", url: still.proxyURL || still.url, width: still.width ?? undefined, height: still.height ?? undefined });
+    // Only Discord's proxy of it: the embed's own URL is the linked site's to choose.
+    if (picked && still?.proxyURL) media.push({ kind: "gif", url: still.proxyURL, width: still.width ?? undefined, height: still.height ?? undefined });
   }
   return media;
 }
@@ -69,6 +70,17 @@ export function placeholder(media: Media): string {
 /** The text with its media's placeholders after it. */
 export function withPlaceholders(text: string, media: readonly Media[]): string {
   return [text, ...media.map(placeholder)].filter(Boolean).join(" ");
+}
+
+/**
+ * Whether the bot may fetch it: https from Discord's CDN or media proxy only, never another
+ * host, a bare IP or localhost, so a message can't make the bot fetch an address of its choosing.
+ */
+export function fromDiscord(link: string): boolean {
+  if (!URL.canParse(link)) return false;
+  const url = new URL(link);
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
+  return url.hostname === "cdn.discordapp.com" || url.hostname === "media.discordapp.net" || /^images-ext-\d+\.discordapp\.net$/.test(url.hostname);
 }
 
 /** A smaller copy through Discord's media proxy: the longest side at most `IMAGE_SIDE`. */
@@ -96,13 +108,15 @@ export async function fetchImages(media: readonly Media[], fetcher: typeof fetch
   const fetched = await Promise.all(
     wanted.map(async (each): Promise<ImageInput | undefined> => {
       const url = sized(each);
-      if (!url) return undefined;
+      if (!url || !fromDiscord(url)) return undefined;
       try {
-        const response = await fetcher(url, { signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS) });
+        // No redirects: one could lead anywhere.
+        const response = await fetcher(url, { signal: AbortSignal.timeout(IMAGE_TIMEOUT_MS), redirect: "error" });
         const type = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() ?? "";
         if (!response.ok || !IMAGE_TYPES.has(type)) return undefined;
-        const bytes = await response.arrayBuffer();
-        if (bytes.byteLength === 0 || bytes.byteLength > IMAGE_BYTES) return undefined;
+        if (Number(response.headers.get("content-length") ?? 0) > IMAGE_BYTES) return undefined;
+        const bytes = await readCapped(response, IMAGE_BYTES);
+        if (!bytes || bytes.byteLength === 0) return undefined;
         return { mediaType: type as ImageInput["mediaType"], data: Buffer.from(bytes).toString("base64") };
       } catch {
         return undefined;
@@ -110,4 +124,23 @@ export async function fetchImages(media: readonly Media[], fetcher: typeof fetch
     }),
   );
   return fetched.filter((image): image is ImageInput => image !== undefined);
+}
+
+/** The body, read until it passes `limit` bytes, when it stops; undefined then. */
+async function readCapped(response: Response, limit: number): Promise<Uint8Array | undefined> {
+  const reader = (response.body as ReadableStream<Uint8Array> | null)?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = (await reader.read()) as { done: boolean; value?: Uint8Array };
+    if (done || !value) break;
+    size += value.byteLength;
+    if (size > limit) {
+      await reader.cancel().catch(() => undefined);
+      return undefined;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
 }

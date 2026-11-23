@@ -697,6 +697,13 @@ describe("images (#110)", () => {
     expect(fetchImage).not.toHaveBeenCalled();
   });
 
+  it("keeps the images when it asks again for words", async () => {
+    const { send, requests } = claude({ fetchImage: fetcher(), answers: ["[diam]", "Itu screenshot error."] });
+    await send({ content: `<@${IDS.bot}>`, attachments: [png] });
+    expect(requests).toHaveLength(2);
+    expect(requests[1]?.turns.at(-1)?.images).toHaveLength(1);
+  });
+
   it("sends no image to another provider, only the placeholder", async () => {
     const fetchImage = fetcher();
     const { send, requests } = setup({ fetchImage });

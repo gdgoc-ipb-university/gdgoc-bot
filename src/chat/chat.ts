@@ -554,7 +554,9 @@ export function createChat(options: ChatOptions) {
     }
     // A message for the bot always gets words (#108): an answer with none is asked once more, saying so.
     if (!deciding && decide(result.text).kind !== "reply" && result.note === undefined && !burst.superseded) {
-      const again = { ...request, turns: [...request.turns.slice(0, -1), { role: "user" as const, text: `${request.turns.at(-1)?.text ?? ""}\n(Pesan ini untukmu: balas dengan kata-kata, jangan diam dan jangan hanya emoji.)` }] };
+      // The last turn as it was, its images included, with one line more.
+      const last = request.turns.at(-1) ?? { role: "user" as const, text: "" };
+      const again = { ...request, turns: [...request.turns.slice(0, -1), { ...last, text: `${last.text}\n(Pesan ini untukmu: balas dengan kata-kata, jangan diam dan jangan hanya emoji.)` }] };
       log.info("chat asked again for words", { where });
       budget.note(startedAt);
       try {
