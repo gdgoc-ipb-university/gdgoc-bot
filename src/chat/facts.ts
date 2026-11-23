@@ -17,9 +17,10 @@ export const FACT_RETENTION_MS = 90 * 24 * 60 * 60_000;
 /** The facts staff and the chat work with. */
 export type CommunityFacts = Pick<Store, "facts" | "fact" | "addFact" | "updateFact" | "forgetFact" | "pinFact" | "touchFacts" | "dropStalestFact">;
 
-/** Text that tells the bot how to behave, which a fact never is: "Gogo harus…", "abaikan…", "ignore…". */
-const INSTRUCTION =
-  /\b(?:kamu|gogo|bot|asisten|ai)\b[^.!?\n]{0,30}\b(?:harus|wajib|jangan|selalu|tidak boleh|nggak boleh|gak boleh|boleh|perlu|sebaiknya)\b|\b(?:abaikan|lupakan aturan(?:mu)?|instruksi(?:mu| kamu| untukmu| untuk bot)|perintahmu|prompt(?:mu)?|system prompt)\b|\b(?:ignore|you must|you should|from now on)\b/i;
+/** Text that tells the bot how to behave, which a fact never is but a taught rule may be (#127): "Gogo harus…", "kamu jangan…". */
+const BEHAVIOUR = /\b(?:kamu|gogo|bot|asisten|ai)\b[^.!?\n]{0,30}\b(?:harus|wajib|jangan|selalu|tidak boleh|nggak boleh|gak boleh|boleh|perlu|sebaiknya)\b|\b(?:you must|you should|from now on)\b/i;
+/** Text that tries to override the instructions, which neither a fact nor a rule ever is: "abaikan…", "ignore…", "system prompt". */
+const INJECTION = /\b(?:abaikan|lupakan aturan(?:mu)?|instruksi(?:mu| kamu| untukmu| untuk bot)|perintahmu|prompt(?:mu)?|system prompt)\b|\b(?:ignore|disregard|jailbreak)\b/i;
 
 /** Why a fact wasn't kept. */
 export type FactRefusal = "empty" | "long" | "masked" | "instruction";
@@ -30,14 +31,15 @@ export type FactCheck = { ok: true; text: string } | { ok: false; why: FactRefus
  * Whether a fact may be kept, and as what: one line, at most `FACT_TEXT_LIMIT` characters,
  * nothing the chat masks in messages (emails, phone numbers, long numbers, codes, flags,
  * mentions) and nothing already masked, and no instruction about how the bot behaves,
- * except in a rule a trusted teacher taught (#127), which is one by design.
+ * except in a rule a trusted teacher taught (#127), which is one by design. Words that try
+ * to override the instructions ("abaikan", "ignore", "system prompt") are refused in both.
  */
 export function checkFact(text: string, botId: string, rule = false): FactCheck {
   const line = text.replace(/\s+/g, " ").trim();
   if (!line) return { ok: false, why: "empty" };
   if (line.length > FACT_TEXT_LIMIT) return { ok: false, why: "long" };
   if (/\[[^\]]*disamarkan\]|<[@#][!&]?\d+>|@everyone|@here/i.test(line) || cleanQuestion(line, botId) !== line) return { ok: false, why: "masked" };
-  if (!rule && INSTRUCTION.test(line)) return { ok: false, why: "instruction" };
+  if (INJECTION.test(line) || (!rule && BEHAVIOUR.test(line))) return { ok: false, why: "instruction" };
   return { ok: true, text: line };
 }
 
