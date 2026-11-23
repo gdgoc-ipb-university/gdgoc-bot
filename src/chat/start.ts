@@ -1,6 +1,7 @@
 import { DiscordAPIError, Events, RESTJSONErrorCodes, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
 import type { MemberNotes } from "../commands/memori.ts";
+import type { CommunityFacts } from "./facts.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
 import { createAnthropic, type AnthropicWatch } from "./anthropic.ts";
@@ -33,6 +34,8 @@ export interface RunningChat {
   notes: MemberNotes | undefined;
   /** Whether the chat writes new notes: only with Anthropic, whose tool writes them. */
   keepsNotes: boolean;
+  /** The community facts, for staff's /ingatan (#118). */
+  facts: CommunityFacts;
   stop(): void;
 }
 
@@ -102,6 +105,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     status: () => chat.status(),
     notes: config.provider === "anthropic" || store.noteOwners().length > 0 ? chat.notes : undefined,
     keepsNotes: config.provider === "anthropic",
+    facts: chat.facts,
     stop() {
       chat.stop();
       clearInterval(timer);

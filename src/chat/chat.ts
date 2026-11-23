@@ -12,6 +12,7 @@ import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
+import { FACT_RETENTION_MS, type CommunityFacts } from "./facts.ts";
 import { BARE_MENTION, OWN_MESSAGE, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
@@ -765,6 +766,8 @@ export function createChat(options: ChatOptions) {
         if (deleted > 0) log.debug("chat memory purged", { deleted });
         const notes = store.purgeNotes(at - NOTE_RETENTION_MS);
         if (notes > 0) log.info("member notes purged", { notes });
+        const facts = store.purgeFacts(at - FACT_RETENTION_MS);
+        if (facts > 0) log.info("community facts purged", { facts });
       } catch (error) {
         // Tried again on the next tick; meanwhile expired exchanges are still never sent.
         log.error("could not purge the chat's memory", { error });
@@ -772,6 +775,9 @@ export function createChat(options: ChatOptions) {
     },
 
     status: (): ChatReport => ({ ...budget.status(now()), lastModel }),
+
+    /** The community facts, for /ingatan (#118). */
+    facts: store as CommunityFacts,
 
     /** The notes for /memori: a change there drops any note a request already in flight would write. */
     notes: {

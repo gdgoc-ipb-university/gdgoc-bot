@@ -92,6 +92,8 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
       wakeAnnouncements: () => announcements?.wake(),
       notes: chat?.notes,
       keepsNotes: chat?.keepsNotes,
+      facts: chat?.facts,
+      botId: () => client.user?.id ?? "",
       status: () => ({
         health: readHealth(client, startedAt),
         chat: chat && config.chat && { provider: config.chat.provider, ...chat.status() },

@@ -371,3 +371,35 @@ describe("member notes (#100)", () => {
     store.close();
   });
 });
+
+describe("community facts (#118)", () => {
+  const at = Date.parse("2026-11-23T10:00:00Z");
+
+  it("adds, updates, pins, touches and forgets a fact, with no author", () => {
+    const store = openStore(":memory:");
+    const id = store.addFact({ text: "Ngumpul tiap Jumat malam di #general.", topic: "kebiasaan", source: "member" }, at);
+    expect(store.fact(id)).toEqual({ id, text: "Ngumpul tiap Jumat malam di #general.", topic: "kebiasaan", source: "member", createdAt: at, lastUsedAt: at, pinned: false });
+    expect(store.updateFact(id, { text: "Ngumpul tiap Jumat malam.", topic: "kebiasaan", source: "staff" }, at + 1)).toBe(true);
+    expect(store.pinFact(id, true)).toBe(true);
+    store.touchFacts([id], at + 2);
+    expect(store.fact(id)).toMatchObject({ text: "Ngumpul tiap Jumat malam.", source: "staff", lastUsedAt: at + 2, pinned: true });
+    expect(store.forgetFact(id)).toBe(true);
+    expect(store.facts()).toEqual([]);
+    store.close();
+  });
+
+  it("purges unpinned facts unused since the cutoff, and drops the stalest unpinned one for room", () => {
+    const store = openStore(":memory:");
+    const old = store.addFact({ text: "Lama.", topic: "a", source: "member" }, at);
+    const kept = store.addFact({ text: "Disematkan.", topic: "a", source: "staff" }, at);
+    store.pinFact(kept, true);
+    const fresh = store.addFact({ text: "Baru.", topic: "a", source: "member" }, at + 10);
+    expect(store.purgeFacts(at + 5)).toBe(1);
+    expect(store.fact(old)).toBeUndefined();
+    expect(store.dropStalestFact()).toBe(true);
+    expect(store.fact(fresh)).toBeUndefined();
+    expect(store.dropStalestFact()).toBe(false);
+    expect(store.facts().map((fact) => fact.id)).toEqual([kept]);
+    store.close();
+  });
+});
