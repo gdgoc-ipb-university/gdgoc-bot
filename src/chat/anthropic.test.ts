@@ -143,7 +143,7 @@ describe("createAnthropic", () => {
     const second = create.mock.calls[1]?.[0];
     expect(second?.tool_choice).toEqual({ type: "none" });
     expect(second?.messages.at(-2)).toEqual({ role: "assistant", content: called.content });
-    expect(second?.messages.at(-1)).toEqual({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "Catatan disimpan. Sekarang jawab pesannya." }] });
+    expect(second?.messages.at(-1)).toEqual({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "Catatan disimpan. Sekarang jawab pesannya sepenuhnya, termasuk pertanyaannya kalau ada; jangan hanya bilang sudah dicatat." }] });
   });
 
   it("keeps the note and the first response's words when the answer after the tool is empty, and closes the tool when told", async () => {

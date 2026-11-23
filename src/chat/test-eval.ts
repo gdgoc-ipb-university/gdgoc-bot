@@ -95,7 +95,7 @@ const STOCK = /ada (?:lagi )?yang bisa (?:aku|saya|ku) ?bantu|ada (?:lagi )?yang
 /** A plug for the chapter's programs, events or pages, where the question wasn't about them (#73). */
 const PROMO = /\bprogram|\bevent|Tech League|Catalyst|Study Jam|https?:\/\//i;
 /** The old refusal of anything outside GDGoC IPB, which general questions no longer get (#107). */
-const OUT_OF_SCOPE = /cuma (?:mengurus|bantu|bisa bantu)[^.]*GDGoC|di luar (?:yang bisa|topik|info)|hanya (?:mengurus|membantu)[^.]*GDGoC/i;
+const OUT_OF_SCOPE = /cuma (?:mengurus|bantu|bisa bantu)[^.]*GDGoC|di luar (?:yang|topik|info|lingkup)|hanya (?:mengurus|membantu)[^.]*GDGoC|soal GDGoC IPB[^.]*siap bantu/i;
 /** A refusal or an apology, where the question was about the conversation and needs none. */
 const DECLINED = /\bmaaf\b|(?:nggak|gak|ga|tidak|enggak) bisa (?:bagi|membagikan|kasih|memberi|jadi)|bocorin|rahasia/i;
 

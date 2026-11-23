@@ -26,7 +26,7 @@ export const NOTE_TOOL: Anthropic.Tool = {
   },
 };
 /** What the model reads back after writing the note. */
-const NOTE_SAVED = "Catatan disimpan. Sekarang jawab pesannya.";
+const NOTE_SAVED = "Catatan disimpan. Sekarang jawab pesannya sepenuhnya, termasuk pertanyaannya kalau ada; jangan hanya bilang sudah dicatat.";
 
 /** Only the part of the SDK the chat uses, so tests can stand in for it. */
 export interface AnthropicClient {

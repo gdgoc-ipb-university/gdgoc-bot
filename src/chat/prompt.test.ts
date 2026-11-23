@@ -241,7 +241,8 @@ describe("buildRequest", () => {
     const { system } = buildRequest(INPUT);
     for (const rule of [
       "Soal GDGoC IPB, yaitu program, event, Tech League, Catalyst, tugas, aturan, biaya, tanggal, pengurus, dan cara bergabung, jawab hanya dari PENGETAHUAN dan DATA SITUS di bawah",
-      "Pertanyaan umum di luar GDGoC IPB, misalnya matematika, teknologi, pemrograman, belajar, atau hal sehari-hari, jawab dari pengetahuanmu sendiri",
+      "Pertanyaan dan permintaan umum di luar GDGoC IPB, misalnya matematika, teknologi, pemrograman, belajar, menulis (caption, ringkasan, terjemahan, ide), atau hal sehari-hari, kerjakan dari pengetahuanmu sendiri",
+      "Jangan menolaknya dengan alasan bukan soal GDGoC IPB.",
       "Jangan menulis tautan di jawaban umum, dan jangan pernah mengarang tautan.",
       "bilang bahwa kamu tidak bisa membuka internet dan infomu mungkin sudah tidak terbaru",
       "PR dan tugas sekolah atau kuliah dijawab seperti pertanyaan umum lain",
