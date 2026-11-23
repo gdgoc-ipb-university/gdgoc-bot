@@ -45,6 +45,7 @@ Aldio said: "Remove the gogo bot delay" and "The model could decide whether the 
   - Per-minute windows: 6 per person, 12 per channel, 30 in all.
   - It counts neither against `CHAT_DAILY_LIMIT` nor against the 20 a day per person, so chatter can't make the bot deaf for the day.
   - Full answers without a mention keep their quarter of `CHAT_DAILY_LIMIT`, with windows of 5 a minute per person and 3 a minute per channel.
+- **Memory after a restart.** The first message the bot sees in a channel or thread after it starts fills that channel's memory with the 20 messages before it from the past 24 hours, read from Discord once. They are masked and kept in memory only, like what it reads.
 - What the rest of ADR 0007 says stands: display names, masking, the buffer in memory only, and `CHAT_FOLLOW`.
 
 ## Consequences

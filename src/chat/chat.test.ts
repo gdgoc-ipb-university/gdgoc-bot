@@ -4,7 +4,7 @@ import { createLogger } from "../log.ts";
 import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
-import { CHAT_TEXT, HISTORY_TURNS, MEMORY_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, HISTORY_TURNS, MEMORY_MS, REFILL_LIMIT, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { WIB, nextQuotaDay } from "./limits.ts";
 import { BARE_MENTION } from "./prompt.ts";
@@ -279,6 +279,38 @@ describe("reading its channels", () => {
     expect(requests[0]?.turns.map((turn) => turn.role)).toEqual(["user", "model", "user"]);
     expect(requests[0]?.turns[0]?.text).toBe('<pesan dari="Rina">\nCatalyst kapan?\n</pesan>');
     expect(requests[0]?.turns[2]?.text).toMatch(/^<pesan dari="Rina" jam="[\d.]+">\noh oke\n<\/pesan>\n<pesan dari="Budi Santoso" sekarang="ya">/);
+  });
+
+  it("after a start, reads the channel's last messages from Discord once, and sees the question it missed", async () => {
+    const { send, requests, now, entries } = setup({ reads: true, answers: ["Daring, 17 Januari 2027."] });
+    const earlier = [
+      fakeMessage({ content: "eh gogo, final tech league online atau offline?", mention: false, at: now() - 60_000 }).message,
+      fakeMessage({ content: "beep", mention: false, author: { id: "999999999999999994", bot: true }, at: now() - 50_000 }).message,
+      fakeMessage({ content: "kemarin lusa", mention: false, author: { id: IDS.other }, at: now() - MEMORY_MS - 1 }).message,
+    ];
+    const first = await send({ content: `<@${IDS.bot}> jawab dong chat gua sebelumnya`, earlier });
+    expect(said(first)).toEqual(["Daring, 17 Januari 2027."]);
+    expect(first.channel.messages?.fetch).toHaveBeenCalledWith({ limit: REFILL_LIMIT, before: first.raw.id });
+    const sent = requests[0]?.turns.map((turn) => turn.text).join("\n") ?? "";
+    expect(sent).toContain("eh gogo, final tech league online atau offline?");
+    expect(sent).not.toContain("beep");
+    expect(sent).not.toContain("kemarin lusa");
+    expect(entries().find((entry) => entry.msg === "chat read the channel's last messages")).toMatchObject({ kept: 1 });
+
+    const second = await send({ content: `<@${IDS.bot}> makasih`, earlier: [] });
+    expect(second.channel.messages?.fetch).not.toHaveBeenCalled();
+  });
+
+  it("goes on without the channel's last messages when Discord won't give them, and never reads a DM's", async () => {
+    const { send, entries } = setup({ reads: true, config: { dms: true } });
+    expect(said(await send({ earlier: new Error("Missing Access") }))).toHaveLength(1);
+    expect(entries().find((entry) => entry.msg === "could not read the channel's last messages")).toBeDefined();
+    const dm = await send({ dm: true, mention: false, content: "halo", earlier: [] });
+    expect(dm.channel.messages?.fetch).not.toHaveBeenCalled();
+
+    const deaf = setup();
+    const fake = await deaf.send({ earlier: [] });
+    expect(fake.channel.messages?.fetch).not.toHaveBeenCalled();
   });
 
   it("leaves out other bots, its own post with nothing before it, DMs, and everything without the intent", async () => {
