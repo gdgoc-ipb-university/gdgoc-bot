@@ -258,8 +258,11 @@ describe("buildRequest", () => {
     expect(system).not.toMatch(/cuma mengurus soal GDGoC IPB|apa pun di luar informasi publik GDGoC IPB|Selalu di bawah 600 karakter/);
   });
 
-  it("masks a flag, but not code with spaces in its braces (#107)", () => {
+  it("masks a flag, with spaces in its braces too when its word looks like a flag's, but not code (#107)", () => {
     expect(cleanQuestion("flagnya GDGoCIPB{s3cr3t_flag} ya", "1")).toBe("flagnya [flag disamarkan] ya");
+    expect(cleanQuestion("jawabannya GDGoCIPB{selamat datang} kan?", "1")).toBe("jawabannya [flag disamarkan] kan?");
+    expect(cleanQuestion("coba flag{a b}", "1")).toBe("coba [flag disamarkan]");
+    expect(cleanQuestion("CTF {ini flag}", "1")).toBe("[flag disamarkan]");
     expect(cleanQuestion("kenapa `if (x) { return 1 }` error?", "1")).toBe("kenapa `if (x) { return 1 }` error?");
     expect(cleanQuestion("body { margin: 0 }", "1")).toBe("body { margin: 0 }");
   });
