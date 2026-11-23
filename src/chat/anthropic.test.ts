@@ -17,8 +17,9 @@ const REQUEST: ModelRequest = {
 
 /** A stand-in for the SDK's client: the request it got, and the answer or the error it gives. */
 function setup(result: Partial<Anthropic.Message> | Error, options: Partial<AnthropicOptions> = {}) {
-  const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming): Promise<Anthropic.Message> => {
+  const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<Anthropic.Message> => {
     void body;
+    void options;
     if (result instanceof Error) throw result;
     return message(result);
   });
@@ -96,6 +97,18 @@ describe("createAnthropic", () => {
     const { model, create } = setup({});
     await model.answer({ ...REQUEST, brief: true });
     expect(create.mock.calls[0]?.[0]).toMatchObject({ max_tokens: BRIEF_MAX_TOKENS, thinking: { type: "disabled" }, output_config: { effort: "low" } });
+  });
+
+  it("passes the chat's signal on, and a request it cancels is no incident", async () => {
+    const controller = new AbortController();
+    const { model, create } = setup({});
+    await model.answer(REQUEST, { signal: controller.signal });
+    expect(create.mock.calls[0]?.[1]).toEqual({ signal: controller.signal });
+
+    const watch = { failed: vi.fn(), answered: vi.fn() };
+    const cancelled = setup(new Anthropic.APIUserAbortError(), { watch });
+    await expect(cancelled.model.answer(REQUEST, { signal: controller.signal })).rejects.toBeInstanceOf(ModelError);
+    expect(watch.failed).not.toHaveBeenCalled();
   });
 
   it("answers with the text blocks only, the stop reason, the model and the tokens", async () => {

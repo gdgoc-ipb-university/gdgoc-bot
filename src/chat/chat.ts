@@ -17,6 +17,15 @@ export const MEMORY_MS = 24 * 60 * 60_000;
 export const HISTORY_TURNS = 12;
 /** After a start, the messages a channel's memory is filled with from Discord, once (#92). */
 export const REFILL_LIMIT = 20;
+/**
+ * Discord sends a typing event about every 8 to 10 seconds while someone types, and none when
+ * they stop; this long after the last one, they have stopped (#92).
+ */
+export const TYPING_STALE_MS = 10_000;
+/** The longest a reply waits for its writer to finish typing, from their message. */
+export const HOLD_CAP_MS = 20_000;
+/** Discord shows the bot's typing indicator for about 10 seconds; it is sent again this often while the bot composes. */
+export const TYPING_REPEAT_MS = 8_000;
 
 /** What /status shows of the chat: the day's use, and the model that last answered since the start. */
 export interface ChatReport extends ChatStatus {
@@ -56,6 +65,24 @@ export interface ChatOptions {
 type Where = "channel" | "thread" | "dm";
 
 /**
+ * The messages one writer sent the bot in a row in one place, answered together: a new one
+ * before the answer is posted cancels the draft, and the answer covers all of them (#92).
+ */
+interface Burst {
+  questions: string[];
+  ids: string[];
+  /** One of them mentions the bot, replies to it or is a DM. */
+  addressed: boolean;
+  controller: AbortController;
+  /** A later message took over. */
+  superseded: boolean;
+  /** Past waiting, it is being posted: a later message starts its own. */
+  posting: boolean;
+  /** Ends a wait for the writer early, when a later message takes over. */
+  wake?: () => void;
+}
+
+/**
  * Answers a message that mentions the bot or replies to it in an allowed channel, or a DM
  * when DMs are allowed. Reading its channels, it also decides on every other message there
  * that isn't plainly for someone else: a triage request lets the model reply, react or stay
@@ -76,6 +103,11 @@ export function createChat(options: ChatOptions) {
   let lastModel: string | undefined;
   /** Channels and threads whose last messages were read from Discord since the start, or are being read. */
   const refilled = new Map<string, Promise<void>>();
+  /** When each writer last started typing in each place, from Discord's typing events; in memory only, never sent. */
+  const typed = new Map<string, number>();
+  /** The burst being answered per place and writer. */
+  const bursts = new Map<string, Burst>();
+  const keyOf = (channelId: string, userId: string) => `${channelId}:${userId}`;
 
   /** Keeps a message from a chat channel or thread, the bot's own included, to follow the conversation. */
   function observe(message: Message, where: Where | undefined): boolean {
@@ -190,7 +222,7 @@ export function createChat(options: ChatOptions) {
    * Asks the model whether a message without a mention is for the bot (#92), quietly: nobody
    * asked, so nobody hears of a limit or a failure. Only `reply` goes on to a full answer.
    */
-  async function triage(message: Message, where: Where, startedAt: number, question: string): Promise<Decision | undefined> {
+  async function triage(message: Message, where: Where, startedAt: number, question: string, burst: Burst): Promise<Decision | undefined> {
     if (!triages.take(message.author.id, message.channelId, startedAt)) {
       log.info("chat let a message pass", { where, why: "triage" });
       return undefined;
@@ -210,8 +242,9 @@ export function createChat(options: ChatOptions) {
     });
     let result: ModelAnswer;
     try {
-      result = await model.answer(request);
+      result = await model.answer(request, { signal: burst.controller.signal });
     } catch (error) {
+      if (burst.superseded) return undefined;
       if (!(error instanceof ModelError)) throw error;
       log.warn("the model did not triage", { where, kind: error.kind, status: error.status, error });
       if (error.kind === "quota") budget.rest(error, now());
@@ -222,21 +255,22 @@ export function createChat(options: ChatOptions) {
     return decision;
   }
 
-  /** Answers a message for the bot, or one without a mention that triage judged is for it. */
-  async function answer(message: Message, where: Where, unprompted: boolean): Promise<void> {
+  /**
+   * Answers a message for the bot, or one without a mention that triage judged is for it,
+   * with the writer's earlier messages of the burst in front.
+   */
+  async function answer(message: Message, where: Where, burst: Burst): Promise<void> {
     const startedAt = now();
     const name = message.client.user.displayName;
-    // A mention alone still asks something: what they wrote before, or just hello.
-    const question = cleanQuestion(message.content, message.client.user.id) || BARE_MENTION;
+    const unprompted = !burst.addressed;
+    const question = burst.questions.join("\n");
     // In a DM every message is for the bot and gets words; in a channel the model's first line decides.
     const deciding: Deciding | undefined = unprompted ? "unprompted" : where === "dm" ? undefined : "addressed";
 
     if (unprompted) {
-      const decision = await triage(message, where, startedAt, question);
-      if (!decision || decision.kind !== "reply") {
-        if (decision) await act(message, where, decision, { triage: true });
-        return;
-      }
+      const decision = await triage(message, where, startedAt, question, burst);
+      if (!decision || burst.superseded) return;
+      if (decision.kind !== "reply") return act(message, where, decision, { triage: true });
       // Quietly: nobody asked, so nobody is told to slow down or that the bot rests.
       if (!perPerson.allows(message.author.id, startedAt)) {
         log.info("chat let a message pass", { where, why: "person" });
@@ -252,14 +286,15 @@ export function createChat(options: ChatOptions) {
         return;
       }
       perPerson.count(message.author.id, startedAt);
-      if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
-      return ask(message, where, startedAt, question, deciding);
+      return ask(message, where, startedAt, question, deciding, burst);
     }
 
+    // A mention alone asks for nothing new: over a limit it stays quiet rather than say so.
+    const bare = question === BARE_MENTION;
     const allowance = limits.take(message.author.id, message.channelId, startedAt);
     if (!allowance.ok) {
-      log.info("chat limited", { where, scope: allowance.scope, notified: allowance.notify });
-      if (allowance.notify) await reply(message, allowance.scope === "person" ? CHAT_TEXT.slowDown : CHAT_TEXT.busy);
+      log.info("chat limited", { where, scope: allowance.scope, notified: allowance.notify && !bare });
+      if (allowance.notify && !bare) await reply(message, allowance.scope === "person" ? CHAT_TEXT.slowDown : CHAT_TEXT.busy);
       return;
     }
     if (!perPerson.allows(message.author.id, startedAt)) {
@@ -276,8 +311,45 @@ export function createChat(options: ChatOptions) {
     }
 
     perPerson.count(message.author.id, startedAt);
-    if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
-    return ask(message, where, startedAt, question, deciding);
+    return ask(message, where, startedAt, question, deciding, burst);
+  }
+
+  /**
+   * Shows the bot typing while it composes a reply it will post, again every
+   * `TYPING_REPEAT_MS`, until the returned function stops it. Never while it only decides.
+   */
+  function showTyping(message: Message): () => void {
+    if (!("sendTyping" in message.channel)) return () => undefined;
+    const { channel } = message;
+    const send = () => void channel.sendTyping().catch(() => undefined);
+    send();
+    const timer = setInterval(send, TYPING_REPEAT_MS);
+    timer.unref();
+    return () => clearInterval(timer);
+  }
+
+  /**
+   * Waits while the writer is still typing after their message: until `TYPING_STALE_MS`
+   * after their last typing event, at most `HOLD_CAP_MS` after the message. False when a later
+   * message of theirs took over, so this draft is dropped.
+   */
+  async function settle(message: Message, burst: Burst, startedAt: number): Promise<boolean> {
+    for (;;) {
+      if (burst.superseded) return false;
+      const last = typed.get(keyOf(message.channelId, message.author.id));
+      const at = now();
+      if (last === undefined || last <= message.createdTimestamp || at - last >= TYPING_STALE_MS || at - startedAt >= HOLD_CAP_MS) break;
+      const until = Math.min(last + TYPING_STALE_MS, startedAt + HOLD_CAP_MS);
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, until - at);
+        burst.wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+    burst.posting = true;
+    return true;
   }
 
   /** An emoji or silence, as the model chose; a reply is posted by `ask`. */
@@ -290,12 +362,21 @@ export function createChat(options: ChatOptions) {
     log.info("chat reacted", { where, emoji: decision.emoji, ...logged });
   }
 
-  async function ask(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined): Promise<void> {
+  async function ask(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst): Promise<void> {
+    const stopTyping = showTyping(message);
+    try {
+      await compose(message, where, startedAt, question, deciding, burst);
+    } finally {
+      stopTyping();
+    }
+  }
+
+  async function compose(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst): Promise<void> {
     const followed = deciding === "unprompted" ? true : undefined;
     const name = message.client.user.displayName;
     const conversation = message.channelId;
-    // What the channel said lately, when the bot reads it; the stored exchanges from before that.
-    const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => other.id !== message.id);
+    // What the channel said lately, when the bot reads it, but the burst it answers; the stored exchanges from before that.
+    const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => !burst.ids.includes(other.id));
     const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
     const said = [...turns.map((turn) => turn.answer), ...seen.filter((other) => other.self).map((other) => other.text)];
     const [site, repliedTo, named] = await Promise.all([
@@ -326,9 +407,11 @@ export function createChat(options: ChatOptions) {
 
     let result: ModelAnswer;
     try {
-      result = await model.answer(request);
+      result = await model.answer(request, { signal: burst.controller.signal });
       lastModel = result.model ?? config.models[0];
     } catch (error) {
+      // A later message of theirs took over: its answer covers this one.
+      if (burst.superseded) return;
       if (!(error instanceof ModelError)) throw error;
       log.warn("the model did not answer", { where, followed, kind: error.kind, status: error.status, error });
       if (error.kind === "quota") {
@@ -345,6 +428,8 @@ export function createChat(options: ChatOptions) {
     // In a channel the model decided first: a reply, an emoji, or silence, which is never posted.
     const usage = { model: result.model, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
     const decision = deciding ? decide(result.text) : { kind: "reply" as const, text: result.text };
+    if (burst.superseded) return;
+    // An emoji goes at once; words wait until the writer has finished.
     if (decision.kind !== "reply") return act(message, where, decision, { followed, ...usage });
 
     // An answer cut by the token limit says so, rather than stop mid-sentence without a sign.
@@ -355,6 +440,10 @@ export function createChat(options: ChatOptions) {
       return;
     }
     const text = cleaned ?? CHAT_TEXT.blocked;
+    if (!(await settle(message, burst, startedAt))) {
+      log.info("chat dropped a draft", { where, followed, why: "next message" });
+      return;
+    }
     await reply(message, text);
     try {
       store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
@@ -393,13 +482,40 @@ export function createChat(options: ChatOptions) {
         log.debug("chat let a message pass", { where, why: "elsewhere" });
         return;
       }
+      // A message before the last one's answer is posted joins it: that draft is dropped, and one answer covers both.
+      const key = keyOf(message.channelId, message.author.id);
+      const before = bursts.get(key);
+      const joins = before !== undefined && !before.posting;
+      if (joins) {
+        before.superseded = true;
+        before.controller.abort();
+        before.wake?.();
+      }
+      // A mention alone still asks something: what they wrote before, or just hello.
+      const question = cleanQuestion(message.content, message.client.user.id) || BARE_MENTION;
+      const burst: Burst = {
+        questions: [...(joins ? before.questions : []), question],
+        ids: [...(joins ? before.ids : []), message.id],
+        addressed: forBot || (joins && before.addressed),
+        controller: new AbortController(),
+        superseded: false,
+        posting: false,
+      };
+      bursts.set(key, burst);
       try {
-        await answer(message, where, !forBot);
+        await answer(message, where, burst);
       } catch (error) {
         log.error("chat failed", { where, followed: forBot ? undefined : true, error });
         // Nobody asked a message without a mention, so nobody hears of its failure.
-        if (forBot) await reply(message, CHAT_TEXT.failed).catch(() => undefined);
+        if (forBot && !burst.superseded) await reply(message, CHAT_TEXT.failed).catch(() => undefined);
+      } finally {
+        if (bursts.get(key) === burst) bursts.delete(key);
       }
+    },
+
+    /** Someone started typing, as Discord tells it: kept per place and writer, in memory only, for `settle`. */
+    typing(channelId: string, userId: string, at: number): void {
+      typed.set(keyOf(channelId, userId), at);
     },
 
     /** An edited message in a chat channel, as Discord sends it. */
@@ -418,6 +534,7 @@ export function createChat(options: ChatOptions) {
       limits.sweep(at);
       follows.sweep(at);
       triages.sweep(at);
+      for (const [key, typedAt] of typed) if (typedAt < at - TYPING_STALE_MS) typed.delete(key);
       buffer.purge(at - MEMORY_MS);
       try {
         const deleted = store.purgeChatTurns(at - MEMORY_MS);

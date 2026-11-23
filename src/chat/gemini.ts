@@ -7,7 +7,8 @@ import type { ModelRequest } from "./prompt.ts";
  * and errors name what went wrong, never the key, the request or Google's message.
  */
 export interface ChatModel {
-  answer(request: ModelRequest): Promise<ModelAnswer>;
+  /** `signal` cancels a request whose answer is no longer wanted, where the provider allows (#92). */
+  answer(request: ModelRequest, options?: { signal?: AbortSignal }): Promise<ModelAnswer>;
 }
 
 export interface ModelAnswer {

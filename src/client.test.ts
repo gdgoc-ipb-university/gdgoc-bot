@@ -7,8 +7,8 @@ describe("createClient", () => {
   it("asks for the three intents and no privileged one", async () => {
     const client = createClient();
     try {
-      expect(new IntentsBitField(INTENTS).toArray()).toEqual(["Guilds", "GuildMessages", "DirectMessages"]);
-      expect(client.options.intents.toArray()).toEqual(["Guilds", "GuildMessages", "DirectMessages"]);
+      expect(new IntentsBitField(INTENTS).toArray()).toEqual(["Guilds", "GuildMessages", "GuildMessageTyping", "DirectMessages", "DirectMessageTyping"]);
+      expect(client.options.intents.toArray()).toEqual(["Guilds", "GuildMessages", "GuildMessageTyping", "DirectMessages", "DirectMessageTyping"]);
       expect(client.options.allowedMentions).toEqual({ parse: [] });
     } finally {
       await client.destroy();
@@ -20,7 +20,7 @@ describe("the Message Content intent", () => {
   it("is asked for only when told", async () => {
     const client = createClient({ messageContent: true });
     try {
-      expect(client.options.intents.toArray()).toEqual(["Guilds", "GuildMessages", "DirectMessages", "MessageContent"]);
+      expect(client.options.intents.toArray()).toEqual(["Guilds", "GuildMessages", "GuildMessageTyping", "DirectMessages", "DirectMessageTyping", "MessageContent"]);
     } finally {
       await client.destroy();
     }
