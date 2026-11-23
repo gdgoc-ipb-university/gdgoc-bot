@@ -9,6 +9,7 @@ import { fetchImages, mediaOf, withPlaceholders, type Media } from "./media.ts";
 import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, type Decision, type Triaged } from "./attention.ts";
 import { ANNOUNCEMENT_LENGTH, asksForQuiet, createChime } from "./chime.ts";
 import { isEnglish } from "./language.ts";
+import type { PublicChannel } from "./channels.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
@@ -109,6 +110,8 @@ export interface ChatOptions {
   fetchImage?: typeof fetch;
   /** `STAFF_ROLE_IDS`: their facts, like those of anyone with Manage Server, are trusted (#118). */
   staffRoleIds?: readonly string[];
+  /** The server's public channels as they are now (#128); unset, none are named. */
+  channels?: () => readonly PublicChannel[];
   /** Told of each change the chat makes to the community memory, for the memory log channel (#118). */
   factChanged?: (change: NonNullable<Applied["changed"]>) => void;
 }
@@ -631,10 +634,12 @@ export function createChat(options: ChatOptions) {
     const teacher = teacherOf(message, where);
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
     const context = seen.map((other) => sayIt(other, seen, named));
+    const channels = options.channels?.();
     const request = buildRequest({
       name,
       siteUrl,
       knowledge,
+      channels,
       site,
       now: startedAt,
       history,
@@ -722,7 +727,7 @@ export function createChat(options: ChatOptions) {
 
     // An answer cut by the token limit says so, rather than stop mid-sentence without a sign.
     const raw = result.finishReason === "MAX_TOKENS" ? `${decision.text}…` : decision.text;
-    const cleaned = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site));
+    const cleaned = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site, channels));
     // Nothing left after cleaning: an emoji for a message without a mention, the short refusal otherwise.
     if (!cleaned && deciding === "chime") return act(message, where, { kind: "silent", why: "empty" }, { chime: true, ...usage });
     if (!cleaned && followed) return act(message, where, { kind: "react", emoji: "👋" }, { followed, why: "empty", ...usage });
@@ -966,6 +971,7 @@ export function createChat(options: ChatOptions) {
             name: bot.name,
             siteUrl,
             knowledge,
+            channels: options.channels?.(),
             site: undefined,
             now: at,
             reads,

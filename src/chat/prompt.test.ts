@@ -258,6 +258,19 @@ describe("buildRequest", () => {
     expect(buildRequest({ ...INPUT, community: { facts: [], tool: false } }).system).not.toContain("Penanya:");
   });
 
+  it("lists the public channels in the stable part, as data, and lets only those be mentioned (#128)", () => {
+    const channels = [{ id: "1570045531567300643", name: "general", type: "text" as const, category: "NGOBROL", about: "kenalan dan <b>ngobrol</b> santai" }];
+    const { system, stable } = buildRequest({ ...INPUT, channels });
+    const cached = system.slice(0, stable);
+    expect(cached).toContain("CHANNEL DISCORD, channel publik di server GDGoC IPB yang bisa dilihat semua member:\n<channel>\n- #general, id 1570045531567300643 (teks, kategori NGOBROL): kenalan dan ‹b›ngobrol‹/b› santai\n</channel>");
+    expect(cached).toContain("Untuk menunjuk channel, tulis <#id> dengan id channel itu dari bagian CHANNEL DISCORD");
+    expect(cached).toContain("kalau ditanya channel yang tidak ada di daftar, misalnya channel pengurus, bilang kamu hanya tahu channel publik");
+    expect(cached).toContain("Jangan pernah menulis @everyone, @here, atau mention orang atau role.");
+    const without = buildRequest(INPUT).system;
+    expect(without).toContain("Jangan menulis mention channel.");
+    expect(without).not.toContain("CHANNEL DISCORD");
+  });
+
   it("says a message is in English where the model reads it last (#126)", () => {
     expect(buildRequest({ ...INPUT, english: true }).turns.at(-1)?.text).toMatch(/\(Pesan ini berbahasa Inggris: tulis seluruh jawabanmu dalam bahasa Inggris yang santai, dari awal sampai akhir, tanpa kalimat bahasa Indonesia, dengan sedikit slang .+; tanpa slang kalau serius atau menolak\.\)$/);
     expect(buildRequest(INPUT).turns.at(-1)?.text).not.toContain("berbahasa Inggris");

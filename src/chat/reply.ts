@@ -11,17 +11,19 @@ export const WITHHELD = "Maaf, yang itu nggak bisa aku bagikan.";
 export interface AllowedLinks {
   hosts: ReadonlySet<string>;
   links: ReadonlySet<string>;
+  /** Public channels the answer may mention as `<#id>` (#128). */
+  channels?: ReadonlySet<string>;
 }
 
 /** The site's own hosts are those of `SITE_URL` and of the knowledge's sources, such as Tech League's. */
-export function allowedLinks(siteUrl: string, knowledge: Knowledge, site: SiteData | undefined): AllowedLinks {
+export function allowedLinks(siteUrl: string, knowledge: Knowledge, site: SiteData | undefined, channels: readonly { id: string }[] = []): AllowedLinks {
   const hosts = new Set([new URL(siteUrl).host, ...knowledge.sections.map((section) => new URL(section.source).host)]);
   const given = [
     ...knowledge.links,
     ...(site?.programs.flatMap((program) => (program.url ? [program.url] : [])) ?? []),
     ...(site?.events.map((event) => event.url) ?? []),
   ];
-  return { hosts, links: new Set(given.map(normalize)) };
+  return { hosts, links: new Set(given.map(normalize)), channels: new Set(channels.map((channel) => channel.id)) };
 }
 
 function normalize(link: string): string {
@@ -60,7 +62,9 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
 /** Text outside code: no mentions or pings, only allowed links, no em dashes, tidy spacing. */
 function tidy(part: string, allowed: AllowedLinks): string {
   return part
-    .replace(/<@[!&]?\d+>|<#\d+>/g, "")
+    // People and roles never; a channel only from the public list (#128).
+    .replace(/<@[!&]?\d+>/g, "")
+    .replace(/<#(\d+)>/g, (match, id: string) => (allowed.channels?.has(id) ? match : ""))
     .replace(/@(everyone|here)\b/gi, "$1")
     // A masked link keeps its label, and its link only when allowed.
     .replace(/\[([^\]\n]+)\]\((\S+?)\)/g, (_, label: string, link: string) => (isAllowed(link, allowed) ? `[${label}](${link})` : label))
