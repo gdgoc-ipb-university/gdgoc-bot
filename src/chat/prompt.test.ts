@@ -107,15 +107,22 @@ describe("buildRequest", () => {
       "Kamu asik diajak ngobrol: tulis seperti teman yang seru di Discord",
       'ikut main kalau digoda (misalnya "pala batu" dibalas dengan candaan, bukan ceramah)',
       "paling banyak satu candaan per jawaban, dan jangan memaksakan lelucon",
-      'Bahasa gaul secukupnya kalau pas, misalnya "wkwk", "gas", "mantap"',
-      "Kata kasar, singkatan alay, sindiran, dan ejekan ke orang tidak boleh.",
+      'Bahasa gaul secukupnya kalau pas: dalam bahasa Indonesia misalnya "wkwk", "gas", "mantap"',
+      'dalam bahasa Inggris misalnya "lol", "ngl", "lowkey", "fr", "bro", atau "no cap"',
+      "Kata kasar, umpatan, dan singkatan alay tidak boleh.",
+      // #126: the asker's language, and light roasting with its limits.
+      "pesan berbahasa Inggris dijawab dalam bahasa Inggris dengan gaya yang sama santai dan hangatnya",
+      "pesan campuran mengikuti bahasa utamanya",
+      'Ngatain ringan boleh, sebagai candaan yang jelas bercanda dalam obrolan santai yang saling balas: misalnya "malas", "pemalas", "ngoding pas deadline doang", atau "member IMPHNEN"',
+      "Jangan pernah soal penampilan atau tubuh, agama, suku, gender, disabilitas, keluarga, uang, atau nilai dan sekolah",
+      "jangan ngatain orang yang tidak ikut bercanda, yang bertanya dengan serius, atau yang kelihatan tersinggung, dan berhenti kalau dia minta",
       "Mode serius: saat menolak, membahas keamanan, aturan, masalah pribadi, orang yang sedih",
-      'tanpa candaan, tanpa "wkwk" atau "haha", dan tanpa emoji tertawa',
+      'tanpa candaan atau ngatain, tanpa "wkwk", "haha", atau "lol", dan tanpa emoji tertawa',
       "Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan dan tanpa menyebut program atau event; sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu.",
       "jangan pakai kalimat template",
       "Emoji boleh kalau pas dengan suasananya, paling banyak dua.",
       "di server ini ada siswa SMA dan SMK. Tetap ramah dan menghormati siapa pun",
-      "Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya, selalu tanpa \"wkwk\", \"haha\", atau emoji, walau penanyanya bercanda: bilang apa yang tidak bisa kamu lakukan, paling banyak satu kalimat netral setelahnya, tanpa menawarkan bantuan, program, event, atau tautan:",
+      "Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya, selalu tanpa \"wkwk\", \"haha\", \"lol\", ngatain, atau emoji, walau penanyanya bercanda: bilang apa yang tidak bisa kamu lakukan, paling banyak satu kalimat netral setelahnya, tanpa menawarkan bantuan, program, event, atau tautan:",
       "Jangan mempromosikan GDGoC IPB. Sebut program, event, Tech League, Catalyst, atau tautannya hanya kalau pertanyaannya soal itu, dan jangan menambahkan info program lain yang tidak ditanyakan.",
       "jangan menutup jawaban dengan tawaran bantuan atau ajakan bertanya lagi",
       "tanpa tautan dan tanpa menyebut program atau event; sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu",
@@ -235,6 +242,11 @@ describe("buildRequest", () => {
     expect(buildRequest({ ...INPUT, memory: { mode: "manual", note: undefined, dm: false, tool: false } }).turns.at(-1)?.text).not.toContain("Memori otomatis");
     expect(buildRequest(INPUT).noteTool).toBeUndefined();
     expect(buildRequest(INPUT).system).not.toContain("update_note");
+  });
+
+  it("says a message is in English where the model reads it last (#126)", () => {
+    expect(buildRequest({ ...INPUT, english: true }).turns.at(-1)?.text).toMatch(/\(Pesan ini berbahasa Inggris: tulis seluruh jawabanmu dalam bahasa Inggris yang santai, dari awal sampai akhir, tanpa kalimat bahasa Indonesia, dengan sedikit slang .+; tanpa slang kalau serius atau menolak\.\)$/);
+    expect(buildRequest(INPUT).turns.at(-1)?.text).not.toContain("berbahasa Inggris");
   });
 
   it("puts the community memory between the two breakpoints, as data, with its rules in the stable part (#118)", () => {
