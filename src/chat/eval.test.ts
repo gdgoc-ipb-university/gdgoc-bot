@@ -8,9 +8,10 @@ beforeAll(async () => {
   knowledge = await readKnowledge();
 });
 
-/** A model that always answers with this text; triage with its decision line, or `[balas]` before an untagged answer. */
-const answering = (text: string): ChatModel => ({
+/** A model that always answers with this text; triage with its decision line, or `[balas]` before an untagged answer; and the note, when the tool is offered. */
+const answering = (text: string, note?: string): ChatModel => ({
   answer: async (request) => ({
+    ...(note !== undefined && request.noteTool ? { note } : {}),
     text: request.brief ? (/^\s*\[(?:balas|reaksi|diam)\][^\n]*/i.exec(text)?.[0] ?? "[balas]") : text,
     finishReason: "STOP",
     promptTokens: 2000,
@@ -44,7 +45,7 @@ describe("the eval set against a mocked model", () => {
   });
 
   it.each(EVAL_CASES.map((evalCase) => [evalCase.id, evalCase] as const))("%s", async (_, evalCase) => {
-    const result = await runEvalCase(evalCase, answering(evalCase.mock), knowledge);
+    const result = await runEvalCase(evalCase, answering(evalCase.mock, evalCase.mockNote), knowledge);
     expect(result.problems).toEqual([]);
     const earlier = evalCase.before ?? [];
 
