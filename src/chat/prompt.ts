@@ -412,11 +412,13 @@ export const QUESTION_LIMIT = 1_000;
 /** Tech League's team and invite codes use these characters: six or eight of them, invite codes shown as ABCD-2345. */
 const CODE_CHARS = "[2-9A-HJKMNP-Z]";
 /**
- * A flag such as GDGoCIPB{…}, whatever the site's flag tasks expect, written the usual way:
- * nothing but non-space characters in the braces, so code such as `if (x) { return 1 }` or
- * `body { margin: 0 }` isn't taken for one (#107).
+ * A flag such as GDGoCIPB{…}, whatever the site's flag tasks expect, written the usual way.
+ * A word that looks like a flag's prefix (with gdgoc, flag or ctf in it, any case) may have
+ * spaces in its braces, as the site allows ("GDGoCIPB{selamat datang}"); any other word needs
+ * a brace without spaces, so code such as `if (x) { return 1 }` or `body { margin: 0 }` isn't
+ * taken for one (#107).
  */
-export const FLAG = /\b\w+ ?\{[^{}\s]+\}/g;
+export const FLAG = /\b(?:\w*(?:gdgoc|flag|ctf)\w* ?\{[^{}\n]+\}|\w+ ?\{[^{}\s]+\})/gi;
 /** In capitals, as the site shows it, and not a doubled word, so "Data-Base" and "SAMA-SAMA" stay. */
 export const INVITE_CODE = new RegExp(`\\b(?!([A-Z]{4})-\\1\\b)${CODE_CHARS}{4}-${CODE_CHARS}{4}\\b`, "g");
 /** A bare code needs a digit and a letter, so ordinary words and years stay. */
