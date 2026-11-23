@@ -1,6 +1,6 @@
 import { StickerFormatType } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
-import { IMAGE_BYTES, IMAGE_LIMIT, fetchImages, mediaOf, placeholder, sized, withPlaceholders, type Media } from "./media.ts";
+import { IMAGE_BYTES, IMAGE_LIMIT, fetchImages, fromDiscord, mediaOf, placeholder, sized, withPlaceholders, type Media } from "./media.ts";
 
 const attachment = (contentType: string, extra: Record<string, unknown> = {}) => ({
   contentType,
@@ -79,5 +79,39 @@ describe("fetchImages", () => {
     const images = await fetchImages(media, fetcher);
     expect(images).toEqual([{ mediaType: "image/png", data: Buffer.from(new Uint8Array(10)).toString("base64") }]);
     expect(fetcher).toHaveBeenCalledTimes(IMAGE_LIMIT);
+  });
+});
+
+describe("fetching only from Discord (#110)", () => {
+  it("takes a picker GIF only through Discord's proxy, never the linked site's own URL", () => {
+    const media = mediaOf(message({ embeds: [{ data: { type: "gifv" }, provider: { name: "Tenor" }, thumbnail: { url: "http://127.0.0.1:3310/x.png", width: 10, height: 10 } }] }));
+    expect(media).toEqual([]);
+  });
+
+  it.each([
+    ["https://cdn.discordapp.com/attachments/1/2/a.png", true],
+    ["https://media.discordapp.net/attachments/1/2/a.png?width=10", true],
+    ["https://images-ext-1.discordapp.net/external/x/https/media.tenor.com/a.png", true],
+    ["http://media.discordapp.net/a.png", false],
+    ["https://evil.example/a.png", false],
+    ["https://media.discordapp.net.evil.example/a.png", false],
+    ["https://127.0.0.1:3310/a.png", false],
+    ["https://localhost/a.png", false],
+    ["https://media.discordapp.net:8443/a.png", false],
+    ["not a url", false],
+  ])("fetches %s: %s", (link, allowed) => {
+    expect(fromDiscord(link)).toBe(allowed);
+  });
+
+  it("never fetches anything else, follows no redirect, and stops reading past the limit", async () => {
+    const fetcher = vi.fn(async (_: string | URL | Request, init?: RequestInit) => {
+      expect(init?.redirect).toBe("error");
+      return new Response(new ReadableStream({ start: (controller) => { controller.enqueue(new Uint8Array(IMAGE_BYTES)); controller.enqueue(new Uint8Array(10)); controller.close(); } }), { headers: { "content-type": "image/png" } });
+    });
+    const images = await fetchImages([{ kind: "image", url: "http://localhost/a.png" }, { kind: "image", url: "https://evil.example/a.png" }, { kind: "image", url: "https://media.discordapp.net/big.png" }], fetcher);
+    expect(images).toEqual([]);
+    expect(fetcher).toHaveBeenCalledOnce();
+    const declared = vi.fn(async () => new Response(new Uint8Array(1), { headers: { "content-type": "image/png", "content-length": String(IMAGE_BYTES + 1) } }));
+    expect(await fetchImages([{ kind: "image", url: "https://media.discordapp.net/a.png" }], declared)).toEqual([]);
   });
 });
