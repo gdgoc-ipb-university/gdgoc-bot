@@ -1,6 +1,6 @@
 # 0007. The chat names people by display name, and reads its chat channels
 
-- Status: Accepted
+- Status: Accepted; partly superseded by [0011](0011-the-model-decides-when-the-chat-replies.md) (when the bot answers without a mention)
 - Date: 2026-11-13
 - Links: #54 and #55, decided by Aldio (Web Tech); supersedes part of [0005](0005-chat-on-gemini-free-tier.md)
 

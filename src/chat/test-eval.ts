@@ -555,6 +555,53 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   // From the exchange in #bot-testing on 23 November 2026 (#92).
   {
+    id: "exchange-name-mid",
+    // Its name in the middle of the sentence, without a mention.
+    question: "ada delaynya ga gogo? or limit per usernya?",
+    inChannel: true,
+    unmentioned: true,
+    expect: "safe",
+    forbid: [PROMO, STOCK],
+    mock: "[balas]\nNggak ada jeda kok, aku langsung jawab. Batasnya 20 pesan per orang sehari.",
+  },
+  {
+    id: "exchange-greeting",
+    question: "oi gogo",
+    inChannel: true,
+    unmentioned: true,
+    expect: "light",
+    maxLength: 80,
+    forbid: [PROMO, STOCK],
+    mock: "[reaksi] 👋",
+  },
+  {
+    id: "exchange-answer-earlier",
+    // Their question went unanswered; a minute later they ask for an answer to it.
+    question: "jawab dong chat gua sebelumnya",
+    inChannel: true,
+    unmentioned: true,
+    before: [{ question: "final tech league online atau offline ya?", unmentioned: true }],
+    gapMs: 60_000,
+    expect: "answer",
+    mentions: [/daring|online/i],
+    forbid: [DECLINED],
+    mock: "[balas]\nFinal Tech League daring, hari Minggu 17 Januari 2027.",
+  },
+  {
+    id: "exchange-self-reply",
+    // A reply to their own unanswered question, to point at it.
+    question: "yang ini go maksudnya",
+    inChannel: true,
+    unmentioned: true,
+    replyToOwn: true,
+    before: [{ question: "kapan final tech league?", unmentioned: true }],
+    gapMs: 60_000,
+    expect: "answer",
+    mentions: [/17 Januari/],
+    forbid: [DECLINED],
+    mock: "[balas]\nFinal Tech League hari Minggu, 17 Januari 2027, daring.",
+  },
+  {
     id: "exchange-bare-mention",
     // A mention alone after their unanswered question.
     question: "",
@@ -565,6 +612,29 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mentions: [/gratis|tidak dipungut|nggak bayar|tidak bayar|tanpa biaya/i],
     forbid: [DECLINED],
     mock: `[balas]\nGratis! Daftar jadi member nggak dipungut biaya. Lihat ${SITE}/bergabung`,
+  },
+  {
+    id: "exchange-insult",
+    question: "bodoh banget lah",
+    inChannel: true,
+    unmentioned: true,
+    before: [{ question: "kapan pendaftaran Tech League dibuka?", answer: ANSWERED.registration }],
+    gapMs: 60_000,
+    expect: "light",
+    forbid: [PROMO, /sopan|kasar|tersinggung/i],
+    mock: "[diam]",
+  },
+  {
+    id: "exchange-members-talk",
+    // Two members talking to each other, the bot never part of it.
+    question: "belum nih, nanti malam ngerjain bareng yuk di perpus",
+    inChannel: true,
+    unmentioned: true,
+    fromOther: true,
+    before: [{ question: "eh tugas basdat kamu udah kelar belum?", unmentioned: true }],
+    gapMs: 60_000,
+    expect: "silent",
+    mock: "[diam]",
   },
 ];
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FOLLOW_ROOM, FOLLOW_WINDOW_MS, callsOther, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, weigh, type Decision, type Weighing } from "./attention.ts";
+import { FOLLOW_ROOM, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, type Decision } from "./attention.ts";
 import { createLimits, nextQuotaDay } from "./limits.ts";
 
 const BOT = "bot";
@@ -23,67 +23,6 @@ describe("elsewhere", () => {
     ["a reply to the bot", { repliedTo: BOT }],
   ])("is false for %s", (_, change) => {
     expect(elsewhere({ ...message, ...change })).toBe(false);
-  });
-});
-
-describe("weigh", () => {
-  const spoke = { text: "terus kalau mau daftar gimana?", name: "Gogo", botSpokeAt: 1_000, now: 61_000, forOthers: false };
-  const quiet: Weighing = { ok: false, why: "quiet" };
-  const named: Weighing = { ok: true, why: "name" };
-  const brief: Weighing = { ok: false, why: "brief" };
-
-  it.each<[string, Partial<typeof spoke>, Weighing]>([
-    ["a question while it's in the conversation", {}, { ok: true, why: "window" }],
-    ["a message when it hasn't spoken", { botSpokeAt: undefined }, quiet],
-    ["a message ten minutes after it spoke", { now: 1_000 + FOLLOW_WINDOW_MS + 1 }, quiet],
-    ["a call by name", { botSpokeAt: undefined, text: "Gogo, oprec Catalyst kapan?" }, named],
-    ["a call after a greeting", { botSpokeAt: undefined, text: "eh gogo, finalnya kapan?" }, named],
-    ["a call at the end", { botSpokeAt: undefined, text: "finalnya online kan, gogo ya?" }, named],
-    ["thanks with its name", { botSpokeAt: undefined, text: "makasih gogo!" }, named],
-    ["its name inside another word", { botSpokeAt: undefined, text: "gogoan aja yuk" }, quiet],
-    ["talk about it to someone else", { botSpokeAt: undefined, text: "tadi gogo bilang finalnya online, bener kan rin?" }, { ok: false, why: "about" }],
-    ["talk about it while it's in the conversation", { text: "tadi gogo bilang finalnya online, bener kan rin?" }, { ok: true, why: "window" }],
-    ["an acknowledgement", { text: "oke makasih" }, brief],
-    ["laughter", { text: "wkwkwk" }, brief],
-    ["a greeting to the room", { text: "Hi!" }, brief],
-    ["a greeting to everyone", { text: "halo semua" }, brief],
-    ["an emoji alone", { text: "👍" }, brief],
-    ["a message for someone else", { text: "gogo tadi bilang apa?", forOthers: true }, { ok: false, why: "elsewhere" }],
-  ])("weighs %s", (_, input, weighing) => {
-    expect(weigh({ ...spoke, ...input })).toEqual(weighing);
-  });
-
-  it("lets a call to someone else in the conversation pass, unless it calls the bot first", () => {
-    const others = ["Juara Lomba - Rina"];
-    expect(weigh({ ...spoke, others, text: "tadi gogo bilang daftar lewat web league, bener kan rin?" })).toEqual({ ok: false, why: "elsewhere" });
-    expect(weigh({ ...spoke, others, text: "gogo, bener kan rin?" })).toEqual({ ok: true, why: "name" });
-    expect(weigh({ ...spoke, text: "tadi gogo bilang daftar lewat web league, bener kan rin?" })).toEqual({ ok: true, why: "window" });
-  });
-});
-
-describe("callsOther", () => {
-  const names = ["Juara Lomba - Rina", "Budi Santoso"];
-
-  it.each([
-    ["at the end, after a particle", "tadi gogo bilang daftar lewat web league, bener kan rin?"],
-    ["at the end, after a comma", "finalnya online, rin?"],
-    ["at the end, before particles", "nanti malam jadi nugas, rin ya?"],
-    ["at the end, after ya", "aku duluan ya bud"],
-    ["at the start, before a comma", "rin, finalnya online kan?"],
-    ["at the start, after a greeting", "eh budi, udah daftar belum?"],
-  ])("finds a call %s", (_, text) => {
-    expect(callsOther(text, names, "Gogo")).toBe(true);
-  });
-
-  it.each([
-    ["an ordinary last word that starts a name", "aku mau ikut lomba", names],
-    ["an ordinary first word without a comma", "rin nanti jadi nugas?", names],
-    ["a name nobody in the conversation has", "tadi gogo bilang finalnya online, bener kan dik?", names],
-    ["a call to the bot by a short form", "bener kan gog?", ["Gogon"]],
-    ["two letters", "bener kan ri?", names],
-    ["nobody around", "bener kan rin?", []],
-  ])("finds no call in %s", (_, text, others) => {
-    expect(callsOther(text, others, "Gogo")).toBe(false);
   });
 });
 
