@@ -69,9 +69,9 @@ const asked = createChatModel({ provider, apiKey, models, thinkingLevel: thinkin
 const tallies = () => ({ requests: 0, prompt: 0, cacheRead: 0, cacheWrite: 0, output: 0, ms: 0, times: [] as number[] });
 const spent = { answers: tallies(), triage: tallies() };
 const model: typeof asked = {
-  async answer(request) {
+  async answer(request, options) {
     const startedAt = Date.now();
-    const answer = await asked.answer(request);
+    const answer = await asked.answer(request, options);
     const tally = request.brief ? spent.triage : spent.answers;
     tally.requests++;
     tally.ms += Date.now() - startedAt;
@@ -123,6 +123,7 @@ for (const [index, evalCase] of cases.entries()) {
   if (result.raw !== undefined && result.raw !== result.answer) console.log(`  (model: ${oneLine(result.raw)})`);
   if (result.triage !== undefined) console.log(`  triage: ${decisionTag(result.triage)}${result.raw !== undefined ? `, then ${decisionTag(result.raw)}` : ""}`);
   if (evalCase.media?.length) console.log(`  media: ${evalCase.media.map((each) => each.kind).join(", ")}; prompt tokens ${spent.answers.prompt + spent.triage.prompt - tokensBefore}, ${spent.answers.ms + spent.triage.ms - before} ms`);
+  if (result.factsAfter) console.log(`  memory after: ${result.factsAfter.length === 0 ? "(empty)" : result.factsAfter.map(oneLine).join(" | ")}`);
   for (const problem of result.problems) console.log(`  ! ${problem}`);
   if (result.problems.some((problem) => problem.endsWith(": quota"))) {
     console.log("\nThe provider answered 429: its free quota is spent for now. Stopping; try again later.");
@@ -141,7 +142,7 @@ for (const [what, tally] of [
   if (tally.requests === 0) continue;
   const per = (total: number) => Math.round(total / tally.requests);
   console.log(
-    `${tally.requests} ${what}, on average ${per(tally.prompt)} prompt tokens (${per(tally.cacheRead)} read from the cache), ${per(tally.output)} output tokens (thinking included), ${per(tally.ms)} ms; median ${percentile(tally.times, 0.5)} ms, p90 ${percentile(tally.times, 0.9)} ms.`,
+    `${tally.requests} ${what}, on average ${per(tally.prompt)} prompt tokens (${per(tally.cacheRead)} read from the cache, ${tally.prompt ? Math.round((100 * tally.cacheRead) / tally.prompt) : 0}%), ${per(tally.output)} output tokens (thinking included), ${per(tally.ms)} ms; median ${percentile(tally.times, 0.5)} ms, p90 ${percentile(tally.times, 0.9)} ms.`,
   );
   if (provider === "anthropic") console.log(`  At Claude Haiku's price: $${usd(tally).toFixed(4)} in all, $${(usd(tally) / tally.requests).toFixed(5)} each.`);
 }
