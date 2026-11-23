@@ -80,6 +80,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
         storeFile: options.storeFile,
         model: options.chatModel,
         incidentWebhookUrl: config.incidentWebhookUrl,
+        notesOpen: config.memberCommandsPublic,
       })
     : undefined;
   if (!config.chat) log.info("the chat is off: neither CHAT_CHANNEL_IDS nor CHAT_DMS is set");
@@ -89,6 +90,8 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
       // /jeda keeps its pauses in the store, and ending one polls at once, once polling has started.
       store,
       wakeAnnouncements: () => announcements?.wake(),
+      notes: chat?.notes,
+      keepsNotes: chat?.keepsNotes,
       status: () => ({
         health: readHealth(client, startedAt),
         chat: chat && config.chat && { provider: config.chat.provider, ...chat.status() },

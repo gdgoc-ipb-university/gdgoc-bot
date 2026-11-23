@@ -178,6 +178,11 @@ export function createBudget(store: Store, dailyLimit: number, zone: QuotaZone =
       return { ok: true };
     },
 
+    /** Counts a request that went out within an answer already paid for, such as the note tool's second round. */
+    note(now: number): void {
+      store.countChatRequest(quotaDay(now, zone));
+    },
+
     /** After a 429: rest until the next quota day when the day's quota is gone, or for as long as Google asked. */
     rest(error: ModelError, now: number): number {
       store.countChatQuotaError(quotaDay(now, zone));

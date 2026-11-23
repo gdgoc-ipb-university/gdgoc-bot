@@ -64,6 +64,14 @@ export const MIGRATIONS: readonly string[] = [
      held_at INTEGER NOT NULL,
      PRIMARY KEY (kind, item_id)
    ) STRICT;`,
+  // 5 (#100): the note the chat keeps about a member who opted in, and their mode. No row is `mati`.
+  `CREATE TABLE member_notes (
+     user_id TEXT PRIMARY KEY,
+     mode TEXT NOT NULL CHECK (mode IN ('manual', 'otomatis')),
+     note TEXT,
+     updated_at INTEGER NOT NULL,
+     last_chat_at INTEGER NOT NULL
+   ) STRICT;`,
 ];
 
 export type AnnouncementKind = "event" | "task";
@@ -150,6 +158,20 @@ export interface HeldPost {
   heldAt: number;
 }
 
+/** How the chat keeps a note about a member (#100); `mati`, the default, has no row. */
+export type NoteMode = "mati" | "manual" | "otomatis";
+
+/** The note about one member who opted in. */
+export interface MemberNote {
+  userId: string;
+  mode: Exclude<NoteMode, "mati">;
+  /** Unset until there is something to keep, or after /memori hapus. */
+  note: string | undefined;
+  updatedAt: number;
+  /** When they last chatted with the bot, or turned memory on: the note goes 90 days after. */
+  lastChatAt: number;
+}
+
 /** The store couldn't be opened; names the file and the reason, nothing from it. */
 export class StoreError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -195,6 +217,20 @@ export interface Store {
   /** Adds the post, or replaces the one held for its kind and item id. */
   holdPost(post: HeldPost): void;
   deleteHeldPost(kind: AnnouncementKind, itemId: string): void;
+  memberNote(userId: string): MemberNote | undefined;
+  /** Sets the mode, keeping the note; `mati` deletes the row and the note with it. */
+  setNoteMode(userId: string, mode: NoteMode, now: number): void;
+  /** Keeps the note, in the member's mode, or `manual` when they had none. */
+  saveNote(userId: string, note: string, now: number): void;
+  /** Deletes the note and keeps the mode; false when there was no row. */
+  clearNote(userId: string): boolean;
+  /** They chatted with the bot now, which keeps their note another 90 days. */
+  touchNote(userId: string, now: number): void;
+  deleteMemberNote(userId: string): void;
+  /** Deletes every note whose member last chatted before `before`, and says how many. */
+  purgeNotes(before: number): number;
+  /** The members with a row, for the check that they're still in the server. */
+  noteOwners(): string[];
   close(): void;
 }
 
@@ -244,6 +280,23 @@ function statements(db: DatabaseSync): Store {
        title = excluded.title, url = excluded.url, cohort_name = excluded.cohort_name, channel_id = excluded.channel_id,
        ping_role_id = excluded.ping_role_id, message_id = excluded.message_id, changed_at = excluded.changed_at`,
   );
+
+  const selectNote = db.prepare(
+    "SELECT user_id AS userId, mode, note, updated_at AS updatedAt, last_chat_at AS lastChatAt FROM member_notes WHERE user_id = ?",
+  );
+  const upsertMode = db.prepare(
+    `INSERT INTO member_notes (user_id, mode, note, updated_at, last_chat_at) VALUES ($userId, $mode, NULL, $now, $now)
+     ON CONFLICT (user_id) DO UPDATE SET mode = excluded.mode`,
+  );
+  const upsertNote = db.prepare(
+    `INSERT INTO member_notes (user_id, mode, note, updated_at, last_chat_at) VALUES ($userId, 'manual', $note, $now, $now)
+     ON CONFLICT (user_id) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at, last_chat_at = excluded.last_chat_at`,
+  );
+  const clearNote = db.prepare("UPDATE member_notes SET note = NULL WHERE user_id = ?");
+  const touchNote = db.prepare("UPDATE member_notes SET last_chat_at = $now WHERE user_id = $userId");
+  const deleteNote = db.prepare("DELETE FROM member_notes WHERE user_id = ?");
+  const purgeNotes = db.prepare("DELETE FROM member_notes WHERE last_chat_at < ?");
+  const selectOwners = db.prepare("SELECT user_id AS userId FROM member_notes ORDER BY user_id");
 
   // Migration 3's `conversation` column holds `<conversation>:<speaker>`, so telling the speakers
   // apart needed no migration: a release that knows fewer refuses the store, which would take
@@ -318,6 +371,17 @@ function statements(db: DatabaseSync): Store {
     heldPosts: () => selectAllHeld.all() as unknown as HeldPost[],
     holdPost: (post) => void upsertHeld.run({ ...post }),
     deleteHeldPost: (kind, itemId) => void deleteHeld.run({ kind, itemId }),
+    memberNote: (userId) => {
+      const row = selectNote.get(userId) as (Omit<MemberNote, "note"> & { note: string | null }) | undefined;
+      return row && { ...row, note: row.note ?? undefined };
+    },
+    setNoteMode: (userId, mode, now) => void (mode === "mati" ? deleteNote.run(userId) : upsertMode.run({ userId, mode, now })),
+    saveNote: (userId, note, now) => void upsertNote.run({ userId, note, now }),
+    clearNote: (userId) => clearNote.run(userId).changes > 0,
+    touchNote: (userId, now) => void touchNote.run({ userId, now }),
+    deleteMemberNote: (userId) => void deleteNote.run(userId),
+    purgeNotes: (before) => Number(purgeNotes.run(before).changes),
+    noteOwners: () => (selectOwners.all() as { userId: string }[]).map((row) => row.userId),
     close: () => db.close(),
   };
 }

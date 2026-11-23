@@ -11,10 +11,26 @@ import { MAX_OUTPUT_TOKENS, ModelError, type ChatModel, type ModelAnswer } from 
 export const ANTHROPIC_TIMEOUT_MS = 15_000;
 /** The SDK tries once more after a 429, a 5xx, an overload or a lost connection. */
 export const ANTHROPIC_MAX_RETRIES = 1;
+/** A triage answer is one tag and maybe an emoji (#92). */
+export const BRIEF_MAX_TOKENS = 16;
+
+/** The tool that writes the asker's note (#100): the whole new note, which the chat cleans and keeps. */
+export const NOTE_TOOL: Anthropic.Tool = {
+  name: "update_note",
+  description:
+    "Simpan seluruh catatan baru tentang orang yang sedang bertanya, menggantikan yang lama. Kosongkan untuk melupakan semuanya. Pakai hanya seperti yang diizinkan bagian Memori.",
+  input_schema: {
+    type: "object",
+    properties: { note: { type: "string", description: "Seluruh catatan baru, paling panjang 600 karakter." } },
+    required: ["note"],
+  },
+};
+/** What the model reads back after writing the note. */
+const NOTE_SAVED = "Catatan disimpan. Sekarang jawab pesannya.";
 
 /** Only the part of the SDK the chat uses, so tests can stand in for it. */
 export interface AnthropicClient {
-  messages: { create(body: Anthropic.MessageCreateParamsNonStreaming): Promise<Anthropic.Message> };
+  messages: { create(body: Anthropic.MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<Anthropic.Message> };
 }
 
 export interface AnthropicOptions {
@@ -77,25 +93,61 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
   };
 
   return {
-    async answer({ system, turns }) {
+    async answer({ system, turns, brief, stable, noteTool }, options) {
       let message: Anthropic.Message;
+      let first: Anthropic.Message | undefined;
+      let note: string | undefined;
+      let retried = false;
+      const signal = options?.signal ? { signal: options.signal } : undefined;
+      const messages: Anthropic.MessageParam[] = turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text }));
+      const body: Anthropic.MessageCreateParamsNonStreaming = {
+        model,
+        // A triage decides in a few tokens, without thinking, and never writes a note.
+        max_tokens: brief ? BRIEF_MAX_TOKENS : MAX_OUTPUT_TOKENS,
+        system: cached(system, stable),
+        messages,
+        ...thinkingOf(brief ? "minimal" : thinkingLevel),
+        // Present whenever notes are on, so the cached prefix is the same; closed when the mode doesn't allow writing.
+        ...(noteTool !== undefined && !brief ? { tools: [NOTE_TOOL], ...(noteTool ? {} : { tool_choice: { type: "none" as const } }) } : {}),
+      };
       try {
-        message = await sdk.messages.create({
-          model,
-          max_tokens: MAX_OUTPUT_TOKENS,
-          system,
-          messages: turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text })),
-          ...thinkingOf(thinkingLevel),
-        });
+        message = await sdk.messages.create(body, signal);
+        // An answer that ended with neither words nor a tool call is asked once more, counted as a request.
+        if (!brief && message.stop_reason === "end_turn" && !textOf(message)) {
+          retried = true;
+          message = await sdk.messages.create(body, signal);
+        }
+        // One round: the note is written, then the answer, with no more tools.
+        const calls = message.stop_reason === "tool_use" ? message.content.filter((block): block is Anthropic.ToolUseBlock => block.type === "tool_use") : [];
+        if (calls.length > 0) {
+          first = message;
+          const input = calls.find((call) => call.name === NOTE_TOOL.name)?.input;
+          note = isRecord(input) && typeof input.note === "string" ? input.note : undefined;
+          const results: Anthropic.ToolResultBlockParam[] = calls.map((call) => ({
+            type: "tool_result",
+            tool_use_id: call.id,
+            content: call.name === NOTE_TOOL.name && note !== undefined ? NOTE_SAVED : "Alat ini tidak tersedia.",
+            ...(call.name === NOTE_TOOL.name && note !== undefined ? {} : { is_error: true }),
+          }));
+          message = await sdk.messages.create(
+            { ...body, messages: [...messages, { role: "assistant", content: message.content }, { role: "user", content: results }], tool_choice: { type: "none" } },
+            signal,
+          );
+        }
       } catch (error) {
         // Anything but the SDK's own error is a bug here, and stays one.
         if (!(error instanceof Anthropic.AnthropicError)) throw error;
-        const incident = incidentOf(error);
+        // Cancelled by the chat: nothing went wrong.
+        const incident = error instanceof Anthropic.APIUserAbortError ? undefined : incidentOf(error);
         if (incident) tell((watch) => watch.failed(incident));
         throw failure(error);
       }
       tell((watch) => watch.answered());
-      return read(message);
+      if (!first) return retried ? { ...read(message), requests: 2 } : read(message);
+      // After the note, the answer may come back empty: the first response's words, or none, rather than a failure.
+      const spoken = [message, first].find((each) => textOf(each));
+      const answer = read(spoken ?? message, true);
+      return { ...addUsage(answer, first), note, requests: retried ? 3 : 2 };
     },
   };
 }
@@ -179,22 +231,29 @@ function errorCode(body: unknown): string | undefined {
   return details && typeof details.error_code === "string" ? details.error_code : undefined;
 }
 
-/** The answer's text blocks, without thinking, with the stop reason and the tokens. */
-function read(message: Anthropic.Message): ModelAnswer {
-  const extra = { provider: "anthropic", status: 200 };
-  const finishReason = message.stop_reason ? (FINISH[message.stop_reason] ?? message.stop_reason.toUpperCase()) : undefined;
-  if (message.stop_reason === "refusal") throw new ModelError("blocked", "refused to answer", extra);
-  const text = (Array.isArray(message.content) ? message.content : [])
+/** The message's text blocks, without thinking. */
+function textOf(message: Anthropic.Message): string {
+  return (Array.isArray(message.content) ? message.content : [])
     .filter((block): block is Anthropic.TextBlock => block.type === "text" && typeof block.text === "string")
     .map((block) => block.text)
     .join("")
     .trim();
-  if (!text) throw new ModelError("invalid", `answered without text${finishReason ? `: ${finishReason}` : ""}`, extra);
+}
+
+/** The answer's text blocks, without thinking, with the stop reason and the tokens; `empty` allows no text, after a note. */
+function read(message: Anthropic.Message, empty = false): ModelAnswer {
+  const extra = { provider: "anthropic", status: 200 };
+  const finishReason = message.stop_reason ? (FINISH[message.stop_reason] ?? message.stop_reason.toUpperCase()) : undefined;
+  if (message.stop_reason === "refusal") throw new ModelError("blocked", "refused to answer", extra);
+  const text = textOf(message);
+  if (!text && !empty) throw new ModelError("invalid", `answered without text${finishReason ? `: ${finishReason}` : ""}`, extra);
 
   const usage = isRecord(message.usage) ? (message.usage as Partial<Anthropic.Usage>) : {};
   const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
   const input = count(usage.input_tokens);
-  const cached = (count(usage.cache_read_input_tokens) ?? 0) + (count(usage.cache_creation_input_tokens) ?? 0);
+  const cacheReadTokens = count(usage.cache_read_input_tokens);
+  const cacheWriteTokens = count(usage.cache_creation_input_tokens);
+  const cached = (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0);
   const output = count(usage.output_tokens);
   const thoughts = count(usage.output_tokens_details?.thinking_tokens);
   return {
@@ -203,8 +262,37 @@ function read(message: Anthropic.Message): ModelAnswer {
     promptTokens: input === undefined ? undefined : input + cached,
     answerTokens: output !== undefined && thoughts !== undefined ? output - thoughts : output,
     thoughtTokens: thoughts,
+    cacheReadTokens,
+    cacheWriteTokens,
     model: typeof message.model === "string" ? message.model : undefined,
   };
+}
+
+/** The answer's tokens with those of the request that wrote the note added, so a run counts both. */
+function addUsage(answer: ModelAnswer, first: Anthropic.Message): ModelAnswer {
+  const usage = isRecord(first.usage) ? (first.usage as Partial<Anthropic.Usage>) : {};
+  const plus = (a: number | undefined, b: unknown) => (a === undefined ? a : a + (typeof b === "number" ? b : 0));
+  const cached = (usage.cache_read_input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0);
+  return {
+    ...answer,
+    promptTokens: plus(answer.promptTokens, (usage.input_tokens ?? 0) + cached),
+    answerTokens: plus(answer.answerTokens, (usage.output_tokens ?? 0) - (usage.output_tokens_details?.thinking_tokens ?? 0)),
+    thoughtTokens: plus(answer.thoughtTokens, usage.output_tokens_details?.thinking_tokens),
+    cacheReadTokens: plus(answer.cacheReadTokens, usage.cache_read_input_tokens),
+    cacheWriteTokens: plus(answer.cacheWriteTokens, usage.cache_creation_input_tokens),
+  };
+}
+
+/**
+ * The system prompt with a cache breakpoint after its stable start, the instructions and the
+ * knowledge, so a request within five minutes of the last reads them from Anthropic's cache.
+ */
+function cached(system: string, stable: number | undefined): string | Anthropic.TextBlockParam[] {
+  if (!stable || stable <= 0) return system;
+  const blocks: Anthropic.TextBlockParam[] = [{ type: "text", text: system.slice(0, stable), cache_control: { type: "ephemeral" } }];
+  const rest = system.slice(stable);
+  if (rest.trim()) blocks.push({ type: "text", text: rest });
+  return blocks;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

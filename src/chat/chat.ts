@@ -1,20 +1,39 @@
-import { ChannelType, MessageFlags, type Message } from "discord.js";
+import { ChannelType, MessageFlags, PermissionFlagsBits, type Message } from "discord.js";
 import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi } from "../site/api.ts";
-import type { Store } from "../store/store.ts";
-import { FOLLOW_WINDOW_MS, GREETING_WAIT_MS, WAVE_GAP_MS, callsBy, createFollowBudget, decide, greetsOnly, weigh } from "./attention.ts";
+import type { NoteMode, Store } from "../store/store.ts";
+import type { MemberNotes } from "../commands/memori.ts";
+import { mayWrite, mergeNote, noteInstruction, publicNote } from "./notes.ts";
+import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, type Decision } from "./attention.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, type ChatStatus, type QuotaZone } from "./limits.ts";
-import { displayName, nameSpeakers } from "./names.ts";
-import { buildRequest, cleanQuestion, type Following, type Said, type SiteData } from "./prompt.ts";
+import { nameSpeakers } from "./names.ts";
+import { BARE_MENTION, OWN_MESSAGE, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
 export const HISTORY_TURNS = 12;
+/** A member's note is deleted this long after they last chatted with the bot (#100). */
+export const NOTE_RETENTION_MS = 90 * 24 * 60 * 60_000;
+/** After a start, the messages a channel's memory is filled with from Discord, once (#92). */
+export const REFILL_LIMIT = 20;
+/**
+ * Discord sends a typing event about every 8 to 10 seconds while someone types, and none when
+ * they stop; this long after the last one, they have stopped (#92).
+ */
+export const TYPING_STALE_MS = 10_000;
+/** The longest a reply waits for its writer to finish typing, from their message. */
+export const HOLD_CAP_MS = 20_000;
+/** Discord shows the bot's typing indicator for about 10 seconds; it is sent again this often while the bot composes. */
+export const TYPING_REPEAT_MS = 8_000;
+/** A typing event is forgotten this long after it came: it only ever decides a wait of seconds. */
+export const TYPING_KEPT_MS = 30_000;
+/** Messages one answer covers at most; a longer run of them starts a new burst, which pays again. */
+export const BURST_LIMIT = 5;
 
 /** What /status shows of the chat: the day's use, and the model that last answered since the start. */
 export interface ChatReport extends ChatStatus {
@@ -23,7 +42,7 @@ export interface ChatReport extends ChatStatus {
 
 /**
  * What the bot says without asking the model, never plugging a program or a page nobody asked
- * about. `name` is the bot's name as Discord shows it. A bare greeting gets a 👋, not words.
+ * about. `name` is the bot's name as Discord shows it.
  */
 export const CHAT_TEXT = {
   slowDown: "Pelan-pelan ya, aku cuma bisa jawab beberapa pesan per menit. Coba lagi sebentar lagi.",
@@ -31,6 +50,11 @@ export const CHAT_TEXT = {
   resting: (name: string) => `${name} lagi istirahat dulu, coba tanya lagi nanti ya.`,
   restingToday: (name: string) => `${name} udah banyak ngobrol hari ini dan lagi istirahat dulu. Coba lagi besok ya!`,
   enoughToday: (name: string) => `Kamu udah banyak ngobrol sama ${name} hari ini, lanjut besok ya!`,
+  /** After a note when the model wrote nothing else. */
+  noted: "Oke, sudah kucatat.",
+  forgot: "Oke, sudah kulupakan.",
+  /** After a first note for someone whose memory was off: they asked, so it's on now (#100). */
+  notedFirst: "(Aku simpan di catatan memori. Lihat dengan /memori lihat, matikan dengan /memori mati. Kalau kamu di bawah 18 tahun, minta izin orang tua dulu ya.)",
   overloaded: "Maaf, aku lagi kewalahan nih. Coba tanya lagi sebentar lagi ya.",
   blocked: "Maaf, yang itu aku nggak bisa bantu.",
   failed: "Maaf, aku lagi error. Coba lagi sebentar lagi, atau tanya pengurus lewat Instagram @gdgoc.ipb.",
@@ -49,22 +73,41 @@ export interface ChatOptions {
   reads?: boolean;
   log: Logger;
   now?: () => number;
-  /** How long a bare greeting waits for its writer's next message; replaced in tests. */
-  greetingMs?: number;
+  /** MEMBER_COMMANDS_PUBLIC: while off, only those who may run /memori (Manage Server) get notes (#100). */
+  notesOpen?: boolean;
 }
 
 type Where = "channel" | "thread" | "dm";
-/** Why the chat answers a message without a mention: it spoke there lately, or it's named. */
-type Followed = "window" | "name";
+
+/**
+ * The messages one writer sent the bot in a row in one place, answered together: a new one
+ * before the answer is posted cancels the draft, and the answer covers all of them (#92).
+ */
+interface Burst {
+  questions: string[];
+  ids: string[];
+  /** One of them mentions the bot, replies to it or is a DM. */
+  addressed: boolean;
+  controller: AbortController;
+  /** A later message took over. */
+  superseded: boolean;
+  /** Past waiting, it is being posted: a later message waits for it, then starts its own. */
+  posting: boolean;
+  /** Ends a wait for the writer early, when a later message takes over. */
+  wake?: () => void;
+  /** Resolves once it's handled, posted or dropped, its exchange kept. */
+  done: Promise<void>;
+}
 
 /**
  * Answers a message that mentions the bot or replies to it in an allowed channel, or a DM
- * when DMs are allowed. Never anything else: the bot doesn't join conversations. The model
- * sees the message's text and the conversation's last exchanges, each with the display name of
- * who asked it, never their username or id.
+ * when DMs are allowed. Reading its channels, it also decides on every other message there
+ * that isn't plainly for someone else: a triage request lets the model reply, react or stay
+ * silent (#92). The model sees the message's text and the conversation's last messages, each
+ * with the display name of who wrote it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, greetingMs = GREETING_WAIT_MS } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true } = options;
   const limits = createLimits();
   // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
   const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
@@ -72,55 +115,39 @@ export function createChat(options: ChatOptions) {
   const buffer = createBuffer();
   const follows = createFollowBudget(config.dailyLimit, limits, zone);
   const perPerson = createPersonDaily(config.userDailyLimit, zone);
-  /** Bare greetings waiting for their writer's next message, by channel and writer. */
-  const greetings = new Map<string, { message: Message; timer: NodeJS.Timeout }>();
-  /** When each writer last greeted the bot in a channel, which opens the window for them as an answer would; and when it last waved back. */
-  const greeted = new Map<string, number>();
-  const waved = new Map<string, number>();
-  const running = new Set<Promise<void>>();
+  const triages = createTriageBudget(config.triageDailyLimit, zone);
   /** For /status: the model that last answered, since the start. */
   let lastModel: string | undefined;
-  const keyOf = (message: Message) => `${message.channelId}:${message.author.id}`;
+  /** Channels and threads whose last messages were read from Discord since the start, or are being read. */
+  const refilled = new Map<string, Promise<void>>();
+  /** When each writer last started typing in each place, from Discord's typing events; in memory only, never sent. */
+  const typed = new Map<string, number>();
+  /** The burst being answered per place and writer. */
+  const bursts = new Map<string, Burst>();
+  /** Per place and writer, the message being decided on: the next waits for it, so their messages are taken in order. */
+  const inLine = new Map<string, Promise<void>>();
+  /** Edits and deletions that came while a channel's last messages were being read after a start, applied once they're in. */
+  const changedDuringRefill = new Map<string, { deleted: Set<string>; edited: Map<string, string> }>();
+  /** Aborts every request when the chat stops. */
+  const stopping = new AbortController();
+  /** Resolves each burst's `done`. */
+  const finish = new Map<Burst, () => void>();
+  /** When each member last changed their memory with /memori: a note written by a request from before it is dropped (#100). */
+  const notesChangedAt = new Map<string, number>();
+  /** Notes are kept only with Anthropic, whose tool writes them. */
+  const keepsNotes = config.provider === "anthropic";
 
-  /** When the bot last spoke to this writer there, or was greeted by them, since `since`. */
-  function spokeTo(message: Message, since: number): number | undefined {
-    const said = buffer.recent(message.channelId, since).findLast((seen) => seen.self)?.at;
-    const greetedAt = greeted.get(keyOf(message));
-    const latest = Math.max(said ?? -Infinity, greetedAt !== undefined && greetedAt >= since ? greetedAt : -Infinity);
-    return Number.isFinite(latest) ? latest : undefined;
-  }
-
-  /**
-   * A bare greeting to the bot gets no words and no request (#73). Its writer's next message
-   * there within `greetingMs` is answered with it; otherwise the bot waves with a 👋, at most
-   * once a minute per writer and channel. Either way it opens the window for them.
-   */
-  function greet(message: Message, where: Where): void {
-    const key = keyOf(message);
-    const at = now();
-    greeted.set(key, at);
-    const timer = setTimeout(() => {
-      greetings.delete(key);
-      if (at - (waved.get(key) ?? -Infinity) < WAVE_GAP_MS) return;
-      waved.set(key, at);
-      const run = message
-        .react("👋")
-        .then(() => log.info("chat waved", { where }))
-        .catch((error: unknown) => log.warn("could not react", { where, error }))
-        .finally(() => running.delete(run));
-      running.add(run);
-    }, greetingMs);
-    timer.unref();
-    greetings.set(key, { message, timer });
-  }
+  /** Whether this member gets a note: only those who may also see it and delete it with /memori. */
+  const mayHaveNote = (message: Message) => keepsNotes && (notesOpen || message.member?.permissions.has(PermissionFlagsBits.ManageGuild) === true);
+  const keyOf = (channelId: string, userId: string) => `${channelId}:${userId}`;
 
   /** Keeps a message from a chat channel or thread, the bot's own included, to follow the conversation. */
-  function observe(message: Message, where: Where | undefined): void {
-    if (!reads || !where || where === "dm" || message.system || message.webhookId) return;
+  function observe(message: Message, where: Where | undefined): boolean {
+    if (!reads || !where || where === "dm" || message.system || message.webhookId) return false;
     const self = message.author.id === message.client.user.id;
-    if (message.author.bot && !self) return;
-    const text = cleanQuestion(message.content, message.client.user.id);
-    if (!text) return;
+    if (message.author.bot && !self) return false;
+    const text = textOf(message);
+    if (!text) return false;
     buffer.add(message.channelId, {
       id: message.id,
       author: message.author.id,
@@ -129,6 +156,42 @@ export function createChat(options: ChatOptions) {
       replyTo: message.reference?.messageId ?? undefined,
       text,
     });
+    return true;
+  }
+
+  /**
+   * The first message in a channel or thread since the start fills its memory with the
+   * messages before it, from Discord, once (#92): a restart otherwise forgets what was just
+   * said. Kept as the chat keeps what it reads, masked and in memory only (ADR 0007).
+   */
+  async function refill(message: Message, where: Where | undefined): Promise<void> {
+    if (!reads || !where || where === "dm") return;
+    let reading = refilled.get(message.channelId);
+    if (!reading) {
+      reading = readEarlier(message, where);
+      refilled.set(message.channelId, reading);
+    }
+    await reading;
+  }
+
+  async function readEarlier(message: Message, where: Where): Promise<void> {
+    if (!("messages" in message.channel)) return;
+    const changed = { deleted: new Set<string>(), edited: new Map<string, string>() };
+    changedDuringRefill.set(message.channelId, changed);
+    try {
+      const earlier = await message.channel.messages.fetch({ limit: REFILL_LIMIT, before: message.id });
+      const since = now() - MEMORY_MS;
+      let kept = 0;
+      for (const old of earlier.values()) if (old.createdTimestamp >= since && !changed.deleted.has(old.id) && observe(old, where)) kept++;
+      // What was edited meanwhile keeps its new text; what was deleted never came in.
+      for (const [id, text] of changed.edited) buffer.edit(message.channelId, id, text);
+      log.info("chat read the channel's last messages", { where, kept });
+    } catch (error) {
+      // It goes on with what it sees from now on.
+      log.warn("could not read the channel's last messages", { where, error });
+    } finally {
+      changedDuringRefill.delete(message.channelId);
+    }
   }
 
   /** Where the message is, when the chat may answer it there; undefined otherwise. */
@@ -140,14 +203,32 @@ export function createChat(options: ChatOptions) {
     return channel.isThread() && channel.parentId && config.channelIds.includes(channel.parentId) ? "thread" : undefined;
   }
 
-  function isForBot(message: Message, where: Where): boolean {
-    const botId = message.client.user.id;
-    // In a DM every message is for the bot; elsewhere only a mention or a reply to it.
-    return where === "dm" || message.mentions.users.has(botId) || message.mentions.repliedUser?.id === botId;
+  /** The message as the model may see it, without the bot's own role: mentioning it is mentioning the bot. */
+  function textOf(message: Message): string {
+    const roles = [...message.mentions.roles.values()].filter((role) => role.tags?.botId === message.client.user.id);
+    const content = roles.reduce((text, role) => text.replaceAll(`<@&${role.id}>`, " "), message.content);
+    return cleanQuestion(content, message.client.user.id);
   }
 
+  /** Whether the message mentions the bot's own managed role, which Discord offers when someone types its name. */
+  function mentionsBotRole(message: Message): boolean {
+    const botId = message.client.user.id;
+    return [...message.mentions.roles.values()].some((role) => role.tags?.botId === botId);
+  }
+
+  function isForBot(message: Message, where: Where): boolean {
+    const botId = message.client.user.id;
+    // In a DM every message is for the bot; elsewhere only a mention or a reply to it, its own role counting as a mention.
+    return where === "dm" || message.mentions.users.has(botId) || message.mentions.repliedUser?.id === botId || mentionsBotRole(message);
+  }
+
+  /** Posts a reply. In a channel it reads, the reply joins what it remembers at once, rather than when Discord sends it back. */
   async function reply(message: Message, content: string): Promise<void> {
-    await message.reply({ content, allowedMentions: { parse: [], repliedUser: false }, flags: MessageFlags.SuppressEmbeds, failIfNotExists: false });
+    const posted: unknown = await message.reply({ content, allowedMentions: { parse: [], repliedUser: false }, flags: MessageFlags.SuppressEmbeds, failIfNotExists: false });
+    const id = typeof posted === "object" && posted !== null && "id" in posted && typeof posted.id === "string" ? posted.id : undefined;
+    if (!reads || !id || message.channel.type === ChannelType.DM) return;
+    const text = cleanQuestion(content, message.client.user.id);
+    if (text) buffer.add(message.channelId, { id, author: message.client.user.id, self: true, at: now(), replyTo: message.id, text });
   }
 
   async function readSite(): Promise<SiteData | undefined> {
@@ -163,113 +244,245 @@ export function createChat(options: ChatOptions) {
   }
 
   /**
-   * The bot's message they replied to, unless it's already among the exchanges the model
-   * sees. Masked like a question: it may be an announcement or a /umumkan post, with
-   * mentions and whatever staff wrote.
+   * The message they replied to: the bot's, unless it's already among the exchanges the
+   * model sees, or their own, which they point at (#92). Masked like a question: it may be an
+   * announcement or a /umumkan post, with mentions and whatever staff wrote.
    */
-  async function repliedText(message: Message, answers: readonly string[]): Promise<string | undefined> {
-    if (!message.reference?.messageId || message.mentions.repliedUser?.id !== message.client.user.id) return undefined;
+  async function repliedText(message: Message, answers: readonly string[]): Promise<{ text: string; own: boolean } | undefined> {
+    const to = message.mentions.repliedUser?.id;
+    const own = to === message.author.id;
+    if (!message.reference?.messageId || (to !== message.client.user.id && !own)) return undefined;
     try {
       const text = (await message.fetchReference()).content.trim();
-      if (!text || answers.includes(text)) return undefined;
-      return cleanQuestion(text, message.client.user.id) || undefined;
+      if (!text || (!own && answers.includes(text))) return undefined;
+      const cleaned = cleanQuestion(text, message.client.user.id);
+      return cleaned ? { text: cleaned, own } : undefined;
     } catch {
       return undefined;
     }
   }
 
-  /**
-   * A message in a chat channel that doesn't mention the bot or reply to it, weighed in code
-   * first (ADR 0007): why it may be for the bot, or undefined when it's let pass.
-   */
-  function weighFollow(message: Message, where: Where): Followed | undefined {
-    const at = now();
-    const botId = message.client.user.id;
-    const repliedTo = message.mentions.repliedUser?.id;
-    // Who else was in the conversation lately, by the names the server shows, to tell a call to one of them.
-    const others = new Set(buffer.recent(message.channelId, at - MEMORY_MS).filter((seen) => !seen.self && seen.author !== message.author.id).map((seen) => seen.author));
-    const weighing = weigh({
-      text: cleanQuestion(message.content, botId),
-      name: message.client.user.displayName.split(/\s+/)[0] ?? "",
-      botSpokeAt: spokeTo(message, at - FOLLOW_WINDOW_MS),
-      now: at,
-      forOthers: [...message.mentions.users.keys()].some((id) => id !== botId) || (repliedTo !== undefined && repliedTo !== botId) || message.mentions.everyone || message.mentions.roles.size > 0,
-      others: [...others].flatMap((id) => {
-        const member = message.guild?.members.cache.get(id);
-        return (member && displayName(member, member.user)) ?? [];
-      }),
+  /** Whether a message without a mention is plainly for someone else, before any request. */
+  function forOthers(message: Message): boolean {
+    return elsewhere({
+      authorId: message.author.id,
+      botId: message.client.user.id,
+      mentioned: [...message.mentions.users.keys()],
+      repliedTo: message.mentions.repliedUser?.id,
+      everyone: message.mentions.everyone,
+      roles: message.mentions.roles.size - (mentionsBotRole(message) ? 1 : 0),
     });
-    if (!weighing.ok) {
-      log.debug("chat let a message pass", { where, why: weighing.why });
-      return undefined;
-    }
-    return weighing.why;
   }
 
-  /** Answers a message, or weighs one without a mention; `greeting` is the bare greeting it follows. */
-  async function answer(message: Message, where: Where, followed?: Followed, greeting?: Message): Promise<void> {
-    const startedAt = now();
-    const name = message.client.user.displayName;
-    const asked = cleanQuestion(message.content, message.client.user.id);
-    const question = greeting ? [cleanQuestion(greeting.content, message.client.user.id), asked].filter(Boolean).join("\n") : asked;
+  /**
+   * Asks the model whether a message without a mention is for the bot (#92), quietly: nobody
+   * asked, so nobody hears of a limit or a failure. Never while the bot rests, and only while
+   * the person and the day could still pay for an answer, unless a draft of theirs, already
+   * paid for, could take it. Only `reply` goes on to a full answer.
+   */
+  async function triage(message: Message, where: Where, startedAt: number, question: string, joinable: boolean): Promise<Decision | undefined> {
+    const pass = (why: string) => void log.info("chat let a message pass", { where, why });
+    if (budget.status(startedAt).restingUntil !== undefined) return pass("resting");
+    if (!joinable && !perPerson.allows(message.author.id, startedAt)) return pass("person");
+    if (!joinable && !follows.room(startedAt, budget.status(startedAt).requests)) return pass("budget");
+    if (!triages.take(message.author.id, message.channelId, startedAt)) return pass("triage");
+    const seen = buffer.recent(message.channelId, startedAt - MEMORY_MS).filter((other) => other.id !== message.id).slice(-TRIAGE_CONTEXT);
+    const [named, replied] = await Promise.all([nameSpeakers(message, [message.author.id, ...seen.filter((other) => !other.self).map((other) => other.author)]), repliedText(message, [])]);
+    const replyTo = message.reference?.messageId ? seen.find((other) => other.id === message.reference?.messageId) : undefined;
+    const request = buildTriage({
+      name: message.client.user.displayName,
+      context: seen.map((other) => sayIt(other, seen, named)),
+      asker: named(message.author.id),
+      question,
+      at: startedAt,
+      replyTo: replyTo && (replyTo.self ? "kamu" : replyTo.author === message.author.id ? OWN_MESSAGE : named(replyTo.author)),
+      // Already among the messages it sees, it needn't come twice.
+      ...(replied && !replyTo ? { repliedTo: replied.text, repliedFrom: replied.own ? OWN_MESSAGE : undefined } : {}),
+    });
+    let result: ModelAnswer;
+    try {
+      result = await model.answer(request, { signal: stopping.signal });
+    } catch (error) {
+      if (stopping.signal.aborted) return undefined;
+      if (!(error instanceof ModelError)) throw error;
+      log.warn("the model did not triage", { where, kind: error.kind, status: error.status, error });
+      if (error.kind === "quota") budget.rest(error, now());
+      return undefined;
+    }
+    const decision = triaged(result.text);
+    log.info("chat triaged", { where, decision: decision.kind, ms: now() - startedAt, promptTokens: result.promptTokens, answerTokens: result.answerTokens, model: result.model });
+    return decision;
+  }
 
-    if (followed) {
+  /**
+   * Charges a new burst's limits, once (#92): for a message for the bot, saying so when one
+   * is reached; for one triage judged is for it, quietly. False when refused.
+   */
+  async function pay(message: Message, where: Where, addressed: boolean, startedAt: number, question: string): Promise<boolean> {
+    const name = message.client.user.displayName;
+    if (!addressed) {
       // Quietly: nobody asked, so nobody is told to slow down or that the bot rests.
-      const requests = budget.status(startedAt).requests;
-      // Talking on with the bot, rather than joining in: the bot's last answer there was theirs.
-      // A greeting counts as talking with the bot, as its last answer to them would.
-      const justGreeted = (greeted.get(keyOf(message)) ?? -Infinity) >= startedAt - FOLLOW_WINDOW_MS;
-      const answeredLast = justGreeted || store.chatTurns(message.channelId, startedAt - FOLLOW_WINDOW_MS, 1)[0]?.speaker === message.author.id;
-      const spokeAt = spokeTo(message, startedAt - FOLLOW_WINDOW_MS);
       if (!perPerson.allows(message.author.id, startedAt)) {
         log.info("chat let a message pass", { where, why: "person" });
-        return;
+        return false;
       }
-      if (!question || !follows.take(message.author.id, message.channelId, startedAt, requests, answeredLast)) {
+      if (!follows.take(message.author.id, message.channelId, startedAt, budget.status(startedAt).requests)) {
         log.info("chat let a message pass", { where, why: "budget" });
-        return;
+        return false;
       }
       const spend = budget.spend(startedAt);
       if (!spend.ok) {
         log.info("chat let a message pass", { where, why: spend.reason });
-        return;
+        return false;
       }
       perPerson.count(message.author.id, startedAt);
-      return ask(message, where, startedAt, question, { why: followed, answeredLast, spokeAt, greeted: justGreeted });
+      return true;
     }
 
+    // A mention alone asks for nothing new: over a limit it stays quiet rather than say so.
+    const bare = question === BARE_MENTION;
     const allowance = limits.take(message.author.id, message.channelId, startedAt);
     if (!allowance.ok) {
-      log.info("chat limited", { where, scope: allowance.scope, notified: allowance.notify });
-      if (allowance.notify) await reply(message, allowance.scope === "person" ? CHAT_TEXT.slowDown : CHAT_TEXT.busy);
-      return;
+      log.info("chat limited", { where, scope: allowance.scope, notified: allowance.notify && !bare });
+      if (allowance.notify && !bare) await reply(message, allowance.scope === "person" ? CHAT_TEXT.slowDown : CHAT_TEXT.busy);
+      return false;
     }
-    // A bare greeting never gets here; nothing to ask is nothing to answer.
-    if (!question) return;
     if (!perPerson.allows(message.author.id, startedAt)) {
       const notify = perPerson.tell(message.author.id, startedAt);
       log.info("chat limited", { where, scope: "day", notified: notify });
       if (notify) await reply(message, CHAT_TEXT.enoughToday(name));
-      return;
+      return false;
     }
     const spend = budget.spend(startedAt);
     if (!spend.ok) {
       log.info("chat resting", { where, reason: spend.reason, until: new Date(spend.until).toISOString() });
       await reply(message, spend.reason === "daily" ? CHAT_TEXT.restingToday(name) : CHAT_TEXT.resting(name));
-      return;
+      return false;
     }
-
     perPerson.count(message.author.id, startedAt);
-    if ("sendTyping" in message.channel) await message.channel.sendTyping().catch(() => undefined);
-    return ask(message, where, startedAt, question, undefined, greeting);
+    return true;
   }
 
-  async function ask(message: Message, where: Where, startedAt: number, question: string, following?: Following, greeting?: Message): Promise<void> {
-    const followed = following?.why;
+  /**
+   * The writer's burst that a new message may join. One being posted, or full at
+   * `BURST_LIMIT`, is waited for first, so the next starts only once it has answered and its
+   * exchange is kept.
+   */
+  async function joinable(key: string): Promise<Burst | undefined> {
+    for (;;) {
+      const burst = bursts.get(key);
+      if (!burst || burst.superseded) return undefined;
+      if (!burst.posting && burst.questions.length < BURST_LIMIT) return burst;
+      await burst.done;
+    }
+  }
+
+  /** Sets a draft aside: its request is aborted and its wait ends. */
+  function supersede(burst: Burst): void {
+    burst.superseded = true;
+    burst.controller.abort();
+    burst.wake?.();
+  }
+
+  /**
+   * Shows the bot typing while it composes a reply it will post, again every
+   * `TYPING_REPEAT_MS`, until the returned function stops it. Never while it only decides.
+   */
+  function showTyping(message: Message): () => void {
+    if (!("sendTyping" in message.channel)) return () => undefined;
+    const { channel } = message;
+    const send = () => void channel.sendTyping().catch(() => undefined);
+    send();
+    const timer = setInterval(send, TYPING_REPEAT_MS);
+    timer.unref();
+    return () => clearInterval(timer);
+  }
+
+  /**
+   * Waits while the writer is still typing after their message: until `TYPING_STALE_MS`
+   * after their last typing event, at most `HOLD_CAP_MS` after the message. False when a later
+   * message of theirs took over, so this draft is dropped.
+   */
+  async function settle(message: Message, burst: Burst, startedAt: number): Promise<boolean> {
+    for (;;) {
+      if (burst.superseded) return false;
+      const last = typed.get(keyOf(message.channelId, message.author.id));
+      const at = now();
+      if (last === undefined || last <= message.createdTimestamp || at - last >= TYPING_STALE_MS || at - startedAt >= HOLD_CAP_MS) break;
+      const until = Math.min(last + TYPING_STALE_MS, startedAt + HOLD_CAP_MS);
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, until - at);
+        timer.unref();
+        burst.wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+    }
+    burst.posting = true;
+    return true;
+  }
+
+  /**
+   * Keeps the note the model wrote, cleaned and with its DM lines handled in code, or forgets
+   * it when nothing is left. Not when /memori changed their memory since `startedAt`. True
+   * when a note was saved: for someone with no row, their "ingat …" turned memory on, as `manual`.
+   */
+  function keepNote(message: Message, where: Where, written: string | undefined, previous: string | undefined, hadRow: boolean, startedAt: number, forgetAll: boolean): boolean {
+    if (written === undefined) return false;
+    if ((notesChangedAt.get(message.author.id) ?? -Infinity) >= startedAt) {
+      log.info("member note dropped", { where, why: "changed meanwhile" });
+      return false;
+    }
+    const at = now();
+    try {
+      const note = cleanNote(mergeNote(written, previous, where === "dm", forgetAll), message.client.user.id);
+      if (!note) {
+        if (hadRow) store.clearNote(message.author.id);
+        log.info("member note cleared", { where });
+        return false;
+      }
+      store.saveNote(message.author.id, note, at);
+      log.info("member note saved", { where, length: note.length, first: !hadRow });
+      return true;
+    } catch (error) {
+      log.error("could not keep the member's note", { error });
+      return false;
+    }
+  }
+
+  /** An emoji or silence, as the model chose; a reply is posted by `ask`. */
+  async function act(message: Message, where: Where, decision: Exclude<Decision, { kind: "reply" }>, logged: Record<string, unknown>): Promise<void> {
+    if (decision.kind === "silent") {
+      log.info("chat stayed silent", { where, why: decision.why, ...logged });
+      return;
+    }
+    await message.react(decision.emoji).catch((error: unknown) => log.warn("could not react", { where, error }));
+    log.info("chat reacted", { where, emoji: decision.emoji, ...logged });
+  }
+
+  async function ask(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst): Promise<void> {
+    const stopTyping = showTyping(message);
+    try {
+      await compose(message, where, startedAt, question, deciding, burst);
+    } finally {
+      stopTyping();
+    }
+  }
+
+  async function compose(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst): Promise<void> {
+    const followed = deciding === "unprompted" ? true : undefined;
     const name = message.client.user.displayName;
     const conversation = message.channelId;
-    // What the channel said lately, when the bot reads it; the stored exchanges from before that.
-    const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => other.id !== message.id && other.id !== greeting?.id);
+    // Only the asker's own note, and only with Anthropic, whose tool writes it (#100). In a
+    // public channel without its DM lines; the tool only when their mode and message allow it.
+    const notes = mayHaveNote(message);
+    const kept = notes ? store.memberNote(message.author.id) : undefined;
+    const mode: NoteMode = kept?.mode ?? "mati";
+    const instruction = noteInstruction(question, name.split(/\s+/)[0]);
+    const writable = notes && mayWrite(mode, instruction);
+    // What the channel said lately, when the bot reads it, but the burst it answers; the stored exchanges from before that.
+    const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => !burst.ids.includes(other.id));
     const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
     const said = [...turns.map((turn) => turn.answer), ...seen.filter((other) => other.self).map((other) => other.text)];
     const [site, repliedTo, named] = await Promise.all([
@@ -288,18 +501,24 @@ export function createChat(options: ChatOptions) {
       history,
       context,
       reads,
+      triages: config.triageDailyLimit > 0,
       provider: config.provider,
-      follow: following,
+      limits: { perPerson: config.userDailyLimit, daily: config.dailyLimit },
+      decides: deciding,
       asker: named(message.author.id),
       question,
-      repliedTo,
+      repliedTo: repliedTo?.text,
+      repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
+      memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
     });
 
     let result: ModelAnswer;
     try {
-      result = await model.answer(request);
+      result = await model.answer(request, { signal: burst.controller.signal });
       lastModel = result.model ?? config.models[0];
     } catch (error) {
+      // A later message of theirs took over: its answer covers this one.
+      if (burst.superseded) return;
       if (!(error instanceof ModelError)) throw error;
       log.warn("the model did not answer", { where, followed, kind: error.kind, status: error.status, error });
       if (error.kind === "quota") {
@@ -313,28 +532,32 @@ export function createChat(options: ChatOptions) {
       }
       return;
     }
-    // Nobody asked, so the model decided first: a reply, an emoji, or silence, which is never posted.
+    // The note's second round is a request too.
+    for (let extra = (result.requests ?? 1) - 1; extra > 0; extra--) budget.note(startedAt);
+    // In a channel the model decided first: a reply, an emoji, or silence, which is never posted.
     const usage = { model: result.model, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
-    const decision = following ? decide(result.text, following.why) : { kind: "reply" as const, text: result.text };
-    if (decision.kind === "silent") {
-      log.info("chat stayed silent", { where, followed, why: decision.why, ...usage });
-      return;
-    }
-    if (decision.kind === "react") {
-      await message.react(decision.emoji).catch((error: unknown) => log.warn("could not react", { where, error }));
-      log.info("chat reacted", { where, followed, emoji: decision.emoji, ...usage });
-      return;
-    }
+    // Only the model's words, or a line that says what was done with the note.
+    const forgetting = instruction === "forget" || instruction === "forget-all" || result.note === "";
+    const spoken = result.text || (result.note !== undefined && writable ? (forgetting ? CHAT_TEXT.forgot : CHAT_TEXT.noted) : "");
+    const decision = deciding ? decide(spoken) : { kind: "reply" as const, text: spoken };
+    if (burst.superseded) return;
+    // An emoji goes at once; words wait until the writer has finished.
+    if (decision.kind !== "reply") return act(message, where, decision, { followed, ...usage });
 
     // An answer cut by the token limit says so, rather than stop mid-sentence without a sign.
     const raw = result.finishReason === "MAX_TOKENS" ? `${decision.text}…` : decision.text;
     const cleaned = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site));
-    if (!cleaned && following) {
+    if (!cleaned && followed) {
       log.info("chat stayed silent", { where, followed, why: "empty", ...usage });
       return;
     }
     const text = cleaned ?? CHAT_TEXT.blocked;
-    await reply(message, text);
+    if (!(await settle(message, burst, startedAt))) {
+      log.info("chat dropped a draft", { where, followed, why: "next message" });
+      return;
+    }
+    const noted = writable ? keepNote(message, where, result.note, kept?.note, kept !== undefined, startedAt, instruction === "forget-all") : false;
+    await reply(message, noted && !kept ? `${text}\n\n${CHAT_TEXT.notedFirst}` : text);
     try {
       store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
     } catch (error) {
@@ -348,6 +571,7 @@ export function createChat(options: ChatOptions) {
       ms: now() - startedAt,
       finishReason: result.finishReason,
       promptTokens: result.promptTokens,
+      cacheReadTokens: result.cacheReadTokens,
       answerTokens: result.answerTokens,
       model: result.model,
       thoughtTokens: result.thoughtTokens,
@@ -356,47 +580,135 @@ export function createChat(options: ChatOptions) {
     });
   }
 
+  /**
+   * Whether the message gets words, and the burst they cover: a message for the bot, or one
+   * triage judged is for it, joins the writer's draft not yet posted, which already paid its
+   * limits; otherwise it pays for a burst of its own. A message refused leaves the draft as it
+   * was. An emoji or silence from triage ends it there.
+   */
+  async function admit(message: Message, where: Where, key: string, forBot: boolean): Promise<Burst | undefined> {
+    const startedAt = now();
+    // A mention alone still asks something: what they wrote before, or just hello.
+    const question = textOf(message) || BARE_MENTION;
+    if (!forBot) {
+      const decision = await triage(message, where, startedAt, question, (await joinable(key)) !== undefined);
+      if (!decision) return undefined;
+      if (decision.kind !== "reply") {
+        await act(message, where, decision, { triage: true });
+        return undefined;
+      }
+    }
+    if (stopping.signal.aborted) return undefined;
+    // Any exchange with the bot keeps their note another 90 days, posted or not.
+    if (mayHaveNote(message)) store.touchNote(message.author.id, startedAt);
+    const before = await joinable(key);
+    const addressed = forBot || (before?.addressed ?? false);
+    if (!before && !(await pay(message, where, addressed, startedAt, question))) return undefined;
+    // A redraft is a new request: it counts in the day's, and none while resting or at the day's cap, where the draft stands.
+    if (before && !budget.spend(startedAt).ok) {
+      log.info("chat let a message pass", { where, why: "redraft" });
+      return undefined;
+    }
+    // It also counts in the minute's requests for everyone, though the person's limits were paid once.
+    if (before) limits.note(startedAt);
+    if (before) supersede(before);
+    let done = () => {};
+    const burst: Burst = {
+      questions: [...(before?.questions ?? []), question],
+      ids: [...(before?.ids ?? []), message.id],
+      addressed,
+      controller: new AbortController(),
+      superseded: false,
+      posting: false,
+      done: new Promise<void>((resolve) => (done = resolve)),
+    };
+    bursts.set(key, burst);
+    finish.set(burst, done);
+    return burst;
+  }
+
+  /** Answers the burst, replying to its last message. */
+  async function run(message: Message, where: Where, key: string, burst: Burst): Promise<void> {
+    const startedAt = now();
+    // In a DM every message is for the bot and gets words; in a channel the model's first line decides.
+    const deciding: Deciding | undefined = !burst.addressed ? "unprompted" : where === "dm" ? undefined : "addressed";
+    try {
+      await ask(message, where, startedAt, burst.questions.join("\n"), deciding, burst);
+    } catch (error) {
+      log.error("chat failed", { where, followed: burst.addressed ? undefined : true, error });
+      // Nobody asked a message without a mention, so nobody hears of its failure.
+      if (burst.addressed && !burst.superseded) await reply(message, CHAT_TEXT.failed).catch(() => undefined);
+    } finally {
+      if (bursts.get(key) === burst) bursts.delete(key);
+      finish.get(burst)?.();
+      finish.delete(burst);
+    }
+  }
+
   return {
     async handle(message: Message): Promise<void> {
       const where = placeOf(message);
+      await refill(message, where);
       observe(message, where);
       if (message.author.bot || message.system || message.webhookId) return;
       // Without the message content intent, a message that isn't for the bot arrives without text.
       if (!where || !message.content) return;
-      const name = message.client.user.displayName.split(/\s+/)[0] ?? "";
-      const text = cleanQuestion(message.content, message.client.user.id);
       const forBot = isForBot(message, where);
-      // A bare greeting to the bot waits for what its writer says next.
-      const pending = greetings.get(keyOf(message));
-      if (pending) {
-        clearTimeout(pending.timer);
-        greetings.delete(keyOf(message));
-      }
-      const words = text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-      if ((forBot || callsBy(words, name.toLowerCase())) && greetsOnly(text, name)) {
-        greet(message, where);
+      // Reading its channels, the chat decides on every other message there, unless it's plainly for someone else.
+      if (!forBot && (!reads || where === "dm" || config.triageDailyLimit === 0)) return;
+      if (!forBot && forOthers(message)) {
+        log.debug("chat let a message pass", { where, why: "elsewhere" });
         return;
       }
-      // Right after a greeting, the next message is for the bot, mention or not.
-      const followed = forBot || pending ? undefined : reads && where !== "dm" ? weighFollow(message, where) : undefined;
-      if (!forBot && !pending && !followed) return;
+
+      // One message per place and writer is decided at a time, in the order they came.
+      const key = keyOf(message.channelId, message.author.id);
+      const earlier = inLine.get(key);
+      let decided = () => {};
+      const mine = new Promise<void>((resolve) => (decided = resolve));
+      inLine.set(key, mine);
+      let burst: Burst | undefined;
       try {
-        await answer(message, where, followed, pending?.message);
+        await earlier;
+        burst = await admit(message, where, key, forBot);
       } catch (error) {
-        log.error("chat failed", { where, followed, error });
-        // Nobody asked a message without a mention, so nobody hears of its failure.
-        if (!followed) await reply(message, CHAT_TEXT.failed).catch(() => undefined);
+        log.error("chat failed", { where, followed: forBot ? undefined : true, error });
+        if (forBot) await reply(message, CHAT_TEXT.failed).catch(() => undefined);
+      } finally {
+        if (inLine.get(key) === mine) inLine.delete(key);
+        decided();
       }
+      if (burst) await run(message, where, key, burst);
+    },
+
+    /** Someone started typing, as Discord tells it: kept per place and writer, in memory only, for `settle`, and forgotten within `TYPING_KEPT_MS`. */
+    typing(channelId: string, userId: string, at: number): void {
+      const key = keyOf(channelId, userId);
+      typed.set(key, at);
+      setTimeout(() => {
+        if (typed.get(key) === at) typed.delete(key);
+      }, TYPING_KEPT_MS).unref();
     },
 
     /** An edited message in a chat channel, as Discord sends it. */
     edit(message: Message): void {
-      if (reads) buffer.edit(message.channelId, message.id, cleanQuestion(message.content, message.client.user.id));
+      if (!reads) return;
+      const text = cleanQuestion(message.content, message.client.user.id);
+      changedDuringRefill.get(message.channelId)?.edited.set(message.id, text);
+      buffer.edit(message.channelId, message.id, text);
     },
 
     /** Messages deleted in a channel leave what the chat remembers of it at once. */
     forget(channelId: string, ids: readonly string[]): void {
+      const changed = changedDuringRefill.get(channelId);
+      for (const id of ids) changed?.deleted.add(id);
       buffer.forget(channelId, ids);
+    },
+
+    /** Drops every draft and aborts every request, when the chat stops. */
+    stop(): void {
+      stopping.abort();
+      for (const burst of bursts.values()) supersede(burst);
     },
 
     /** Deletes exchanges and messages older than a day, and forgets old rate-limit entries. Never throws: it runs on a timer. */
@@ -404,10 +716,14 @@ export function createChat(options: ChatOptions) {
       const at = now();
       limits.sweep(at);
       follows.sweep(at);
+      triages.sweep(at);
+      for (const [key, typedAt] of typed) if (typedAt < at - TYPING_KEPT_MS) typed.delete(key);
       buffer.purge(at - MEMORY_MS);
       try {
         const deleted = store.purgeChatTurns(at - MEMORY_MS);
         if (deleted > 0) log.debug("chat memory purged", { deleted });
+        const notes = store.purgeNotes(at - NOTE_RETENTION_MS);
+        if (notes > 0) log.info("member notes purged", { notes });
       } catch (error) {
         // Tried again on the next tick; meanwhile expired exchanges are still never sent.
         log.error("could not purge the chat's memory", { error });
@@ -416,19 +732,18 @@ export function createChat(options: ChatOptions) {
 
     status: (): ChatReport => ({ ...budget.status(now()), lastModel }),
 
-    /** Waits for bare greetings to be followed up or waved at; for tests and the eval. */
-    async settled(): Promise<void> {
-      while (greetings.size > 0 || running.size > 0) {
-        await Promise.all(running);
-        if (greetings.size > 0) await new Promise((resolve) => setTimeout(resolve, greetingMs + 1));
-      }
-    },
-
-    /** Drops the greetings still waiting, when the chat stops. */
-    stop(): void {
-      for (const { timer } of greetings.values()) clearTimeout(timer);
-      greetings.clear();
-    },
+    /** The notes for /memori: a change there drops any note a request already in flight would write. */
+    notes: {
+      memberNote: (userId) => store.memberNote(userId),
+      setNoteMode: (userId, mode, at) => {
+        notesChangedAt.set(userId, at);
+        store.setNoteMode(userId, mode, at);
+      },
+      clearNote: (userId) => {
+        notesChangedAt.set(userId, now());
+        return store.clearNote(userId);
+      },
+    } satisfies MemberNotes,
   };
 }
 

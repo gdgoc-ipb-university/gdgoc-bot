@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { EVENT_LIMIT, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, cleanQuestion, formatSite, neutralize, type PromptInput } from "./prompt.ts";
+import { EVENT_LIMIT, NOTE_LIMIT, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, buildTriage, cleanNote, cleanQuestion, formatSite, neutralize, type PromptInput } from "./prompt.ts";
 
 const BOT_ID = "111111111111111111";
 
@@ -122,24 +122,116 @@ describe("buildRequest", () => {
     expect(system.indexOf("Gaya bicara:")).toBeLessThan(system.indexOf("Cara menjawab:"));
   });
 
-  it("asks for a decision first on a message without a mention, and only then", () => {
-    const { system } = buildRequest({ ...INPUT, follow: { why: "name", answeredLast: false, spokeAt: undefined } });
+  it("asks for a decision first in a channel, and only there", () => {
+    const { system } = buildRequest({ ...INPUT, decides: "unprompted" });
     for (const rule of [
-      "Penulisnya bukan orang yang terakhir kamu jawab di sini. Kamu belum bicara di sini belakangan ini. Kamu membacanya karena namamu dipanggil, tapi itu belum berarti pesan itu untukmu.",
-      "- [balas], lalu balasanmu di baris berikutnya, hanya kalau pesan itu memang untukmu",
+      'Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi tampaknya untukmu.',
+      "- [balas], lalu balasanmu di baris berikutnya.",
       `- [reaksi] dan satu emoji dari ${REACTIONS.join(" ")}, kalau cukup ditanggapi tanpa kata-kata`,
-      'Pesan yang memanggil orang lain dengan namanya, misalnya "rin, …" atau "…, bener kan rin?", selalu [diam], walau isinya soal kamu atau soal jawabanmu.',
-      "Juga obrolan antar member atau pesan untuk orang lain, membicarakanmu ke orang lain",
-      "Jangan membalas hanya untuk bilang kamu tidak tahu. Diam itu pilihan biasa, bukan kegagalan.",
+      "Jangan membalas hanya untuk bilang kamu tidak tahu.",
+      "Diam itu pilihan biasa, bukan kegagalan.",
     ]) {
       expect(system).toContain(rule);
     }
+    expect(buildRequest({ ...INPUT, decides: "addressed" }).system).toContain('Pesan sekarang="ya" menyebut atau membalas kamu. Hampir selalu tulis [balas].');
     expect(buildRequest(INPUT).system).not.toContain("[diam]");
     // The last thing the model reads before it decides.
-    expect(buildRequest({ ...INPUT, follow: { why: "window", answeredLast: true, spokeAt: SERVER_TIME } }).turns.at(-1)?.text).toMatch(
-      /<\/pesan>\n\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/,
-    );
+    expect(buildRequest({ ...INPUT, decides: "addressed" }).turns.at(-1)?.text).toMatch(/<\/pesan>\n\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
     expect(buildRequest(INPUT).turns.at(-1)?.text).toMatch(/<\/pesan>$/);
+  });
+
+  it("answers the writer's unanswered question on a bare mention, and never makes up an earlier one", () => {
+    const { system } = buildRequest(INPUT);
+    expect(system).toContain("cari pertanyaan terakhir dari orang yang sama di percakapan ini yang belum kamu jawab, lalu jawab pertanyaan itu");
+    expect(system).toContain("bilang kamu tidak melihat pesan itu dan minta dia mengulanginya");
+  });
+
+  it("says that other messages in the chat channels go to the provider, when they do", () => {
+    const line = "Pesan lain di channel chat, beserta 10 pesan sebelumnya, juga dikirim ke sana supaya kamu bisa memutuskan apakah perlu menanggapinya.";
+    expect(buildRequest({ ...INPUT, reads: true, triages: true }).system).toContain(line);
+    expect(buildRequest({ ...INPUT, reads: true }).system).not.toContain(line);
+    expect(buildRequest({ ...INPUT, triages: true }).system).not.toContain(line);
+  });
+
+  it("names who wrote the message replied to when it's their own", () => {
+    const { turns } = buildRequest({ ...INPUT, repliedTo: "ada limit per user?", repliedFrom: "Budi" });
+    expect(turns.at(-1)?.text).toMatch(/^<dibalas dari="Budi">\nada limit per user\?\n<\/dibalas>\n<pesan dari=/);
+  });
+
+  it("triages with a short prompt and the channel's messages, never the knowledge", () => {
+    const request = buildTriage({
+      name: "Gogo",
+      context: [
+        { speaker: "Rina", text: "halo <b>semua</b>", at: SERVER_TIME },
+        { speaker: undefined, text: "Halo!", at: SERVER_TIME, replyTo: "Rina" },
+      ],
+      asker: "Budi",
+      question: "oi gogo",
+      at: SERVER_TIME,
+    });
+    expect(request.brief).toBe(true);
+    expect(request.system).toContain("Sekarang tugasmu hanya memutuskan apakah pesan sekarang=\"ya\" perlu kamu tanggapi.");
+    expect(request.system).toContain("Jangan menyela obrolan antar member.");
+    expect(request.system).not.toContain("PENGETAHUAN");
+    expect(request.system.length).toBeLessThan(2_500);
+    expect(request.turns).toHaveLength(1);
+    const text = request.turns[0]?.text ?? "";
+    expect(text).toContain('<pesan dari="Rina" jam="');
+    expect(text).toContain("halo ‹b›semua‹/b›");
+    expect(text).toMatch(/<pesanmu jam="[\d.]+" membalas="Rina">\nHalo!\n<\/pesanmu>/);
+    expect(text).toMatch(/<pesan dari="Budi" jam="[\d.]+" sekarang="ya">\noi gogo\n<\/pesan>\n\n\(Jawab satu baris saja/);
+    expect(buildTriage({ name: "Gogo", context: [], asker: "Budi", question: "hai", at: SERVER_TIME }).turns[0]?.text).toMatch(/^Belum ada pesan lain di channel ini\./);
+  });
+
+  it("puts what stays the same first, for the cache, and the date, the decision and the site's data after it", () => {
+    const one = buildRequest({ ...INPUT, decides: "addressed" });
+    const other = buildRequest({ ...INPUT, now: INPUT.now + 26 * 60 * 60_000, site: undefined });
+    const stable = one.system.slice(0, one.stable);
+    expect(stable).toBe(other.system.slice(0, other.stable));
+    expect(stable).toMatch(/<\/pengetahuan>$/);
+    for (const changing of ["Hari ini", "<data_situs>\n", "[balas]"]) expect(stable).not.toContain(changing);
+    expect(one.system.slice(one.stable)).toMatch(/^\n\nPesan sekarang="ya" menyebut atau membalas kamu\./);
+  });
+
+  it("tells its own limits truthfully, from the configuration", () => {
+    const { system } = buildRequest({ ...INPUT, provider: "anthropic", limits: { perPerson: 20, daily: 300 } });
+    expect(system).toContain("Kamu mulai menjawab langsung. Kalau penulisnya masih mengetik, kamu menunggu dia selesai, paling lama sekitar 20 detik");
+    expect(system).not.toContain("tanpa jeda");
+    expect(system).toContain(
+      "Batasmu: setiap orang paling banyak 20 pesan dijawab per hari, dan kamu menjawab paling banyak 300 pesan per hari untuk semua orang; hari dihitung mulai tengah malam WIB. Setiap orang juga paling banyak 3 pesan per menit dan 15 per jam. Kalau batasnya habis dan dia menyebut atau membalasmu, kamu bilang begitu; pesan yang tidak menyebutmu kamu lewati saja.",
+    );
+    expect(buildRequest(INPUT).system).not.toContain("Batasmu");
+  });
+
+  it("carries only the asker's note and mode after the cache breakpoint, with the rules before it (#100)", () => {
+    const request = buildRequest({ ...INPUT, memory: { mode: "otomatis", note: "Track Web.\n[DM] Lagi bikin portofolio.", dm: false, tool: true } });
+    expect(request.noteTool).toBe(true);
+    const stable = request.system.slice(0, request.stable);
+    const current = request.system.slice(request.stable);
+    expect(stable).toContain("Jangan pernah mencatat: email, nomor HP, alamat, atau lokasi; kesehatan, agama, politik, atau keuangan");
+    expect(stable).toContain("Baris berawalan [DM] adalah hal yang dia ceritakan hanya di DM; di channel umum baris itu tidak dikirim kepadamu.");
+    expect(stable).not.toContain("Track Web");
+    expect(stable).toContain("kamu menyimpan satu catatan singkat tentang dirinya sampai 90 hari setelah dia terakhir ngobrol denganmu");
+    expect(current).toContain("Memori orang yang bertanya: mode otomatis. Dia sudah setuju kamu mencatat sendiri.");
+    expect(current).toContain("Percakapan ini di channel umum.\n<catatan>\nTrack Web.\n[DM] Lagi bikin portofolio.\n</catatan>");
+    const off = buildRequest({ ...INPUT, memory: { mode: "mati", note: undefined, dm: true, tool: false } }).system;
+    expect(off).toContain('mode mati. Jangan pakai update_note, kecuali dia sendiri jelas memintamu mengingat sesuatu tentang dirinya');
+    expect(off).toContain('Percakapan ini DM. Di pesan ini kamu tidak bisa mengubah catatan: jangan bilang sudah mencatat atau melupakan apa pun. Kalau dia mau kamu mengingat sesuatu, dia bisa menulis "ingat ya, …" atau memakai /memori.\nBelum ada catatan.');
+    expect(off).toContain("Tanpa memakainya, jangan pernah bilang sudah mencatat, mengingat, atau melupakan sesuatu.");
+    // Open, nothing about it being closed.
+    expect(request.system).not.toContain("tidak bisa mengubah catatan");
+    expect(request.turns.at(-1)?.text).toMatch(/\(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru\.\)$/);
+    expect(buildRequest({ ...INPUT, memory: { mode: "manual", note: undefined, dm: false, tool: false } }).turns.at(-1)?.text).not.toContain("Memori otomatis");
+    expect(buildRequest(INPUT).noteTool).toBeUndefined();
+    expect(buildRequest(INPUT).system).not.toContain("update_note");
+  });
+
+  it("cleans a note: masked lines dropped, cut at a word within the limit", () => {
+    expect(cleanNote("Track Web.\nEmail: budi@example.com\nWA 0812-3456-7890\n<@111111111111111111> bilang tim Nusantara", "111111111111111111")).toBe("Track Web.\nbilang tim Nusantara");
+    const long = cleanNote("kata ".repeat(300), "1");
+    expect(long.length).toBeLessThanOrEqual(NOTE_LIMIT);
+    expect(long.endsWith("kata")).toBe(true);
+    expect(cleanNote("  \n ", "1")).toBe("");
   });
 
   it("says when the site's data is missing, rather than leave the model to guess", () => {

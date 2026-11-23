@@ -7,7 +7,8 @@ import type { ModelRequest } from "./prompt.ts";
  * and errors name what went wrong, never the key, the request or Google's message.
  */
 export interface ChatModel {
-  answer(request: ModelRequest): Promise<ModelAnswer>;
+  /** `signal` cancels a request whose answer is no longer wanted, where the provider allows (#92). */
+  answer(request: ModelRequest, options?: { signal?: AbortSignal }): Promise<ModelAnswer>;
 }
 
 export interface ModelAnswer {
@@ -18,6 +19,13 @@ export interface ModelAnswer {
   answerTokens: number | undefined;
   /** Spent thinking, before the answer; they count against `MAX_OUTPUT_TOKENS` too. */
   thoughtTokens: number | undefined;
+  /** The asker's whole new note, when the model wrote one with its note tool (#100); "" forgets it all. */
+  note?: string;
+  /** Requests this answer took, when more than one: the note tool's round adds one. */
+  requests?: number;
+  /** Of `promptTokens`, those read from the provider's prompt cache, and those written to it, where it says. */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
   /** The model that answered, when the provider says: with fallbacks, not always the first. */
   model?: string;
 }

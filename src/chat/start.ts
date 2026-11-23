@@ -1,5 +1,6 @@
-import { Events, type Client, type ClientEvents, type Message } from "discord.js";
+import { DiscordAPIError, Events, RESTJSONErrorCodes, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
+import type { MemberNotes } from "../commands/memori.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
 import { createAnthropic, type AnthropicWatch } from "./anthropic.ts";
@@ -11,6 +12,8 @@ import { readKnowledge, type Knowledge } from "./knowledge.ts";
 
 /** How often exchanges older than a day are deleted from the store. */
 export const PURGE_INTERVAL_MS = 10 * 60_000;
+/** How often the owners of member notes are checked to still be in the server (#100). */
+export const MEMBER_SWEEP_MS = 24 * 60 * 60_000;
 
 export interface StartChatOptions extends Omit<ChatOptions, "store" | "model" | "knowledge"> {
   client: Client;
@@ -26,6 +29,10 @@ export interface StartChatOptions extends Omit<ChatOptions, "store" | "model" | 
 export interface RunningChat {
   /** The day's requests, quota errors, limit and rest, and the last model, for staff's /status (#7). */
   status(): ChatReport;
+  /** Members' notes, for /memori (#100), while the chat keeps notes or the store still holds some. */
+  notes: MemberNotes | undefined;
+  /** Whether the chat writes new notes: only with Anthropic, whose tool writes them. */
+  keepsNotes: boolean;
   stop(): void;
 }
 
@@ -57,6 +64,11 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   const chat = createChat({ ...options, store, model, knowledge });
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
+  // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
+  const typing = ({ channel, user, startedTimestamp }: ClientEvents[Events.TypingStart][0]) => {
+    if (!user.bot && typingCounts(channel, options.config)) chat.typing(channel.id, user.id, startedTimestamp);
+  };
+  client.on(Events.TypingStart, typing);
   // Reading its channels, the chat keeps edits and forgets what's deleted.
   const edited = (...[, message]: ClientEvents[Events.MessageUpdate]) => chat.edit(message);
   const deleted = (message: ClientEvents[Events.MessageDelete][0]) => chat.forget(message.channelId, [message.id]);
@@ -69,6 +81,12 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   chat.purge();
   const timer = setInterval(() => chat.purge(), PURGE_INTERVAL_MS);
   timer.unref();
+  // A member who leaves the server takes their note with them, within a day: checked once connected, then daily.
+  // The privileged Server Members intent stays off, so Discord sends no leave event.
+  const sweepNow = () => void sweepLeavers(client, options.guildId, store, log);
+  client.once(Events.ClientReady, sweepNow);
+  const sweep = setInterval(sweepNow, MEMBER_SWEEP_MS);
+  sweep.unref();
   log.info("chat on", {
     provider: config.provider,
     models: config.models,
@@ -82,16 +100,30 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
 
   return {
     status: () => chat.status(),
+    notes: config.provider === "anthropic" || store.noteOwners().length > 0 ? chat.notes : undefined,
+    keepsNotes: config.provider === "anthropic",
     stop() {
-      clearInterval(timer);
       chat.stop();
+      clearInterval(timer);
+      clearInterval(sweep);
+      client.off(Events.ClientReady, sweepNow);
       client.off(Events.MessageCreate, listener);
+      client.off(Events.TypingStart, typing);
       client.off(Events.MessageUpdate, edited);
       client.off(Events.MessageDelete, deleted);
       client.off(Events.MessageBulkDelete, purged);
       store.close();
     },
   };
+}
+
+/** Whether someone typing there matters to the chat: its channels and their threads, and DMs only while they're on. */
+export function typingCounts(
+  channel: { id: string; parentId?: string | null; isDMBased(): boolean; isThread(): boolean },
+  config: Pick<ChatConfig, "dms" | "channelIds">,
+): boolean {
+  if (channel.isDMBased()) return config.dms;
+  return config.channelIds.includes(channel.id) || (channel.isThread() && config.channelIds.includes(channel.parentId ?? ""));
 }
 
 /** The configured provider's client: Anthropic's one model, OpenRouter's free models in order, or Gemini's one model. */
@@ -101,4 +133,23 @@ export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" |
   return config.provider === "openrouter"
     ? createOpenRouter({ apiKey, models, thinkingLevel })
     : createGemini({ apiKey, model: models[0] ?? DEFAULT_GEMINI_MODEL, thinkingLevel });
+}
+
+/** Deletes the notes of members no longer in the server, asking Discord, not the cache; a failure to ask leaves the note for the next day. */
+export async function sweepLeavers(client: Pick<Client, "guilds">, guildId: string, store: Pick<Store, "noteOwners" | "deleteMemberNote">, log: StartChatOptions["log"]): Promise<number> {
+  const guild = client.guilds.cache.get(guildId);
+  if (!guild) return 0;
+  let deleted = 0;
+  for (const userId of store.noteOwners()) {
+    try {
+      // Forced, so a member who left isn't found in the cache.
+      await guild.members.fetch({ user: userId, force: true });
+    } catch (error) {
+      if (!(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember)) continue;
+      store.deleteMemberNote(userId);
+      deleted++;
+    }
+  }
+  if (deleted > 0) log.info("member notes deleted for members who left", { deleted });
+  return deleted;
 }

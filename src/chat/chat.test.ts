@@ -1,24 +1,35 @@
-import { MessageFlags } from "discord.js";
-import { describe, expect, it } from "vitest";
+import { MessageFlags, type Message } from "discord.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
 import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
-import { FOLLOW_WINDOW_MS } from "./attention.ts";
-import { CHAT_TEXT, HISTORY_TURNS, MEMORY_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { WIB, nextQuotaDay } from "./limits.ts";
+import { BARE_MENTION } from "./prompt.ts";
 import { WITHHELD } from "./reply.ts";
 import { CHAT_CONFIG, IDS, KNOWLEDGE, fakeMessage, fakeModel, type FakeAnswer, type FakeMessageOptions } from "./test-chat.ts";
 
-function setup(
-  options: { config?: Partial<typeof CHAT_CONFIG>; answers?: FakeAnswer[]; siteApi?: ReturnType<typeof fakeSiteApi> | null; reads?: boolean; greetingMs?: number } = {},
+function base(
+  options: {
+    config?: Partial<typeof CHAT_CONFIG>;
+    answers?: FakeAnswer[];
+    triage?: FakeAnswer[];
+    siteApi?: ReturnType<typeof fakeSiteApi> | null;
+    reads?: boolean;
+    notesOpen?: boolean;
+    /** The fake timers' clock, for waits that run on timers. */
+    clock?: () => number;
+  } = {},
 ) {
   let time = SERVER_TIME;
+  const current = () => options.clock?.() ?? time;
   const lines: string[] = [];
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
   const store = openStore(":memory:");
-  const { model, answer, requests } = fakeModel(options.answers);
+  // Triage lets the channel's chatter pass unless a test says otherwise.
+  const { model, answer, requests, triages, pause, cancelled } = fakeModel(options.answers, options.triage ?? ["[diam]"]);
   const siteApi = options.siteApi === null ? undefined : (options.siteApi ?? fakeSiteApi({ events: [EXAMPLE.event] }));
   const chat = createChat({
     config: { ...CHAT_CONFIG, ...options.config },
@@ -29,20 +40,23 @@ function setup(
     model,
     knowledge: KNOWLEDGE,
     reads: options.reads,
+    notesOpen: options.notesOpen,
     log,
-    now: () => time,
-    greetingMs: options.greetingMs ?? 20,
+    now: current,
   });
   const send = async (message: FakeMessageOptions = {}) => {
-    const fake = fakeMessage({ at: time, ...message });
+    const fake = fakeMessage({ at: current(), ...message });
     await chat.handle(fake.message);
     return fake;
   };
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  return { chat, store, answer, requests, send, lines, entries, advance: (ms: number) => (time += ms), now: () => time };
+  return { chat, store, answer, requests, triages, pause, cancelled, send, lines, entries, advance: (ms: number) => (time += ms), now: current };
 }
 
+const setup = base;
 const said = (fake: { replies: { content?: string }[] }) => fake.replies.map((reply) => reply.content);
+/** After a message in a channel, the reminder that the model decides first. */
+const DECIDE = "\n(Baris pertama jawabanmu: [balas], [reaksi], atau [diam].)";
 
 describe("when the chat answers", () => {
   it("answers a mention in an allowed channel, pinging no one and without link previews", async () => {
@@ -64,14 +78,14 @@ describe("when the chat answers", () => {
     const { send, requests } = setup();
     const fake = await send({ content: "terus finalnya di mana?", mention: false, replyTo: "Final daring 17 Januari 2027." });
     expect(said(fake)).toHaveLength(1);
-    expect(requests[0]?.turns.at(-1)?.text).toBe("<dibalas>\nFinal daring 17 Januari 2027.\n</dibalas>\n<pesan dari=\"Budi Santoso\" sekarang=\"ya\">\nterus finalnya di mana?\n</pesan>");
+    expect(requests[0]?.turns.at(-1)?.text).toBe(`<dibalas>\nFinal daring 17 Januari 2027.\n</dibalas>\n<pesan dari="Budi Santoso" sekarang="ya">\nterus finalnya di mana?\n</pesan>${DECIDE}`);
   });
 
   it("masks the message replied to, such as an announcement with mentions", async () => {
     const { send, requests } = setup();
     await send({ mention: false, content: "maksudnya?", replyTo: "<@&999999999999999999> Hubungi <@888888888888888888> di 0812-3456-7890 atau rina@example.com" });
     expect(requests[0]?.turns.at(-1)?.text).toBe(
-      "<dibalas>\n@role Hubungi @seseorang di [nomor disamarkan] atau [email disamarkan]\n</dibalas>\n<pesan dari=\"Budi Santoso\" sekarang=\"ya\">\nmaksudnya?\n</pesan>",
+      `<dibalas>\n@role Hubungi @seseorang di [nomor disamarkan] atau [email disamarkan]\n</dibalas>\n<pesan dari="Budi Santoso" sekarang="ya">\nmaksudnya?\n</pesan>${DECIDE}`,
     );
   });
 
@@ -109,45 +123,33 @@ describe("when the chat answers", () => {
   it.each<[string, FakeMessageOptions]>([
     ["a bare mention", { content: `<@${IDS.bot}>` }],
     ["a mention and a greeting", { content: `<@${IDS.bot}> hai!` }],
-    ["a greeting by name", { content: "pagi gogo", mention: false }],
-    ["a greeting in a DM", { dm: true, mention: false, content: "halo" }],
-  ])("waves at %s when nothing follows: no words, no request", async (_, message) => {
-    const { send, chat, answer, entries } = setup({ config: { dms: true } });
+  ])("sends %s to the model at once, which may answer with an emoji", async (_, message) => {
+    const { send, requests } = setup({ answers: ["[reaksi] 👋"] });
     const fake = await send(message);
-    await chat.settled();
     expect(fake.replies).toEqual([]);
     expect(fake.reactions).toEqual(["👋"]);
-    expect(answer).not.toHaveBeenCalled();
-    expect(entries().find((entry) => entry.msg === "chat waved")).toBeDefined();
-  });
-
-  it("answers what follows a bare greeting, mention or not, with the greeting in front, and doesn't wave", async () => {
-    const { send, chat, requests } = setup({ greetingMs: 200 });
-    const greeting = await send({ content: `<@${IDS.bot}> halo` });
-    const question = await send({ content: "kapan final Tech League?", mention: false });
-    await chat.settled();
-    expect(said(question)).toHaveLength(1);
-    expect(greeting.reactions).toEqual([]);
     expect(requests).toHaveLength(1);
-    expect(requests[0]?.turns.at(-1)?.text).toBe('<pesan dari="Budi Santoso" sekarang="ya">\nhalo\nkapan final Tech League?\n</pesan>');
+    expect(requests[0]?.system).toContain('Pesan sekarang="ya" menyebut atau membalas kamu. Hampir selalu tulis [balas].');
   });
 
-  it("answers a greeting with a question at once", async () => {
-    const { send, answer } = setup();
-    const fake = await send({ content: `<@${IDS.bot}> halo gogo, kapan final?` });
-    expect(said(fake)).toHaveLength(1);
-    expect(fake.reactions).toEqual([]);
-    expect(answer).toHaveBeenCalledOnce();
+  it("sends a bare mention as one, and answers it with words when the model writes some", async () => {
+    const { send, requests } = setup({ answers: ["[balas]\nHai! Ada apa?"] });
+    expect(said(await send({ content: `<@${IDS.bot}>` }))).toEqual(["Hai! Ada apa?"]);
+    expect(requests[0]?.turns.at(-1)?.text).toContain(`<pesan dari="Budi Santoso" sekarang="ya">\n${BARE_MENTION}\n</pesan>`);
   });
 
-  it("waves only once a minute at the same person there", async () => {
-    const { send, chat, advance } = setup();
-    const first = await send({ content: `<@${IDS.bot}>` });
-    await chat.settled();
-    advance(30_000);
-    const second = await send({ content: `<@${IDS.bot}> halo` });
-    await chat.settled();
-    expect([first.reactions, second.reactions]).toEqual([["👋"], []]);
+  it("answers a greeting in a DM with words, without a decision", async () => {
+    const { send, requests } = setup({ config: { dms: true }, answers: ["Halo juga!"] });
+    expect(said(await send({ dm: true, mention: false, content: "halo" }))).toEqual(["Halo juga!"]);
+    expect(requests[0]?.system).not.toContain("[diam]");
+  });
+
+  it("stays silent on a mention when the model says so, keeping nothing", async () => {
+    const { send, store, entries } = setup({ answers: ["[diam]"] });
+    const fake = await send({ content: `<@${IDS.bot}> bodoh` });
+    expect([fake.replies, fake.reactions]).toEqual([[], []]);
+    expect(entries().find((entry) => entry.msg === "chat stayed silent")).toMatchObject({ why: "chosen" });
+    expect(store.chatTurns(IDS.channel, 0, 10)).toEqual([]);
   });
 });
 
@@ -156,7 +158,7 @@ describe("what the model is sent", () => {
     const { send, requests } = setup();
     await send({ content: `<@${IDS.bot}> emailku budi@student.example.ac.id, kapan final?` });
     const sent = JSON.stringify(requests[0]);
-    expect(requests[0]?.turns.at(-1)?.text).toBe('<pesan dari="Budi Santoso" sekarang="ya">\nemailku [email disamarkan], kapan final?\n</pesan>');
+    expect(requests[0]?.turns.at(-1)?.text).toBe(`<pesan dari="Budi Santoso" sekarang="ya">\nemailku [email disamarkan], kapan final?\n</pesan>${DECIDE}`);
     for (const secret of [IDS.author, IDS.channel, IDS.guild, IDS.bot, "budi_test", "budi@student"]) expect(sent).not.toContain(secret);
     expect(requests[0]?.system).toContain("Final daring (Tech League)");
   });
@@ -179,7 +181,7 @@ describe("what the model is sent", () => {
 describe("memory", () => {
   const OTHER = IDS.other;
   const user = (text: string, from = "Budi Santoso") => ({ role: "user", text: `<pesan dari="${from}">\n${text}\n</pesan>` });
-  const asked = (text: string, from = "Budi Santoso") => ({ role: "user", text: `<pesan dari="${from}" sekarang="ya">\n${text}\n</pesan>` });
+  const asked = (text: string, from = "Budi Santoso") => ({ role: "user", text: `<pesan dari="${from}" sekarang="ya">\n${text}\n</pesan>${DECIDE}` });
 
   it("sends the channel's last exchanges, and forgets them after a day", async () => {
     const { send, requests, advance, chat, store } = setup({ answers: ["Satu.", "Dua.", "Tiga."] });
@@ -250,19 +252,19 @@ describe("reading its channels", () => {
   const gogo = (content: string, at: number) => ({ content, mention: false, author: { id: IDS.bot, bot: true }, at });
 
   it("shows what the channel said around the question, by name and time, with its own answers as its turns", async () => {
-    const { send, requests, advance, now, answer } = setup({ reads: true, answers: ["Finalnya 17 Januari.", "Iya, daring."] });
+    const { send, requests, advance, now } = setup({ reads: true, answers: ["Finalnya 17 Januari.", "Iya, daring."] });
     const asked = await send({ content: `<@${IDS.bot}> kapan final?` });
     await send(gogo("Finalnya 17 Januari.", now()));
     advance(60_000);
     await send({ content: "eh finalnya online kan?", mention: false, author: { id: IDS.other }, replyToId: asked.raw.id });
     await send({ content: `<@${IDS.bot}> iya kah?` });
-    expect(answer).toHaveBeenCalledTimes(2);
+    expect(requests).toHaveLength(2);
     expect(requests[1]?.turns).toEqual([
       { role: "user", text: `<pesan dari="Budi Santoso" jam="${jam(now() - 60_000)}">\nkapan final?\n</pesan>` },
       { role: "model", text: "Finalnya 17 Januari." },
       {
         role: "user",
-        text: `<pesan dari="Rina" jam="${jam(now())}" membalas="Budi Santoso">\neh finalnya online kan?\n</pesan>\n<pesan dari="Budi Santoso" sekarang="ya">\niya kah?\n</pesan>`,
+        text: `<pesan dari="Rina" jam="${jam(now())}" membalas="Budi Santoso">\neh finalnya online kan?\n</pesan>\n<pesan dari="Budi Santoso" sekarang="ya">\niya kah?\n</pesan>${DECIDE}`,
       },
     ]);
     expect(requests[1]?.system).toContain("Pesan lain di channel ini, yang tidak ditujukan kepadamu, juga ikut sebagai konteks");
@@ -291,6 +293,55 @@ describe("reading its channels", () => {
     expect(requests[0]?.turns[2]?.text).toMatch(/^<pesan dari="Rina" jam="[\d.]+">\noh oke\n<\/pesan>\n<pesan dari="Budi Santoso" sekarang="ya">/);
   });
 
+  it("after a start, reads the channel's last messages from Discord once, and sees the question it missed", async () => {
+    const { send, requests, now, entries } = setup({ reads: true, answers: ["Daring, 17 Januari 2027."] });
+    const earlier = [
+      fakeMessage({ content: "eh gogo, final tech league online atau offline?", mention: false, at: now() - 60_000 }).message,
+      fakeMessage({ content: "beep", mention: false, author: { id: "999999999999999994", bot: true }, at: now() - 50_000 }).message,
+      fakeMessage({ content: "kemarin lusa", mention: false, author: { id: IDS.other }, at: now() - MEMORY_MS - 1 }).message,
+    ];
+    const first = await send({ content: `<@${IDS.bot}> jawab dong chat gua sebelumnya`, earlier });
+    expect(said(first)).toEqual(["Daring, 17 Januari 2027."]);
+    expect(first.channel.messages?.fetch).toHaveBeenCalledWith({ limit: REFILL_LIMIT, before: first.raw.id });
+    const sent = requests[0]?.turns.map((turn) => turn.text).join("\n") ?? "";
+    expect(sent).toContain("eh gogo, final tech league online atau offline?");
+    expect(sent).not.toContain("beep");
+    expect(sent).not.toContain("kemarin lusa");
+    expect(entries().find((entry) => entry.msg === "chat read the channel's last messages")).toMatchObject({ kept: 1 });
+
+    const second = await send({ content: `<@${IDS.bot}> makasih`, earlier: [] });
+    expect(second.channel.messages?.fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a deletion or an edit that comes while the channel's last messages are read", async () => {
+    const { chat, send, requests, now } = setup({ reads: true });
+    const deleted = fakeMessage({ content: "nomorku sekian", mention: false, at: now() - 2_000 }).message;
+    const edited = fakeMessage({ content: "finalnya kapan", mention: false, author: { id: IDS.other }, at: now() - 1_000 }).message;
+    let arrive: (messages: Message[]) => void = () => undefined;
+    const earlier = new Promise<Message[]>((resolve) => (arrive = resolve));
+    const asked = send({ content: `<@${IDS.bot}> ada yang tahu?`, earlier });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    chat.forget(IDS.channel, [deleted.id]);
+    chat.edit({ ...edited, content: "finalnya kapan? online?" } as never);
+    arrive([edited, deleted]);
+    await asked;
+    const sent = requests[0]?.turns.map((turn) => turn.text).join("\n") ?? "";
+    expect(sent).not.toContain("nomorku");
+    expect(sent).toContain("finalnya kapan? online?");
+  });
+
+  it("goes on without the channel's last messages when Discord won't give them, and never reads a DM's", async () => {
+    const { send, entries } = setup({ reads: true, config: { dms: true } });
+    expect(said(await send({ earlier: new Error("Missing Access") }))).toHaveLength(1);
+    expect(entries().find((entry) => entry.msg === "could not read the channel's last messages")).toBeDefined();
+    const dm = await send({ dm: true, mention: false, content: "halo", earlier: [] });
+    expect(dm.channel.messages?.fetch).not.toHaveBeenCalled();
+
+    const deaf = setup();
+    const fake = await deaf.send({ earlier: [] });
+    expect(fake.channel.messages?.fetch).not.toHaveBeenCalled();
+  });
+
   it("leaves out other bots, its own post with nothing before it, DMs, and everything without the intent", async () => {
     const reading = setup({ reads: true, config: { dms: true } });
     await reading.send(gogo("Pengumuman: Study Jam besok.", reading.now()));
@@ -310,179 +361,490 @@ describe("reading its channels", () => {
 
 describe("answering without a mention", () => {
   const gogo = (content: string, at: number) => ({ content, mention: false, author: { id: IDS.bot, bot: true }, at });
-  const said = (fake: { replies: { content?: string }[] }) => fake.replies.map((reply) => reply.content);
 
-  /** A chat that answered a mention and saw its own answer, a minute ago; later answers are replies unless tagged. */
-  async function talking(answers: FakeAnswer[], config: Partial<typeof CHAT_CONFIG> = {}) {
-    const decided = answers.map((answer) => (typeof answer === "string" && !answer.startsWith("[") ? `[balas]\n${answer}` : answer));
-    const chat = setup({ reads: true, answers: ["Finalnya 17 Januari.", ...decided], config });
-    await chat.send({ content: `<@${IDS.bot}> kapan final?` });
-    await chat.send(gogo("Finalnya 17 Januari.", chat.now()));
-    chat.advance(60_000);
-    return chat;
-  }
+  /** A chat reading its channel; triage says `[balas]` unless told otherwise. */
+  const reading = (options: Parameters<typeof setup>[0] = {}) => setup({ reads: true, triage: ["[balas]"], ...options });
 
-  it("answers within ten minutes after it spoke, once its writer pauses, and keeps the exchange", async () => {
-    const { send, chat, requests, entries, store } = await talking(["Iya, daring kok."]);
-    const fake = await send({ content: "online kan?", mention: false });
-    await chat.settled();
-    expect(said(fake)).toEqual(["Iya, daring kok."]);
-    expect(fake.channel.sendTyping).not.toHaveBeenCalled();
-    expect(requests[1]?.system).toContain("Pesan sekarang=\"ya\" tidak menyebut atau membalas kamu");
-    expect(requests[1]?.turns.at(-1)?.text).toContain('<pesan dari="Budi Santoso" sekarang="ya">\nonline kan?\n</pesan>');
-    expect(entries().filter((entry) => entry.msg === "chat answered").map((entry) => entry.followed)).toEqual([undefined, "window"]);
-    expect(store.chatTurns(IDS.channel, 0, 10)).toHaveLength(2);
+  it("triages each message briefly, then answers one triage says is for it, and keeps the exchange", async () => {
+    const { send, triages, requests, entries, store } = reading({ answers: ["[balas]\nAda, 20 pesan per orang sehari."] });
+    const fake = await send({ content: "ada delaynya ga gogo? atau limit per usernya?", mention: false });
+    expect(said(fake)).toEqual(["Ada, 20 pesan per orang sehari."]);
+    expect(triages).toHaveLength(1);
+    expect(triages[0]).toMatchObject({ brief: true });
+    expect(triages[0]?.system).not.toContain("PENGETAHUAN");
+    expect(triages[0]?.turns.at(-1)?.text).toContain('<pesan dari="Budi Santoso" jam="');
+    expect(triages[0]?.turns.at(-1)?.text).toContain('sekarang="ya">\nada delaynya ga gogo? atau limit per usernya?\n</pesan>');
+    expect(requests[0]?.system).toContain('Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi tampaknya untukmu.');
+    expect(entries().find((entry) => entry.msg === "chat triaged")).toMatchObject({ decision: "reply" });
+    expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ followed: true });
+    expect(store.chatTurns(IDS.channel, 0, 10)).toHaveLength(1);
   });
 
-  it("answers a quick back-and-forth with the person it just answered, as in the live test at 03:36:14 and 03:36:28", async () => {
-    const replies = ["Iya, daring.", "Daftarnya 7 Desember.", "Minta kode ke kaptennya."];
-    const { send, chat, advance } = await talking(replies);
-    for (const [index, text] of ["online kan?", "terus daftarnya kapan?", "kalau gabung tim temen?"].entries()) {
-      const fake = await send({ content: text, mention: false });
-      await chat.settled();
-      expect(said(fake)).toEqual([replies[index]]);
-      advance(14_000);
+  it("shows triage the channel's last ten messages, its own marked as its own", async () => {
+    const { send, triages, now, advance } = reading({ triage: ["[diam]"] });
+    for (let i = 1; i <= 11; i++) {
+      await send({ content: `pesan ${i}`, mention: false, author: { id: i % 2 ? IDS.author : IDS.other } });
+      advance(20_000);
     }
+    await send(gogo("Halo semua!", now()));
+    await send({ content: "oi gogo", mention: false });
+    const sent = triages.at(-1)?.turns[0]?.text ?? "";
+    expect(sent).not.toContain("pesan 2\n");
+    expect(sent).toContain("pesan 3\n");
+    expect(sent).toMatch(/<pesanmu jam="[\d.]+">\nHalo semua!\n<\/pesanmu>/);
+    expect(sent).toMatch(/\(Jawab satu baris saja: \[balas\], \[reaksi\] dan satu emoji, atau \[diam\]\.\)$/);
   });
 
-  it("still lets one person joining in through per channel per 30 seconds", async () => {
-    const { send, chat, advance, entries } = await talking(["Boleh kok.", "Tidak dipakai."]);
-    const joined = await send({ content: "gogo, aku boleh ikut nanya?", mention: false, author: { id: IDS.other } });
-    await chat.settled();
-    advance(10_000);
-    const third = await send({ content: "eh gogo, finalnya online?", mention: false, author: { id: "999999999999999995" } });
-    await chat.settled();
-    expect(said(joined)).toEqual(["Boleh kok."]);
-    expect(third.replies).toEqual([]);
-    expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["budget"]);
+  it("reacts or stays silent as triage says, without a full answer", async () => {
+    const { send, requests, entries } = reading({ triage: ["[reaksi] 👋", "[diam]", "Mungkin."] });
+    const greeted = await send({ content: "oi gogo", mention: false });
+    const insulted = await send({ content: "bodoh banget lah", mention: false });
+    const unclear = await send({ content: "hmm", mention: false });
+    expect([greeted.reactions, insulted.reactions, unclear.reactions]).toEqual([["👋"], [], []]);
+    expect([greeted, insulted, unclear].flatMap((fake) => fake.replies)).toEqual([]);
+    expect(requests).toEqual([]);
+    expect(entries().filter((entry) => entry.msg === "chat stayed silent").map((entry) => entry.why)).toEqual(["chosen", "untagged"]);
   });
 
-  it("tells the model who wrote it to the bot, and asks it to decide first", async () => {
-    const { send, chat, requests, advance } = await talking(["[diam]", "[diam]"]);
-    await send({ content: "online kan?", mention: false });
-    await chat.settled();
-    advance(40_000);
-    await send({ content: "rin, nanti jadi?", mention: false, author: { id: IDS.other } });
-    await chat.settled();
-    expect(requests[1]?.system).toContain("Penulisnya orang yang terakhir kamu jawab di sini. Kamu terakhir bicara di sini sekitar 1 menit lalu. Kamu membacanya karena kamu baru bicara di sini");
-    expect(requests[2]?.system).toContain("Penulisnya bukan orang yang terakhir kamu jawab di sini.");
-    expect(requests[0]?.system).not.toContain("Putuskan dulu");
+  it("posts an untagged answer after triage, but not one the model then keeps silent", async () => {
+    const { send, entries } = reading({ answers: [{ text: "Study Jam itu belajar bareng dari dasar.", finishReason: "STOP" }, "[diam]"] });
+    expect(said(await send({ content: "gogo, Study Jam itu apa sih?", mention: false }))).toEqual(["Study Jam itu belajar bareng dari dasar."]);
+    expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ untagged: true });
+    expect((await send({ content: "rin, nanti jadi?", mention: false })).replies).toEqual([]);
   });
 
-  it("reacts with the emoji the model chose, posting and keeping nothing else", async () => {
-    const { send, chat, entries, store } = await talking(["[reaksi] 👍"]);
-    const fake = await send({ content: "wkwk oke, aku makan siang dulu", mention: false });
-    await chat.settled();
-    expect(fake.reactions).toEqual(["👍"]);
-    expect(fake.replies).toEqual([]);
-    expect(entries().find((entry) => entry.msg === "chat reacted")).toMatchObject({ followed: "window", emoji: "👍" });
-    expect(store.chatTurns(IDS.channel, 0, 10)).toHaveLength(1);
+  it.each<[string, FakeMessageOptions]>([
+    ["a mention of someone else", { content: "tolong cek ini dong", mentions: [IDS.other] }],
+    ["a reply to someone else's message", { content: "iya bener", replyToId: "123456789012345678", replyToAuthor: IDS.other }],
+  ])("lets %s pass without a request", async (_, message) => {
+    const { send, answer, entries } = reading();
+    await send({ mention: false, ...message });
+    expect(answer).not.toHaveBeenCalled();
+    expect(entries().find((entry) => entry.msg === "chat let a message pass")).toMatchObject({ why: "elsewhere" });
   });
 
-  it.each<[string, FakeAnswer, string]>([
-    // As the model gives it, untouched by the helper's tagging.
-    ["an answer without a decision", { text: "Silakan makan siang ya!", finishReason: "STOP" }, "untagged"],
-    ["an emoji off the list", "[reaksi] 🖕", "emoji"],
-    ["a reply that cleaning empties", "[balas]\nhttps://evil.example", "empty"],
-  ])("stays silent on %s, rather than post something nobody asked for", async (_, answer, why) => {
-    const { send, chat, entries } = await talking([answer]);
-    const fake = await send({ content: "oke deh, aku makan siang dulu ya", mention: false });
-    await chat.settled();
-    expect(fake.replies).toEqual([]);
-    expect(fake.reactions).toEqual([]);
-    expect(entries().find((entry) => entry.msg === "chat stayed silent")).toMatchObject({ why });
+  it("takes a reply to one's own message as pointing at it, and shows triage and the answer what it says", async () => {
+    const { send, triages, requests } = reading({ answers: ["[balas]\nAda, 20 sehari per orang."] });
+    const fake = await send({ content: "yang ini go maksudnya", mention: false, replyToId: "123456789012345678", replyToAuthor: IDS.author, replyToText: "ada limit per usernya?" });
+    expect(said(fake)).toEqual(["Ada, 20 sehari per orang."]);
+    expect(triages[0]?.turns[0]?.text).toContain('<dibalas dari="pesannya sendiri">\nada limit per usernya?\n</dibalas>');
+    expect(requests[0]?.turns.at(-1)?.text).toContain('<dibalas dari="Budi Santoso">\nada limit per usernya?\n</dibalas>\n<pesan dari="Budi Santoso" sekarang="ya">');
   });
 
-  it("stays silent when the model says so, posting and keeping nothing", async () => {
-    const { send, chat, entries, store } = await talking(["[diam]"]);
-    const fake = await send({ content: "rin nanti malam jadi nugas?", mention: false, author: { id: IDS.other } });
-    await chat.settled();
-    expect(fake.replies).toEqual([]);
-    expect(entries().find((entry) => entry.msg === "chat stayed silent")).toMatchObject({ followed: "window" });
-    expect(store.chatTurns(IDS.channel, 0, 10)).toHaveLength(1);
+  it("names the message replied to in triage when it already sees it", async () => {
+    const { send, triages } = reading({ triage: ["[diam]"] });
+    const question = await send({ content: "ada limit per usernya?", mention: false });
+    await send({ content: "yang ini go maksudnya", mention: false, replyToId: question.raw.id, replyToAuthor: IDS.author, replyToText: "ada limit per usernya?" });
+    expect(triages[1]?.turns[0]?.text).toContain('membalas="pesannya sendiri" sekarang="ya">\nyang ini go maksudnya');
+    expect(triages[1]?.turns[0]?.text).not.toContain("<dibalas");
   });
 
-  it("posts an answer to a call by name even without the tag, but not one inside the window", async () => {
-    const called = setup({ reads: true, answers: [{ text: "Study Jam itu belajar teknologi bareng dari dasar.", finishReason: "STOP" }] });
-    const fake = await called.send({ content: "gogo, Study Jam itu apa sih?", mention: false });
-    await called.chat.settled();
-    expect(said(fake)).toEqual(["Study Jam itu belajar teknologi bareng dari dasar."]);
-    expect(called.entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ followed: "name", untagged: true });
+  it("triages within CHAT_TRIAGE_DAILY_LIMIT, apart from the day's answers and the person's", async () => {
+    const { send, answer, chat, entries } = reading({ triage: ["[diam]"], config: { triageDailyLimit: 2, userDailyLimit: 1 } });
+    for (const [text, id] of [["satu", IDS.author], ["dua", IDS.other], ["tiga", IDS.author]] as const) await send({ content: text, mention: false, author: { id } });
+    expect(answer).toHaveBeenCalledTimes(2);
+    expect(entries().find((entry) => entry.msg === "chat let a message pass")).toMatchObject({ why: "triage" });
+    expect(chat.status().requests).toBe(0);
+    // The person's one answer of the day is still theirs.
+    expect(said(await send())).toHaveLength(1);
 
-    const { send, chat, entries } = await talking([{ text: "Iya, daring.", finishReason: "STOP" }]);
-    expect((await send({ content: "online kan?", mention: false })).replies).toEqual([]);
-    await chat.settled();
-    expect(entries().find((entry) => entry.msg === "chat stayed silent")).toMatchObject({ why: "untagged" });
+    const off = reading({ config: { triageDailyLimit: 0 } });
+    await off.send({ content: "gogo, final kapan?", mention: false });
+    expect(off.answer).not.toHaveBeenCalled();
   });
 
-  it("lets a question to another member in the conversation pass without a request", async () => {
-    const { send, chat, answer, entries } = await talking(["Tidak dipakai."]);
-    await send({ content: "halo semua", mention: false, author: { id: IDS.other } });
-    const fake = await send({ content: "tadi gogo bilang finalnya online, bener kan rin?", mention: false });
-    await chat.settled();
-    expect(fake.replies).toEqual([]);
-    expect(answer).toHaveBeenCalledOnce();
-    expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["brief", "elsewhere"]);
+  it("keeps one person to a tenth of the triage cap, so one chatty member can't deafen the bot", async () => {
+    const { send, triages, entries } = reading({ triage: ["[diam]"], config: { triageDailyLimit: 20 } });
+    for (const text of ["satu", "dua", "tiga"]) await send({ content: text, mention: false });
+    expect(triages).toHaveLength(2);
+    expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["triage"]);
   });
 
-  it("answers a follow-up and a call by name at once, without waiting", async () => {
-    const { send } = await talking(["Iya, daring kok."]);
-    expect(said(await send({ content: "online kan?", mention: false }))).toEqual(["Iya, daring kok."]);
-    const called = setup({ reads: true, answers: ["[balas]\nFinal daring 17 Januari 2027."] });
-    expect(said(await called.send({ content: "gogo, final Tech League kapan?", mention: false }))).toEqual(["Final daring 17 Januari 2027."]);
+  it("doesn't triage while the bot rests, nor once the person or the day can't pay for an answer", async () => {
+    const resting = reading({ answers: [new ModelError("quota", "answered 429", { retryAfterMs: 60_000 })] });
+    await resting.send();
+    await resting.send({ content: "gogo?", mention: false });
+    expect(resting.triages).toEqual([]);
+    expect(resting.entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["resting"]);
+
+    const spent = reading({ config: { userDailyLimit: 1 } });
+    await spent.send();
+    await spent.send({ content: "gogo?", mention: false });
+    expect(spent.triages).toEqual([]);
   });
 
-  it("answers a question a few seconds after a bare greeting, the greeting opening the window", async () => {
-    const { send, chat, advance, requests } = setup({ reads: true, answers: ["[balas]\nFinal daring 17 Januari 2027."] });
-    const greeting = await send({ content: `<@${IDS.bot}> halo` });
-    await chat.settled();
-    expect(greeting.reactions).toEqual(["👋"]);
-    advance(6_000);
-    const question = await send({ content: "kapan final?", mention: false });
-    expect(said(question)).toEqual(["Final daring 17 Januari 2027."]);
-    expect(requests[0]?.system).toContain("Penulisnya baru saja menyapamu di sini, jadi pesannya kemungkinan untukmu.");
+  it("answers a mention of its own managed role as a mention of itself, the role alone as a bare mention", async () => {
+    const { send, requests } = reading({ triage: ["[diam]"] });
+    const role = { id: "999999999999999990", tags: { botId: IDS.bot } };
+    expect(said(await send({ content: "<@&999999999999999990> kapan final?", mention: false, roles: [role] }))).toHaveLength(1);
+    expect(requests[0]?.turns.at(-1)?.text).toContain('sekarang="ya">\nkapan final?\n</pesan>');
+    await send({ content: "<@&999999999999999990>", mention: false, roles: [role] });
+    expect(requests[1]?.turns.at(-1)?.text).toContain(`sekarang="ya">\n${BARE_MENTION}\n</pesan>`);
   });
 
-  it("answers its name without having spoken", async () => {
-    const { send, entries } = setup({ reads: true, answers: ["[balas]\nFinal daring 17 Januari 2027."] });
-    expect(said(await send({ content: "gogo, final Tech League kapan?", mention: false }))).toHaveLength(1);
-    expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ followed: "name" });
+  it("sees its own answer at once, before Discord sends it back, so a quick next question doesn't get it again", async () => {
+    const { send, requests } = setup({ reads: true, answers: ["Final 17 Januari 2027.", "Daring."] });
+    await send({ content: `<@${IDS.bot}> kapan final?`, replyId: "777777777777777770" });
+    await send({ content: `<@${IDS.bot}> online?` });
+    const sent = requests[1]?.turns.map((turn) => `${turn.role}: ${turn.text}`).join("\n") ?? "";
+    expect(sent.match(/kapan final\?/g)).toHaveLength(1);
+    expect(sent).toContain("model: Final 17 Januari 2027.");
   });
 
-  it("lets a message pass without asking the model when it isn't part of the conversation", async () => {
-    const { send, chat, answer, advance, entries } = await talking(["Tidak dipakai."]);
-    await send({ content: "oke makasih", mention: false });
-    await send({ content: "tolong cek ini dong", mention: false, mentions: [IDS.other] });
-    advance(FOLLOW_WINDOW_MS);
-    await send({ content: "finalnya online kan?", mention: false });
-    await chat.settled();
-    expect(answer).toHaveBeenCalledOnce();
-    expect(entries().filter((entry) => entry.msg === "chat let a message pass").map((entry) => entry.why)).toEqual(["brief", "elsewhere", "quiet"]);
-
-    const deaf = setup();
-    await deaf.send({ content: "gogo, final kapan?", mention: false });
-    await deaf.chat.settled();
-    expect(deaf.answer).not.toHaveBeenCalled();
+  it("answers at most three messages without a mention a minute in a channel", async () => {
+    const { send, entries } = reading({ answers: ["[balas]\nOke."] });
+    for (let i = 0; i < 4; i++) await send({ content: `gogo ${i}?`, mention: false, author: { id: i % 2 ? IDS.author : IDS.other } });
+    expect(entries().filter((entry) => entry.msg === "chat answered")).toHaveLength(3);
+    expect(entries().find((entry) => entry.msg === "chat let a message pass")).toMatchObject({ why: "budget" });
   });
 
   it("tells no one when it can't answer: no apology, no slowing down, no rest", async () => {
-    const { send, chat, entries } = await talking([new ModelError("unavailable", "answered 503")]);
-    const failed = await send({ content: "online kan?", mention: false });
-    await chat.settled();
-    expect(failed.replies).toEqual([]);
-    expect(entries().find((entry) => entry.msg === "the model did not answer")).toMatchObject({ followed: "window" });
+    const triageFailed = reading({ triage: [new ModelError("unavailable", "answered 503")] });
+    expect((await triageFailed.send({ content: "gogo?", mention: false })).replies).toEqual([]);
+    expect(triageFailed.entries().find((entry) => entry.msg === "the model did not triage")).toMatchObject({ kind: "unavailable" });
 
-    const capped = await talking(["Tidak dipakai."], { userDailyLimit: 1 });
-    const unasked = await capped.send({ content: "online kan?", mention: false });
-    await capped.chat.settled();
-    expect(unasked.replies).toEqual([]);
+    const failed = reading({ answers: [new ModelError("unavailable", "answered 503")] });
+    expect((await failed.send({ content: "gogo?", mention: false })).replies).toEqual([]);
+    expect(failed.entries().find((entry) => entry.msg === "the model did not answer")).toMatchObject({ followed: true });
+
+    const capped = reading({ config: { userDailyLimit: 1 } });
+    await capped.send();
+    expect((await capped.send({ content: "online kan?", mention: false })).replies).toEqual([]);
     expect(capped.entries().find((entry) => entry.msg === "chat let a message pass")).toMatchObject({ why: "person" });
 
-    const spent = await talking(["Tidak dipakai."], { dailyLimit: 3 });
-    const quiet = await spent.send({ content: "online kan?", mention: false });
-    await spent.chat.settled();
-    expect(quiet.replies).toEqual([]);
+    const spent = reading({ config: { dailyLimit: 3 } });
+    expect((await spent.send({ content: "online kan?", mention: false })).replies).toEqual([]);
     expect(spent.entries().find((entry) => entry.msg === "chat let a message pass")).toMatchObject({ why: "budget" });
+  });
+
+  it("rests after a quota error on triage, as after one on an answer", async () => {
+    const { send, chat } = reading({ triage: [new ModelError("quota", "answered 429", { retryAfterMs: 30_000 })] });
+    await send({ content: "gogo?", mention: false });
+    expect(chat.status().restingUntil).toBeDefined();
+  });
+});
+
+describe("member notes (#100)", () => {
+  const claude = (answers: FakeAnswer[]) => setup({ config: { provider: "anthropic" }, answers });
+
+  it("saves the note an 'ingat' asks for while memory is off, turns it on as manual, and says how to see or stop it", async () => {
+    const { send, store, requests, entries } = claude([{ text: "Oke, sudah kucatat kamu di track Web.", note: "Track Web." }]);
+    const fake = await send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });
+    expect(said(fake)).toEqual([`Oke, sudah kucatat kamu di track Web.\n\n${CHAT_TEXT.notedFirst}`]);
+    expect(store.memberNote(IDS.author)).toMatchObject({ mode: "manual", note: "Track Web." });
+    expect(requests[0]?.noteTool).toBe(true);
+    expect(requests[0]?.system).toContain("mode mati. Jangan pakai update_note");
+    expect(JSON.stringify(entries())).not.toContain("Track Web");
+  });
+
+  it("sends only the asker's own note, never another member's, and keeps a cleaned rewrite", async () => {
+    const { send, store, requests } = claude([{ text: "Siap, soal tim sudah kulupakan.", note: "Track Web.\nEmail budi@example.com" }]);
+    store.saveNote(IDS.author, "Track Web.\nTim Nusantara.", SERVER_TIME);
+    store.saveNote(IDS.other, "Track Mobile, tim Garuda.", SERVER_TIME);
+    const fake = await send({ content: `<@${IDS.bot}> lupakan soal tim ya` });
+    expect(said(fake)).toEqual(["Siap, soal tim sudah kulupakan."]);
+    const sent = JSON.stringify(requests[0]);
+    expect(sent).toContain("Tim Nusantara");
+    expect(sent).not.toMatch(/Garuda|Track Mobile/);
+    expect(store.memberNote(IDS.author)).toMatchObject({ note: "Track Web." });
+  });
+
+  it("forgets the note when the model empties it, and a plain answer keeps it another 90 days", async () => {
+    const { send, store, advance, now } = claude(["Final 17 Januari.", { text: "Oke, semua kulupakan.", note: "" }]);
+    store.setNoteMode(IDS.author, "otomatis", SERVER_TIME);
+    store.saveNote(IDS.author, "Track Web.", SERVER_TIME);
+    advance(60_000);
+    await send();
+    expect(store.memberNote(IDS.author)?.lastChatAt).toBe(now());
+    await send({ content: `<@${IDS.bot}> lupakan semua tentangku` });
+    expect(store.memberNote(IDS.author)).toMatchObject({ mode: "otomatis", note: undefined });
+  });
+
+  it("in mati, a question about memory offers no tool, and a note the model writes anyway is dropped", async () => {
+    const { send, store, requests } = claude([{ text: "Aku nggak lihat pesanmu kemarin.", note: "Suka nanya." }]);
+    await send({ content: `<@${IDS.bot}> gogo, ingat nggak aku kemarin nanya apa?` });
+    expect(requests[0]?.noteTool).toBe(false);
+    expect(store.memberNote(IDS.author)).toBeUndefined();
+  });
+
+  it("in manual, a project mentioned without 'ingat' isn't noted", async () => {
+    const { send, store, requests } = claude([{ text: "Keren!", note: "Track Web.\nBikin landing page." }]);
+    store.saveNote(IDS.author, "Track Web.", SERVER_TIME);
+    await send({ content: `<@${IDS.bot}> aku lagi bikin landing page pakai Next.js` });
+    expect(requests[0]?.noteTool).toBe(false);
+    expect(store.memberNote(IDS.author)?.note).toBe("Track Web.");
+  });
+
+  it("drops a note from a request that /memori overtook: mati or hapus wins", async () => {
+    const chat = claude([{ text: "Oke, kucatat.", note: "Track Web." }]);
+    const release = chat.pause();
+    const handled = chat.send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    chat.chat.notes.setNoteMode(IDS.author, "mati", chat.now());
+    release();
+    await handled;
+    expect(chat.store.memberNote(IDS.author)).toBeUndefined();
+  });
+
+  it("never sends DM lines to a public channel, keeps them on a rewrite there, and marks what's new in a DM", async () => {
+    const chat = claude([{ text: "Oke.", note: "Track Web.\nTim Nusantara." }, { text: "Siap.", note: "Track Web.\nTim Nusantara.\nIkut lomba UI/UX." }]);
+    chat.store.setNoteMode(IDS.author, "otomatis", SERVER_TIME);
+    chat.store.saveNote(IDS.author, "Track Web.\n[DM] Lagi siapin beasiswa.", SERVER_TIME);
+    chat.store.setNoteMode(IDS.author, "otomatis", SERVER_TIME);
+    await chat.send({ content: `<@${IDS.bot}> timku Nusantara` });
+    expect(JSON.stringify(chat.requests[0])).not.toContain("beasiswa");
+    expect(chat.store.memberNote(IDS.author)?.note).toBe("Track Web.\nTim Nusantara.\n[DM] Lagi siapin beasiswa.");
+  });
+
+  it("answers with a short line when the model only wrote the note, and counts both requests", async () => {
+    const { send, chat } = claude([{ text: "", note: "Track Web.", requests: 2 }]);
+    expect(said(await send({ content: `<@${IDS.bot}> ingat ya aku di track Web` }))).toEqual([`${CHAT_TEXT.noted}\n\n${CHAT_TEXT.notedFirst}`]);
+    expect(chat.status().requests).toBe(2);
+  });
+
+  it("says it forgot, not that it noted, when the model only emptied the note", async () => {
+    const { send, store } = claude([{ text: "", note: "", requests: 2 }]);
+    store.saveNote(IDS.author, "Tim Nusantara.", SERVER_TIME);
+    expect(said(await send({ content: `<@${IDS.bot}> lupakan soal tim` }))).toEqual([CHAT_TEXT.forgot]);
+    expect(store.memberNote(IDS.author)?.note).toBeUndefined();
+  });
+
+  it("keeps DM lines when a channel rewrite empties the rest, and clears all on 'lupakan semua'", async () => {
+    const chat = claude([{ text: "Oke.", note: "" }]);
+    chat.store.saveNote(IDS.author, "Tim Nusantara.\n[DM] Lagi siapin beasiswa.", SERVER_TIME);
+    await chat.send({ content: `<@${IDS.bot}> lupakan soal tim` });
+    expect(chat.store.memberNote(IDS.author)?.note).toBe("[DM] Lagi siapin beasiswa.");
+    await chat.send({ content: `<@${IDS.bot}> lupakan semua tentangku` });
+    expect(chat.store.memberNote(IDS.author)?.note).toBeUndefined();
+  });
+
+  it("keeps notes only for those who may run /memori while member commands are staff-only", async () => {
+    const closed = setup({ config: { provider: "anthropic" }, notesOpen: false, answers: [{ text: "Oke.", note: "Track Web." }] });
+    await closed.send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });
+    expect(closed.requests[0]?.noteTool).toBeUndefined();
+    expect(closed.store.memberNote(IDS.author)).toBeUndefined();
+    await closed.send({ content: `<@${IDS.bot}> ingat ya aku di track Web`, staff: true });
+    expect(closed.store.memberNote(IDS.author)?.note).toBe("Track Web.");
+  });
+
+  it("keeps the note another 90 days on any exchange, also one that posts nothing", async () => {
+    const { send, store, advance, now } = claude(["[diam]"]);
+    store.saveNote(IDS.author, "Track Web.", SERVER_TIME);
+    advance(60_000);
+    await send({ content: `<@${IDS.bot}> bodoh` });
+    expect(store.memberNote(IDS.author)?.lastChatAt).toBe(now());
+  });
+
+  it("keeps no notes and offers no tool on another provider", async () => {
+    const { send, store, requests } = setup({ answers: [{ text: "Oke.", note: "Track Web." }] });
+    await send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });
+    expect(requests[0]?.noteTool).toBeUndefined();
+    expect(store.memberNote(IDS.author)).toBeUndefined();
+  });
+});
+
+describe("waiting for the writer to finish typing", () => {
+  beforeEach(() => void vi.useFakeTimers({ now: SERVER_TIME }));
+  afterEach(() => void vi.useRealTimers());
+  const setup = (options: Parameters<typeof base>[0] = {}) => base({ ...options, clock: () => Date.now() });
+
+  /** Moves the fake timers, and with them the chat's clock. */
+  async function later(_: unknown, ms: number) {
+    await vi.advanceTimersByTimeAsync(ms);
+  }
+  /** As Discord sends a typing event from the test's writer, `ms` after now. */
+  const typing = (chat: ReturnType<typeof setup>, ms: number, channelId = IDS.channel) => chat.chat.typing(channelId, IDS.author, chat.now() + ms);
+
+  it("posts at once when the writer isn't typing after their message", async () => {
+    const chat = setup();
+    typing(chat, -2_000);
+    expect(said(await chat.send())).toHaveLength(1);
+  });
+
+  it("holds while they type, and posts once their typing is stale", async () => {
+    const chat = setup();
+    typing(chat, 500);
+    const fake = fakeMessage({ at: chat.now() });
+    const handled = chat.chat.handle(fake.message);
+    await later(chat, TYPING_STALE_MS);
+    expect(fake.replies).toEqual([]);
+    await later(chat, 600);
+    await handled;
+    expect(said(fake)).toHaveLength(1);
+  });
+
+  it("holds at most HOLD_CAP_MS after the message, however long they type", async () => {
+    const chat = setup();
+    const fake = fakeMessage({ at: chat.now() });
+    typing(chat, 500);
+    const handled = chat.chat.handle(fake.message);
+    await later(chat, 8_000);
+    typing(chat, 500);
+    await later(chat, 8_000);
+    typing(chat, 500);
+    await later(chat, HOLD_CAP_MS - 16_001);
+    expect(fake.replies).toEqual([]);
+    await later(chat, 1);
+    await handled;
+    expect(said(fake)).toHaveLength(1);
+  });
+
+  it("drops the draft when their next message comes, and answers both together, replying to the last", async () => {
+    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[balas]\nHai! Finalnya 17 Januari 2027."] });
+    typing(chat, 500);
+    const greeting = fakeMessage({ content: `<@${IDS.bot}> halo gogo`, at: chat.now() });
+    const first = chat.chat.handle(greeting.message);
+    await later(chat, 3_000);
+    const question = await chat.send({ content: "kapan final tech league?", mention: false });
+    await first;
+    expect(greeting.replies).toEqual([]);
+    expect(said(question)).toEqual(["Hai! Finalnya 17 Januari 2027."]);
+    // The message without a mention joined only once triage said it's for the bot.
+    expect(chat.triages).toHaveLength(1);
+    const last = chat.requests.at(-1)?.turns.at(-1)?.text ?? "";
+    expect(last).toContain('<pesan dari="Budi Santoso" sekarang="ya">\nhalo gogo\nkapan final tech league?\n</pesan>');
+    expect(last.match(/halo gogo/g)).toHaveLength(1);
+    expect(chat.entries().find((entry) => entry.msg === "chat dropped a draft")).toBeDefined();
+    expect(chat.store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.question)).toEqual(["halo gogo\nkapan final tech league?"]);
+  });
+
+  it("charges a burst's limits once: four quick messages get one answer, no 'slow down', and one of the person's day", async () => {
+    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[balas]\nFinalnya daring, 17 Januari 2027."], config: { userDailyLimit: 2 } });
+    typing(chat, 60_000);
+    const messages = [`<@${IDS.bot}> halo`, "mau tanya", "kapan final?", "online kan?"].map((content) => fakeMessage({ content, mention: content.startsWith("<@"), at: chat.now() }));
+    const handled = messages.map((fake) => chat.chat.handle(fake.message));
+    await later(chat, HOLD_CAP_MS);
+    await Promise.all(handled);
+    expect(messages.map((fake) => said(fake))).toEqual([[], [], [], ["Finalnya daring, 17 Januari 2027."]]);
+    // Every request counts in the day's, each redraft too; the person's day counts the burst once.
+    expect(chat.chat.status().requests).toBe(4);
+    await later(chat, 60_000);
+    expect(said(await chat.send())).toEqual(["Finalnya daring, 17 Januari 2027."]);
+    expect(chat.requests[3]?.turns.at(-1)?.text).toContain("halo\nmau tanya\nkapan final?\nonline kan?");
+  });
+
+  it("doesn't redraft at the day's cap: the draft it had stands", async () => {
+    const chat = setup({ answers: ["[balas]\nFinal 17 Januari 2027."], config: { dailyLimit: 1 } });
+    typing(chat, 500);
+    const first = fakeMessage({ content: `<@${IDS.bot}> kapan final?`, at: chat.now() });
+    const handled = chat.chat.handle(first.message);
+    await later(chat, 2_000);
+    await chat.send({ content: `<@${IDS.bot}> online kan?` });
+    await later(chat, TYPING_STALE_MS);
+    await handled;
+    expect(said(first)).toEqual(["Final 17 Januari 2027."]);
+    expect(chat.entries().find((entry) => entry.msg === "chat let a message pass")).toMatchObject({ why: "redraft" });
+  });
+
+  it("waits for a full burst of five to answer before a sixth message starts its own", async () => {
+    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[balas]\nJawaban untuk lima.", "[balas]\nJawaban untuk yang keenam."] });
+    typing(chat, 60_000);
+    const messages = ["satu", "dua", "tiga", "empat", "lima", "enam"].map((content) => fakeMessage({ content: `<@${IDS.bot}> ${content}`, at: chat.now() }));
+    const handled = messages.map((fake) => chat.chat.handle(fake.message));
+    await later(chat, HOLD_CAP_MS);
+    await vi.advanceTimersByTimeAsync(HOLD_CAP_MS);
+    await Promise.all(handled);
+    expect(messages.map((fake) => said(fake).length)).toEqual([0, 0, 0, 0, 1, 1]);
+    // The sixth is asked alone; the first five are only context now.
+    const turn = chat.requests.at(-1)?.turns.at(-1)?.text ?? "";
+    const asked = turn.slice(turn.indexOf('sekarang="ya"'));
+    expect(asked).toContain("enam");
+    expect(asked).not.toMatch(/satu|lima/);
+  });
+
+  it("waits for a draft being posted, then answers only what came after it", async () => {
+    const chat = setup({ answers: ["Satu.", "Dua."] });
+    const first = fakeMessage({ content: `<@${IDS.bot}> pertama`, at: chat.now() });
+    let posted = () => {};
+    first.raw.reply.mockImplementationOnce(async (reply) => {
+      first.replies.push(reply);
+      await new Promise<void>((resolve) => (posted = resolve));
+      return {};
+    });
+    const one = chat.chat.handle(first.message);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = fakeMessage({ content: `<@${IDS.bot}> kedua`, at: chat.now() });
+    const two = chat.chat.handle(second.message);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.requests).toHaveLength(1);
+    posted();
+    await Promise.all([one, two]);
+    expect([said(first), said(second)]).toEqual([["Satu."], ["Dua."]]);
+    // The first is history, answered; the question now is only the second.
+    expect(chat.requests[1]?.turns.map((turn) => turn.role)).toEqual(["user", "model", "user"]);
+    expect(chat.requests[1]?.turns.at(-1)?.text).not.toContain("\npertama\n");
+  });
+
+  it("lets a message without a mention that triage leaves alone pass, and posts the draft as it was", async () => {
+    const chat = setup({ reads: true, triage: ["[diam]"], answers: ["[balas]\nFinal 17 Januari 2027."] });
+    typing(chat, 500);
+    const asked = fakeMessage({ content: `<@${IDS.bot}> kapan final?`, at: chat.now() });
+    const first = chat.chat.handle(asked.message);
+    await later(chat, 2_000);
+    const aside = await chat.send({ content: "eh rin, nanti malam jadi?", mention: false });
+    await later(chat, TYPING_STALE_MS);
+    await first;
+    expect(said(asked)).toEqual(["Final 17 Januari 2027."]);
+    expect([aside.replies, aside.reactions]).toEqual([[], []]);
+    expect(chat.requests.at(-1)?.turns.at(-1)?.text).not.toContain("rin");
+  });
+
+  it("cancels a request mid-flight when the next message comes, and answers once", async () => {
+    const chat = setup({ answers: ["Satu jawaban untuk keduanya."] });
+    const release = chat.pause();
+    const first = fakeMessage({ content: `<@${IDS.bot}> halo`, at: chat.now() });
+    const handled = chat.chat.handle(first.message);
+    await vi.advanceTimersByTimeAsync(0);
+    const second = chat.chat.handle(fakeMessage({ content: `<@${IDS.bot}> kapan final?`, at: chat.now() }).message);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.cancelled.count).toBe(1);
+    release();
+    await Promise.all([handled, second]);
+    expect(first.replies).toEqual([]);
+    expect(chat.entries().filter((entry) => entry.level === "error" || entry.msg === "the model did not answer")).toEqual([]);
+  });
+
+  it("cancels a triage mid-flight when the chat stops, saying nothing", async () => {
+    const chat = setup({ reads: true, triage: ["[balas]"] });
+    chat.pause();
+    const fake = fakeMessage({ content: "gogo?", mention: false, at: chat.now() });
+    const handled = chat.chat.handle(fake.message);
+    await vi.advanceTimersByTimeAsync(0);
+    chat.chat.stop();
+    await handled;
+    expect(chat.cancelled.count).toBe(1);
+    expect([fake.replies, chat.requests]).toEqual([[], []]);
+  });
+
+  it("forgets typing within half a minute", async () => {
+    const chat = setup();
+    typing(chat, 0);
+    await later(chat, 30_000);
+    expect(said(await chat.send())).toHaveLength(1);
+  });
+
+  it("reacts at once, typing or not", async () => {
+    const chat = setup({ answers: ["[reaksi] 👍"] });
+    typing(chat, 500);
+    expect((await chat.send({ content: `<@${IDS.bot}> makasih` })).reactions).toEqual(["👍"]);
+  });
+
+  it("shows itself typing only while it composes a reply, again every few seconds", async () => {
+    const quiet = setup({ reads: true, triage: ["[diam]"] });
+    const passed = await quiet.send({ content: "eh nanti malam jadi?", mention: false });
+    expect(passed.channel.sendTyping).not.toHaveBeenCalled();
+
+    const chat = setup({ reads: true, triage: ["[balas]"], answers: ["[balas]\nAda, 20 sehari."] });
+    typing(chat, 500);
+    const fake = fakeMessage({ content: "gogo ada limit ga?", mention: false, at: chat.now() });
+    const handled = chat.chat.handle(fake.message);
+    await later(chat, TYPING_REPEAT_MS);
+    expect(fake.channel.sendTyping).toHaveBeenCalledTimes(2);
+    await later(chat, TYPING_STALE_MS);
+    await handled;
+    expect(said(fake)).toHaveLength(1);
+    await later(chat, TYPING_REPEAT_MS * 2);
+    expect(fake.channel.sendTyping).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -493,6 +855,24 @@ describe("limits", () => {
     expect(said(await send())).toEqual([CHAT_TEXT.slowDown]);
     expect(said(await send())).toEqual([]);
     expect(answer).toHaveBeenCalledTimes(3);
+  });
+
+  it("stays quiet over a limit on a mention alone", async () => {
+    const { send } = setup();
+    for (let i = 0; i < 3; i++) await send();
+    const bare = await send({ content: `<@${IDS.bot}>` });
+    expect([said(bare), bare.reactions]).toEqual([[], []]);
+  });
+
+  it("deletes a member's note 90 days after they last chatted (#100)", () => {
+    const { chat, store, advance } = setup();
+    store.saveNote(IDS.author, "Track Web.", SERVER_TIME);
+    advance(NOTE_RETENTION_MS - 1);
+    chat.purge();
+    expect(store.memberNote(IDS.author)).toBeDefined();
+    advance(2);
+    chat.purge();
+    expect(store.memberNote(IDS.author)).toBeUndefined();
   });
 
   it("tells /status which model answered last, none before the first answer", async () => {

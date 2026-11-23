@@ -1,7 +1,7 @@
 import { ChannelType, type Message, type MessageReplyOptions } from "discord.js";
 import { vi } from "vitest";
 import type { ChatConfig } from "../config.ts";
-import type { ChatModel, ModelAnswer } from "./gemini.ts";
+import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
 
@@ -33,6 +33,7 @@ export const CHAT_CONFIG: ChatConfig = {
   follow: true,
   dailyLimit: 100,
   userDailyLimit: 100,
+  triageDailyLimit: 100,
 };
 
 export const KNOWLEDGE: Knowledge = {
@@ -60,11 +61,20 @@ export interface FakeMessageOptions {
   /** Its id, and when it was sent; unique and 0 by default. */
   id?: string;
   at?: number;
-  /** A reply to someone else's message, by its id, and who wrote it (the default author). */
+  /** A reply to someone else's message, or to their own, by its id, who wrote it (the default author), and its text. */
   replyToId?: string;
   replyToAuthor?: string;
+  replyToText?: string;
   /** Users it mentions, when it doesn't mention the bot. */
   mentions?: string[];
+  /** The channel's messages before it, as Discord fetches them, newest first, maybe later; or the error fetching them throws. */
+  earlier?: Message[] | Error | Promise<Message[]>;
+  /** The author may manage the server, as staff do. */
+  staff?: boolean;
+  /** The id Discord gives the bot's reply to it; none by default, as before replies joined the buffer. */
+  replyId?: string;
+  /** Roles it mentions, such as the bot's own managed role. */
+  roles?: { id: string; tags?: { botId?: string } }[];
 }
 
 let lastId = 0;
@@ -80,6 +90,16 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     isThread: () => Boolean(options.thread),
     parentId: options.thread ? IDS.channel : null,
     sendTyping: vi.fn(async () => {}),
+    ...(options.earlier
+      ? {
+          messages: {
+            fetch: vi.fn(async () => {
+              if (options.earlier instanceof Error) throw options.earlier;
+              return new Map(((await options.earlier) ?? []).map((earlier) => [earlier.id, earlier]));
+            }),
+          },
+        }
+      : {}),
   };
   const authorId = options.author?.id ?? IDS.author;
   const names = options.names ?? MEMBERS[authorId] ?? { nickname: null, globalName: null };
@@ -95,7 +115,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     system: false,
     webhookId: options.webhookId ?? null,
     author: { id: authorId, bot: options.author?.bot ?? false, username: "budi_test", globalName: names.globalName },
-    member: options.dm ? null : { nickname: names.nickname },
+    member: options.dm ? null : { nickname: names.nickname, permissions: { has: () => options.staff ?? false } },
     // Members the bot has seen, as discord.js caches them from their messages.
     guild: options.dm ? null : { members: { cache: new Map(Object.entries(MEMBERS).map(([id, member]) => [id, { nickname: member.nickname, user: { globalName: member.globalName } }])), fetch: fetchMember } },
     channelId,
@@ -106,36 +126,63 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
       // A reply that pings the bot also lists it here; one that doesn't only has it as the replied user.
       users: new Map(mention ? [[IDS.bot, {}]] : options.mentions?.map((id) => [id, {}])),
       everyone: false,
-      roles: new Map(),
+      roles: new Map((options.roles ?? []).map((role) => [role.id, role])),
       // A reply to someone else's message names them as the replied user, as Discord does.
       repliedUser: replyTo !== undefined ? { id: IDS.bot } : options.replyToId ? { id: options.replyToAuthor ?? IDS.author } : null,
     },
     reference: replyTo !== undefined ? { messageId: "888888888888888888" } : options.replyToId ? { messageId: options.replyToId } : null,
-    fetchReference: vi.fn(async () => ({ content: replyTo ?? "" })),
+    fetchReference: vi.fn(async () => ({ content: replyTo ?? options.replyToText ?? "" })),
     react: vi.fn(async (emoji: string) => {
       reactions.push(emoji);
       return {};
     }),
     reply: vi.fn(async (reply: MessageReplyOptions) => {
       replies.push(reply);
-      return {};
+      return options.replyId ? { id: options.replyId } : {};
     }),
     client: { user: { id: IDS.bot, displayName: "Gogo" } },
   };
   return { message: message as unknown as Message, raw: message, replies, reactions, channel };
 }
 
-export type FakeAnswer = string | Error | { text: string; finishReason: string };
+export type FakeAnswer = string | Error | { text: string; finishReason?: string; note?: string; requests?: number };
 
-/** A model that answers with the next text, or the last one again, or fails with an error. */
-export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 Januari 2027. https://league.example.com/"]) {
+/**
+ * A model that answers with the next text, or the last one again, or fails with an error.
+ * Triage requests (`brief`) take theirs from `triage`, and are kept apart in `triages`.
+ */
+export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 Januari 2027. https://league.example.com/"], triage: FakeAnswer[] = ["[balas]"]) {
   const requests: ModelRequest[] = [];
-  const answer = vi.fn(async (request: ModelRequest): Promise<ModelAnswer> => {
-    requests.push(request);
-    const next = answers[Math.min(requests.length, answers.length) - 1] ?? "";
+  const triages: ModelRequest[] = [];
+  /** While set, requests wait for it, and one whose signal aborts meanwhile fails, as the SDK's does. */
+  let gate: Promise<void> | undefined;
+  const cancelled = { count: 0 };
+  const answer = vi.fn(async (request: ModelRequest, options?: { signal?: AbortSignal }): Promise<ModelAnswer> => {
+    const [sent, script] = request.brief ? [triages, triage] : [requests, answers];
+    sent.push(request);
+    const waiting = gate;
+    if (waiting) {
+      await new Promise<void>((resolve, reject) => {
+        void waiting.then(resolve);
+        options?.signal?.addEventListener("abort", () => reject(new ModelError("request", "cancelled")), { once: true });
+      }).catch((error: unknown) => {
+        cancelled.count++;
+        throw error;
+      });
+    }
+    const next = script[Math.min(sent.length, script.length) - 1] ?? "";
     if (next instanceof Error) throw next;
-    const { text, finishReason } = typeof next === "string" ? { text: next, finishReason: "STOP" } : next;
-    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test" };
+    const { text, finishReason = "STOP", note, requests: count } = typeof next === "string" ? { text: next } : next;
+    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test", ...(note === undefined ? {} : { note }), ...(count ? { requests: count } : {}) };
   });
-  return { model: { answer } satisfies ChatModel, answer, requests };
+  /** Holds every request until the returned function is called. */
+  const pause = () => {
+    let release = () => {};
+    gate = new Promise<void>((resolve) => (release = resolve));
+    return () => {
+      gate = undefined;
+      release();
+    };
+  };
+  return { model: { answer } satisfies ChatModel, answer, requests, triages, pause, cancelled };
 }
