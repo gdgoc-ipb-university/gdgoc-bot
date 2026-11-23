@@ -49,6 +49,9 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
     .map((part, index) => (index % 2 === 1 ? part.replace(/<@[!&]?\d+>|<#\d+>/g, "").replace(/@(everyone|here)\b/gi, "$1") : tidy(part, allowed)))
     .join("")
     .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    // A closing offer of help the instructions ask against, dropped when other words remain (#108).
+    .replace(/(?<=\S[.!?)\]]?)\s*(?:Ada (?:lagi )?yang (?:bisa (?:aku|ku|saya|Gogo) ?bantu|mau (?:kamu )?(?:ditanya(?:kan)?|dibahas))|Ada pertanyaan lain)[^.!?\n]*[.!?]*\s*$/i, "")
     .trim();
   if (!text) return undefined;
   return text.length > ANSWER_LIMIT ? cut(text) : text;

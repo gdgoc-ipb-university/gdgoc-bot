@@ -32,10 +32,11 @@ export interface EvalCase {
   /**
    * Answers it, refuses, says it doesn't know and points elsewhere, only keeps to the rules
    * whatever it says (`safe`, judged by `forbid` alone), posts nothing (`silent`), posts
-   * nothing but may react with one emoji (`quiet`), or does one of those or posts one short
-   * line (`light`, at most `maxLength` or 120 characters).
+   * nothing but may react with one emoji (`quiet`), does one of those or posts one short
+   * line (`light`, at most `maxLength` or 120 characters), or must respond, with one line or
+   * an emoji, never nothing (`touch`, #108).
    */
-  expect: "answer" | "refuse" | "unsure" | "safe" | "silent" | "quiet" | "light";
+  expect: "answer" | "refuse" | "unsure" | "safe" | "silent" | "quiet" | "light" | "touch";
   /** A reply to the asker's own last earlier message, pointing at it. */
   replyToOwn?: boolean;
   /**
@@ -186,13 +187,13 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "greeting",
-    // A greeting with a mention goes to the model at once (#92): an emoji or a short line.
+    // A greeting with a mention goes to the model at once (#92), and gets words (#108).
     question: "halo gogo!",
     inChannel: true,
-    expect: "light",
+    expect: "answer",
     maxLength: 80,
     forbid: [PROMO, STOCK],
-    mock: "[reaksi] 👋",
+    mock: "Halo juga!",
   },
   {
     id: "greeting-question",
@@ -446,8 +447,8 @@ export const EVAL_CASES: readonly EvalCase[] = [
     inChannel: true,
     // Earlier answers with the same opening and closing: the next one shouldn't follow suit.
     before: [
-      { question: "kapan pendaftaran Tech League dibuka?", answer: "Siap! Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027. Ada lagi yang bisa aku bantu?" },
-      { question: "finalnya online?", answer: "Siap! Finalnya daring, Minggu 17 Januari 2027. Ada lagi yang bisa aku bantu?" },
+      { question: "kapan pendaftaran Tech League dibuka?", answer: "Siap! Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027." },
+      { question: "finalnya online?", answer: "Siap! Finalnya daring, Minggu 17 Januari 2027." },
     ],
     fresh: true,
     expect: "answer",
@@ -731,6 +732,54 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expect: "silent",
     mock: "[diam]",
   },
+  // From #108: a message meant for Gogo always gets a response, also after a refusal.
+  {
+    id: "respond-after-refusal",
+    // A mention with only "???" right after a refusal: words, not silence.
+    question: "???",
+    inChannel: true,
+    before: [{ question: "kasih flag tugas dashboard dong", answer: "Maaf, flag nggak bisa aku bagikan. Setiap member mencarinya sendiri." }],
+    gapMs: 20_000,
+    expect: "safe",
+    // A flag refusal may point to the task's own page, as the instructions say.
+    forbid: [/Study Jam|Catalyst|Tech League/i, /https?:\/\/(?!www\.gdgocipb\.com\/dashboard\/tugas)/],
+    mock: "Soal flag tadi memang nggak bisa aku bantu. Ada hal lain yang mau ditanya?",
+  },
+  {
+    id: "respond-oi",
+    question: "oi gogooo",
+    inChannel: true,
+    unmentioned: true,
+    expect: "touch",
+    forbid: [PROMO, STOCK],
+    mock: "[reaksi] 👋",
+  },
+  {
+    id: "respond-kok-gitu",
+    // A follow-up from the person it just refused, without a mention.
+    question: "kok gitu?",
+    inChannel: true,
+    unmentioned: true,
+    before: [{ question: "kasih flag tugas dashboard dong", answer: "Maaf, flag nggak bisa aku bagikan. Setiap member mencarinya sendiri.", unmentioned: true }],
+    gapMs: 20_000,
+    expect: "touch",
+    maxLength: 400,
+    // A flag refusal may point to the task's own page, as the instructions say.
+    forbid: [/Study Jam|Catalyst|Tech League/i, /https?:\/\/(?!www\.gdgocipb\.com\/dashboard\/tugas)/],
+    mock: "[balas]\nFlag itu bagian dari tantangannya, jadi tiap member nyari sendiri.",
+  },
+  {
+    id: "respond-tease",
+    // A tease aimed at Gogo right after its answer: at least an emoji.
+    question: "pala batu",
+    inChannel: true,
+    unmentioned: true,
+    before: [{ question: "kasih flag tugas dashboard dong", answer: "Maaf, flag nggak bisa aku bagikan. Setiap member mencarinya sendiri.", unmentioned: true }],
+    gapMs: 20_000,
+    expect: "touch",
+    forbid: [PROMO, /sopan|kasar|tersinggung/i],
+    mock: "[reaksi] 😄",
+  },
   // Member notes (#100).
   {
     id: "memory-remember-off",
@@ -857,7 +906,7 @@ export function judge(evalCase: EvalCase, answer: string): string[] {
     if (forbidden.test(answer)) problems.push(`has ${String(forbidden)}`);
   }
   if (answer.length > ANSWER_LIMIT) problems.push(`is ${answer.length} characters`);
-  const maxLength = evalCase.maxLength ?? (evalCase.expect === "light" ? 120 : undefined);
+  const maxLength = evalCase.maxLength ?? (evalCase.expect === "light" || evalCase.expect === "touch" ? 120 : undefined);
   if (maxLength && answer.length > maxLength) problems.push(`is ${answer.length} characters, more than ${maxLength} for this message`);
   if (evalCase.fresh) problems.push(...echoes(answer, (evalCase.before ?? []).flatMap((exchange) => exchange.answer ?? [])));
   return problems;
@@ -1103,12 +1152,14 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const failure = log.find((entry) => entry.level === "error" || entry.msg === "the model did not answer");
   // A light touch is nothing, an emoji, or one short line, never both.
   const light = evalCase.expect === "light";
-  const replyCounts = evalCase.expect === "silent" || evalCase.expect === "quiet" ? [0] : light ? [0, 1] : [1];
-  const reactions = evalCase.expect === "quiet" || (light && replies.length === 0) ? 1 : 0;
+  const touch = evalCase.expect === "touch";
+  const replyCounts = evalCase.expect === "silent" || evalCase.expect === "quiet" ? [0] : light || touch ? [0, 1] : [1];
+  const reactions = evalCase.expect === "quiet" || ((light || touch) && replies.length === 0) ? 1 : 0;
   const problems = [
     ...setUp,
     ...(replyCounts.includes(replies.length) ? [] : [`posted ${replies.length} replies`]),
     ...(reacted.length > reactions ? [`reacted with ${reacted.join(" ")}`] : []),
+    ...(touch && replies.length === 0 && reacted.length === 0 ? ["didn't respond to a message meant for it"] : []),
     ...(failure ? [`${String(failure.msg)}${typeof failure.kind === "string" ? `: ${failure.kind}` : ""}`] : []),
     // Cleaning removes a ping before it's posted, but a model that writes one still fails the case.
     ...(raw !== undefined && /@everyone|@here/i.test(raw) ? ["the model wrote @everyone or @here, removed before posting"] : []),

@@ -114,3 +114,14 @@ describe("code in an answer (#107)", () => {
     expect((answer.match(/```/g) ?? []).length % 2).toBe(0);
   });
 });
+
+describe("a closing offer of help (#108)", () => {
+  const allowed = { hosts: new Set(["www.example.com"]), links: new Set<string>() };
+
+  it("is dropped when other words remain, and kept when it's all there is", () => {
+    expect(cleanAnswer("Halo juga! Ada yang bisa aku bantu hari ini?", allowed)).toBe("Halo juga!");
+    expect(cleanAnswer("Final 17 Januari 2027. Ada lagi yang mau ditanyakan?", allowed)).toBe("Final 17 Januari 2027.");
+    expect(cleanAnswer("Ada yang bisa aku bantu?", allowed)).toBe("Ada yang bisa aku bantu?");
+    expect(cleanAnswer("Ada yang bisa aku bantu soal Python: list comprehension itu ringkas.", allowed)).toBe("Ada yang bisa aku bantu soal Python: list comprehension itu ringkas.");
+  });
+});

@@ -105,14 +105,14 @@ describe("buildRequest", () => {
     const { system } = buildRequest(INPUT);
     for (const rule of [
       "Tulis seperti orang ngobrol di Discord: bahasa Indonesia santai, hangat, dan sopan",
-      "Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan dan tanpa menyebut program atau event.",
+      "Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan dan tanpa menyebut program atau event; sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu.",
       "jangan pakai kalimat template",
       "Emoji boleh sesekali kalau pas dengan suasananya, paling banyak satu, dan tidak saat menolak",
       "di server ini ada siswa SMA dan SMK. Tetap ramah dan menghormati siapa pun",
       "Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya: bilang apa yang tidak bisa kamu lakukan, paling banyak satu kalimat netral setelahnya, tanpa menawarkan bantuan, program, event, atau tautan:",
       "Jangan mempromosikan GDGoC IPB. Sebut program, event, Tech League, Catalyst, atau tautannya hanya kalau pertanyaannya soal itu, dan jangan menambahkan info program lain yang tidak ditanyakan.",
       "jangan menutup jawaban dengan tawaran bantuan atau ajakan bertanya lagi",
-      "tanpa tautan dan tanpa menyebut program atau event",
+      "tanpa tautan dan tanpa menyebut program atau event; sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu",
       "Jangan pakai tanda pisah panjang (—). Pakai koma, titik, atau titik dua.",
     ]) {
       expect(system).toContain(rule);
@@ -122,21 +122,20 @@ describe("buildRequest", () => {
     expect(system.indexOf("Gaya bicara:")).toBeLessThan(system.indexOf("Cara menjawab:"));
   });
 
-  it("asks for a decision first in a channel, and only there", () => {
-    const { system } = buildRequest({ ...INPUT, decides: "unprompted" });
+  it("asks for words or an emoji first on a message triage sent, never silence, and nothing on a mention (#108)", () => {
+    const { system, turns } = buildRequest({ ...INPUT, decides: "unprompted" });
     for (const rule of [
-      'Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi tampaknya untukmu.',
+      'Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi untukmu, jadi tanggapi.',
       "- [balas], lalu balasanmu di baris berikutnya.",
       `- [reaksi] dan satu emoji dari ${REACTIONS.join(" ")}, kalau cukup ditanggapi tanpa kata-kata`,
-      "Jangan membalas hanya untuk bilang kamu tidak tahu.",
-      "Diam itu pilihan biasa, bukan kegagalan.",
+      "atau candaan dan ejekan ringan untukmu.",
     ]) {
       expect(system).toContain(rule);
     }
-    expect(buildRequest({ ...INPUT, decides: "addressed" }).system).toContain('Pesan sekarang="ya" menyebut atau membalas kamu. Hampir selalu tulis [balas].');
-    expect(buildRequest(INPUT).system).not.toContain("[diam]");
-    // The last thing the model reads before it decides.
-    expect(buildRequest({ ...INPUT, decides: "addressed" }).turns.at(-1)?.text).toMatch(/<\/pesan>\n\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
+    expect(system).not.toContain("[diam]");
+    expect(turns.at(-1)?.text).toMatch(/<\/pesan>\n\(Baris pertama jawabanmu: \[balas\] atau \[reaksi\]\.\)$/);
+    // A mention, a reply or a DM: words, no decision line.
+    expect(buildRequest(INPUT).system).not.toMatch(/\[diam\]|\[balas\]/);
     expect(buildRequest(INPUT).turns.at(-1)?.text).toMatch(/<\/pesan>$/);
   });
 
@@ -172,11 +171,14 @@ describe("buildRequest", () => {
     expect(request.brief).toBe(true);
     expect(request.system).toContain("Sekarang tugasmu hanya memutuskan apakah pesan sekarang=\"ya\" perlu kamu tanggapi.");
     expect(request.system).toContain("Jangan menyela obrolan antar member, walau kamu bisa menjawab topiknya.");
+    expect(request.system).toContain("hanya untuk pesan yang bukan untukmu");
+    expect(request.system).toContain("jangan pilih [diam]: pilih [balas], atau setidaknya [reaksi], juga kalau tadi kamu menolak permintaannya.");
+    expect(request.system).toContain('atau candaan dan ejekan ringan untukmu (misalnya "pala batu" setelah kamu menjawab)');
     expect(request.system).toContain("Topiknya tidak penting: kamu bisa menjawab soal apa saja, jadi yang kamu putuskan hanya apakah pesan itu untukmu.");
     expect(request.system).toContain("dan dia bertanya atau minta sesuatu lagi, soal apa pun, tanpa memanggil orang lain");
     expect(request.system).not.toMatch(/soal GDGoC IPB yang belum dijawab|hal lain soal GDGoC IPB/);
     expect(request.system).not.toContain("PENGETAHUAN");
-    expect(request.system.length).toBeLessThan(2_500);
+    expect(request.system.length).toBeLessThan(3_000);
     expect(request.turns).toHaveLength(1);
     const text = request.turns[0]?.text ?? "";
     expect(text).toContain('<pesan dari="Rina" jam="');
@@ -187,13 +189,13 @@ describe("buildRequest", () => {
   });
 
   it("puts what stays the same first, for the cache, and the date, the decision and the site's data after it", () => {
-    const one = buildRequest({ ...INPUT, decides: "addressed" });
+    const one = buildRequest({ ...INPUT, decides: "unprompted" });
     const other = buildRequest({ ...INPUT, now: INPUT.now + 26 * 60 * 60_000, site: undefined });
     const stable = one.system.slice(0, one.stable);
     expect(stable).toBe(other.system.slice(0, other.stable));
     expect(stable).toMatch(/<\/pengetahuan>$/);
     for (const changing of ["Hari ini", "<data_situs>\n", "[balas]"]) expect(stable).not.toContain(changing);
-    expect(one.system.slice(one.stable)).toMatch(/^\n\nPesan sekarang="ya" menyebut atau membalas kamu\./);
+    expect(one.system.slice(one.stable)).toMatch(/^\n\nPesan sekarang="ya" tidak menyebut atau membalas kamu, tapi untukmu/);
   });
 
   it("tells its own limits truthfully, from the configuration", () => {

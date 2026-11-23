@@ -47,6 +47,7 @@ Aldio said: "Remove the gogo bot delay" and "The model could decide whether the 
   - Full answers without a mention keep their quarter of `CHAT_DAILY_LIMIT`, with windows of 5 a minute per person and 3 a minute per channel.
 - **Memory after a restart.** The first message the bot sees in a channel or thread after it starts fills that channel's memory with the 20 messages before it from the past 24 hours, read from Discord once. They are masked and kept in memory only, like what it reads.
 - **Waiting for the writer, not a fixed hold.** The bot listens to Discord's typing events, in memory only. Before posting words, it waits while the writer types after their message: until 10 seconds after their last typing event, at most 20 seconds after the message. Their next message in the meantime drops the draft, and one answer covers both. An emoji is never held. While composing a reply it shows itself typing; never while it only decides.
+- **Amended by #108, 23 November 2026.** A mention, a reply to Gogo or a DM always gets words, with no decision line: one retry, then a short fixed line. After triage's reply, the answer is words or an emoji, never silence. In triage, `[diam]` is only for messages not meant for Gogo; one aimed at it gets at least an emoji. Release #106 had stayed silent on mentions after a refusal, with "typing…" and nothing after it.
 - What the rest of ADR 0007 says stands: display names, masking, the buffer in memory only, and `CHAT_FOLLOW`.
 
 ## Consequences
