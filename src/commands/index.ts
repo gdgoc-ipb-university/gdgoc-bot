@@ -3,6 +3,7 @@ import { createSiteApi, type SiteApi } from "../site/api.ts";
 import type { Store } from "../store/store.ts";
 import { createEvent } from "./event.ts";
 import { createJeda } from "./jeda.ts";
+import { createMemori, type MemberNotes } from "./memori.ts";
 import { ping } from "./ping.ts";
 import { createProfil } from "./profil.ts";
 import { createStaffLog } from "./staff.ts";
@@ -21,6 +22,8 @@ export interface StaffContext {
   wakeAnnouncements?: () => void;
   /** How the bot is doing, for /status; the bot always gives it. */
   status?: () => BotStatus;
+  /** The chat's notes about members, for /memori, while the chat can keep them (#100). */
+  notes?: MemberNotes;
 }
 
 /**
@@ -40,6 +43,7 @@ export function createCommands(
     createJeda({ ...staff, store: context.store, wake: context.wakeAnnouncements }),
     ...(context.status ? [createStatus({ read: context.status, staffRoleIds: config.staffRoleIds })] : []),
     createProfil({ ...member, memberRoleId: config.memberRoleId }),
+    ...(context.notes ? [createMemori({ ...member, notes: context.notes })] : []),
     ...(siteApi ? [createEvent({ ...member, siteApi }), createTugas({ ...member, siteApi })] : []),
   ];
 }

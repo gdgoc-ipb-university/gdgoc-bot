@@ -48,6 +48,12 @@ describe("createCommands", () => {
     expect(commands.find((command) => command.data.name === "status")?.data.default_member_permissions ?? null).toBeNull();
   });
 
+  it("adds /memori, a member command, once the chat keeps notes", () => {
+    const commands = createCommands(config, undefined, { notes: openStore(":memory:") });
+    expect(commands.map((command) => command.data.name)).toEqual(["ping", "umumkan", "jeda", "profil", "memori"]);
+    expect(commands.find((command) => command.data.name === "memori")?.data.default_member_permissions).toBe(String(PermissionFlagsBits.ManageGuild));
+  });
+
   it("gives /jeda the store, and the way to poll at once", async () => {
     const store = openStore(":memory:");
     const wakeAnnouncements = vi.fn();

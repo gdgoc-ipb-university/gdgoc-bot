@@ -15,6 +15,8 @@ import { allowedLinks, cleanAnswer } from "./reply.ts";
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
 export const HISTORY_TURNS = 12;
+/** A member's note is deleted this long after they last chatted with the bot (#100). */
+export const NOTE_RETENTION_MS = 90 * 24 * 60 * 60_000;
 /** After a start, the messages a channel's memory is filled with from Discord, once (#92). */
 export const REFILL_LIMIT = 20;
 /**
@@ -660,6 +662,8 @@ export function createChat(options: ChatOptions) {
       try {
         const deleted = store.purgeChatTurns(at - MEMORY_MS);
         if (deleted > 0) log.debug("chat memory purged", { deleted });
+        const notes = store.purgeNotes(at - NOTE_RETENTION_MS);
+        if (notes > 0) log.info("member notes purged", { notes });
       } catch (error) {
         // Tried again on the next tick; meanwhile expired exchanges are still never sent.
         log.error("could not purge the chat's memory", { error });
