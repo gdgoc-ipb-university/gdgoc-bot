@@ -72,6 +72,22 @@ export const MIGRATIONS: readonly string[] = [
      updated_at INTEGER NOT NULL,
      last_chat_at INTEGER NOT NULL
    ) STRICT;`,
+  // 6 (#118): the community's facts the chat learned or staff added, never who said them.
+  `CREATE TABLE community_facts (
+     id INTEGER PRIMARY KEY,
+     text TEXT NOT NULL,
+     topic TEXT NOT NULL,
+     source TEXT NOT NULL CHECK (source IN ('staff', 'member')),
+     created_at INTEGER NOT NULL,
+     last_used_at INTEGER NOT NULL,
+     pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))
+   ) STRICT;
+   -- The chat's counters and marks that must outlast a restart: daily caps, cooldowns, pauses.
+   CREATE TABLE chat_marks (
+     key TEXT PRIMARY KEY,
+     value INTEGER NOT NULL,
+     expires_at INTEGER NOT NULL
+   ) STRICT;`,
 ];
 
 export type AnnouncementKind = "event" | "task";
@@ -172,6 +188,18 @@ export interface MemberNote {
   lastChatAt: number;
 }
 
+/** A fact about the community (#118): who it came from is only staff or member, never a person. */
+export interface CommunityFact {
+  id: number;
+  text: string;
+  topic: string;
+  source: "staff" | "member";
+  createdAt: number;
+  /** When an answer last drew on it; it goes 90 days after unless pinned. */
+  lastUsedAt: number;
+  pinned: boolean;
+}
+
 /** The store couldn't be opened; names the file and the reason, nothing from it. */
 export class StoreError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -231,6 +259,28 @@ export interface Store {
   purgeNotes(before: number): number;
   /** The members with a row, for the check that they're still in the server. */
   noteOwners(): string[];
+  /** Every community fact, pinned first, then by topic and age. */
+  facts(): CommunityFact[];
+  fact(id: number): CommunityFact | undefined;
+  /** Adds a fact and returns its id. */
+  addFact(fact: Pick<CommunityFact, "text" | "topic" | "source">, now: number): number;
+  /** Replaces a fact's text, topic and source, and counts as a use; false when there's none. */
+  updateFact(id: number, fact: Pick<CommunityFact, "text" | "topic" | "source">, now: number): boolean;
+  forgetFact(id: number): boolean;
+  pinFact(id: number, pinned: boolean): boolean;
+  touchFacts(ids: readonly number[], now: number): void;
+  /** Deletes unpinned facts last used before `before`, and says how many. */
+  purgeFacts(before: number): number;
+  /** Deletes the least recently used unpinned member's fact, to make room; false when there's none: staff's are never dropped. */
+  dropStalestFact(): boolean;
+  /** A counter or mark the chat keeps across restarts, until it expires; undefined when there's none or it expired. */
+  mark(key: string, now: number): number | undefined;
+  setMark(key: string, value: number, expiresAt: number): void;
+  /** Adds to a counter, from 0 when there's none or it expired by `now`, and returns the new value; the expiry is the latest given. */
+  addMark(key: string, by: number, expiresAt: number, now: number): number;
+  deleteMark(key: string): void;
+  /** Deletes expired marks, and says how many. */
+  purgeMarks(now: number): number;
   close(): void;
 }
 
@@ -297,6 +347,24 @@ function statements(db: DatabaseSync): Store {
   const deleteNote = db.prepare("DELETE FROM member_notes WHERE user_id = ?");
   const purgeNotes = db.prepare("DELETE FROM member_notes WHERE last_chat_at < ?");
   const selectOwners = db.prepare("SELECT user_id AS userId FROM member_notes ORDER BY user_id");
+  const factColumns = "id, text, topic, source, created_at AS createdAt, last_used_at AS lastUsedAt, pinned";
+  const selectFacts = db.prepare(`SELECT ${factColumns} FROM community_facts ORDER BY pinned DESC, topic, id`);
+  const selectFact = db.prepare(`SELECT ${factColumns} FROM community_facts WHERE id = ?`);
+  const insertFact = db.prepare("INSERT INTO community_facts (text, topic, source, created_at, last_used_at) VALUES ($text, $topic, $source, $now, $now)");
+  const updateFact = db.prepare("UPDATE community_facts SET text = $text, topic = $topic, source = $source, last_used_at = $now WHERE id = $id");
+  const deleteFact = db.prepare("DELETE FROM community_facts WHERE id = ?");
+  const pinFact = db.prepare("UPDATE community_facts SET pinned = $pinned WHERE id = $id");
+  const touchFact = db.prepare("UPDATE community_facts SET last_used_at = $now WHERE id = $id");
+  const purgeFacts = db.prepare("DELETE FROM community_facts WHERE pinned = 0 AND last_used_at < ?");
+  const selectMark = db.prepare("SELECT value FROM chat_marks WHERE key = ? AND expires_at > ?");
+  const upsertMark = db.prepare("INSERT INTO chat_marks (key, value, expires_at) VALUES ($key, $value, $expiresAt) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at");
+  const addToMark = db.prepare(
+    "INSERT INTO chat_marks (key, value, expires_at) VALUES ($key, $by, $expiresAt) ON CONFLICT (key) DO UPDATE SET value = CASE WHEN chat_marks.expires_at > $now THEN chat_marks.value + $by ELSE $by END, expires_at = excluded.expires_at RETURNING value",
+  );
+  const deleteMark = db.prepare("DELETE FROM chat_marks WHERE key = ?");
+  const purgeMarks = db.prepare("DELETE FROM chat_marks WHERE expires_at <= ?");
+  const dropStalest = db.prepare("DELETE FROM community_facts WHERE id = (SELECT id FROM community_facts WHERE pinned = 0 AND source = 'member' ORDER BY last_used_at, id LIMIT 1)");
+  const asFact = (row: Omit<CommunityFact, "pinned"> & { pinned: number }): CommunityFact => ({ ...row, pinned: row.pinned === 1 });
 
   // Migration 3's `conversation` column holds `<conversation>:<speaker>`, so telling the speakers
   // apart needed no migration: a release that knows fewer refuses the store, which would take
@@ -382,6 +450,25 @@ function statements(db: DatabaseSync): Store {
     deleteMemberNote: (userId) => void deleteNote.run(userId),
     purgeNotes: (before) => Number(purgeNotes.run(before).changes),
     noteOwners: () => (selectOwners.all() as { userId: string }[]).map((row) => row.userId),
+    facts: () => (selectFacts.all() as unknown as Parameters<typeof asFact>[0][]).map(asFact),
+    fact: (id) => {
+      const row = selectFact.get(id) as Parameters<typeof asFact>[0] | undefined;
+      return row && asFact(row);
+    },
+    addFact: ({ text, topic, source }, now) => Number(insertFact.run({ text, topic, source, now }).lastInsertRowid),
+    updateFact: (id, { text, topic, source }, now) => updateFact.run({ id, text, topic, source, now }).changes > 0,
+    forgetFact: (id) => deleteFact.run(id).changes > 0,
+    pinFact: (id, pinned) => pinFact.run({ id, pinned: pinned ? 1 : 0 }).changes > 0,
+    touchFacts: (ids, now) => {
+      for (const id of ids) touchFact.run({ id, now });
+    },
+    purgeFacts: (before) => Number(purgeFacts.run(before).changes),
+    dropStalestFact: () => dropStalest.run().changes > 0,
+    mark: (key, now) => (selectMark.get(key, now) as { value: number } | undefined)?.value,
+    setMark: (key, value, expiresAt) => void upsertMark.run({ key, value, expiresAt }),
+    addMark: (key, by, expiresAt, now) => (addToMark.get({ key, by, expiresAt, now }) as { value: number }).value,
+    deleteMark: (key) => void deleteMark.run(key),
+    purgeMarks: (now) => Number(purgeMarks.run(now).changes),
     close: () => db.close(),
   };
 }

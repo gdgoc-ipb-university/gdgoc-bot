@@ -54,6 +54,13 @@ describe("createCommands", () => {
     expect(commands.find((command) => command.data.name === "memori")?.data.default_member_permissions).toBe(String(PermissionFlagsBits.ManageGuild));
   });
 
+  it("adds /ingatan, a staff command, while the chat is on (#118)", () => {
+    const commands = createCommands(config, undefined, { facts: openStore(":memory:") });
+    expect(commands.map((command) => command.data.name)).toEqual(["ping", "umumkan", "jeda", "ingatan", "profil"]);
+    // Like the other staff commands, everyone sees it and the bot checks who is staff.
+    expect(commands.find((command) => command.data.name === "ingatan")?.data.default_member_permissions ?? null).toBeNull();
+  });
+
   it("gives /jeda the store, and the way to poll at once", async () => {
     const store = openStore(":memory:");
     const wakeAnnouncements = vi.fn();

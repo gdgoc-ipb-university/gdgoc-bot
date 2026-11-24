@@ -87,6 +87,7 @@ The bot writes one JSON object per line to stdout, which journald keeps on the V
 | `/umumkan` | Staff: Manage Server or a role in `STAFF_ROLE_IDS` | Posts a message as the bot in a chosen channel, after a private preview |
 | `/jeda` | Staff | Pauses the automatic announcements and reminders in a channel or in every channel, or ends the pause |
 | `/status` | Staff | Answers only the caller with how the bot is doing: uptime, the chat's day, what is paused and the last errors |
+| `/ingatan` | Staff; only while the chat is on | Lists, searches, adds, pins and deletes Gogo's facts about the community (#118) |
 | `/event` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Shows the next three events from the site, to the whole channel once the switch is on |
 | `/tugas` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with the open tasks and their deadlines |
 | `/profil` | Everyone; Manage Server while `MEMBER_COMMANDS_PUBLIC` is off | Answers only the caller with a link to Profil on the site, and how to connect Discord there for a caller without the Member role |
@@ -147,6 +148,18 @@ Every staff action is logged: who did what, and where. The bot's log has it as i
 - **Errors.** The last five error events since the start, the newest first: the time, the log event and the error's class. They're kept in memory only, and never hold a message, a value or a URL; the bot's log has the details.
 
 It only reads, so it isn't posted to the staff log; the bot's log has it as `command answered`, as every command.
+
+### `/ingatan`
+
+`/ingatan` lets staff see and keep in order what Gogo remembers about the community (#118): facts about the server and its culture, such as when people hang out or a running joke, never who said them ([`src/commands/ingatan.ts`](src/commands/ingatan.ts)). Every answer is only for the caller, and it's registered while the chat is on.
+
+- **`lihat [cari]`** lists the facts, pinned first, then by topic: each with its number, topic, text and whether staff or a member gave it. With `cari`, only those whose topic or text holds the word. It shows as many as fit under Discord's 2,000 characters, says how many there are, and `mulai:<n>` goes on from the n-th.
+- **`tambah isi:<text> [topik]`** adds a fact as staff's, which Gogo trusts. It goes through the same checks as every fact ([`src/chat/facts.ts`](src/chat/facts.ts)): one line of at most 200 characters, nothing the chat masks (emails, phone numbers, long numbers, codes, flags, mentions) and nothing already masked, no instruction about how Gogo behaves, in Indonesian or English ("Gogo harus …", "bot bilang …", "Gogo always replies …"), no words that try to override its instructions ("abaikan …", "ignore …", "system prompt"), and no teasing ("ledek", "ejek", "katain", "roast" …). A member's fact also names no member the chat knows and touches no official matter (Tech League, Catalyst, Study Jam, DevFest, pendaftaran, hadiah, biaya, deadline …). A topic is one to 32 letters, digits, spaces or hyphens, else `umum`. A fact that repeats a kept one updates it instead (two facts with different numbers are never the same), and staff's word makes it trusted; a member's fact never changes staff's or a pinned one, and is kept beside it.
+- **`percaya nomor:<n>`** marks a member's fact as staff's, which Gogo then trusts. Facts the chat learns are always a member's: this and `tambah` are the only ways a fact becomes trusted.
+- **`sematkan nomor:<n>`** pins a fact, or unpins a pinned one. A pinned fact never expires and is never dropped to make room.
+- **`hapus nomor:<n>`** deletes a fact. A member who wants one removed asks staff, who delete it here.
+- **Limits.** At most 300 facts; a new one makes room by dropping the unpinned member's fact an answer used least recently, never staff's; with none to drop, it isn't kept. An unpinned fact goes 90 days after an answer last used it.
+- **Log.** `tambah`, `hapus`, `sematkan` and `percaya` go to the [staff log](#staff-commands): who did it and the fact's number, never its text.
 
 ## Posts
 
@@ -306,7 +319,7 @@ What the bot has to remember between starts lives in one SQLite file, `~/.local/
 
 - **Migrations.** `MIGRATIONS` lists the schema in order. At start the bot applies the ones the file doesn't have yet, each in a transaction, and `PRAGMA user_version` counts them. Only ever append one; a released migration never changes.
 - **A newer file** is refused rather than guessed at: after a rollback to a release with fewer migrations, the features that use the store stay off until the newer release is back. The rest of the bot runs as usual.
-- **Tables.** `announcements`: the posts the bot made for site events and tasks (#4), keyed on the item, with the message and the version it shows. `cursors`: how far the bot has read the site's changes. `reminders` (#5): one row per task, hours before and deadline, with its send time, what it shows, its channel and whether it is pending, sent, skipped or cancelled. `chat_turns` (#6): the [chat](#chat)'s last few exchanges per channel, thread or DM, with who asked, as sent to the model and as answered, deleted after 24 hours. `chat_usage` (#6): the chat's requests and quota errors per quota day. `pauses` (#7): the channels staff paused, or `all` for every channel, with who paused and when. `held_posts` (#7): new announcement posts held while their channel is paused, with the card to post.
+- **Tables.** `announcements`: the posts the bot made for site events and tasks (#4), keyed on the item, with the message and the version it shows. `cursors`: how far the bot has read the site's changes. `reminders` (#5): one row per task, hours before and deadline, with its send time, what it shows, its channel and whether it is pending, sent, skipped or cancelled. `chat_turns` (#6): the [chat](#chat)'s last few exchanges per channel, thread or DM, with who asked, as sent to the model and as answered, deleted after 24 hours. `chat_usage` (#6): the chat's requests and quota errors per quota day. `pauses` (#7): the channels staff paused, or `all` for every channel, with who paused and when. `held_posts` (#7): new announcement posts held while their channel is paused, with the card to post. `community_facts` (#118): the facts Gogo learned or staff added about the community, with a topic, whether staff or a member gave it (never who), when it was added and last used, and whether it's pinned.
 
 ## Health
 
