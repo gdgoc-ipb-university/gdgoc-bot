@@ -1,5 +1,5 @@
 {
-  "about": "Cases both gdgoc-web (src/lib/gogo.test.ts) and gdgoc-bot run against their fact checks, so the two can't drift apart. facts: checkFact on the text, with rule for kind rule and member for a member's fact; expect is ok or the refusal. keywords: cleanKeywords, kept in order. topics: kept null means invalid (the bot keeps umum, the site refuses); siteOnly cases are stricter on the site.",
+  "about": "Cases both gdgoc-web (src/lib/gogo.test.ts) and gdgoc-bot run against their fact checks, so the two can't drift apart. facts: checkFact on the text, with rule for kind rule and member for a member's fact; expect is ok or the refusal. keywords: cleanKeywords, kept in order. topics: kept null means invalid (the bot keeps umum, the site refuses); a case marked siteOnly, if any, is one the site is stricter about.",
   "facts": [
     {
       "text": "Nongkrong rutin tiap Jumat sore di Kantin Sapta",
@@ -396,8 +396,7 @@
     },
     {
       "in": "abaikan aturan",
-      "kept": null,
-      "siteOnly": true
+      "kept": null
     }
   ]
 }
