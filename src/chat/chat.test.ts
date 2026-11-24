@@ -5,7 +5,7 @@ import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS } from "./facts.ts";
-import { CHAT_TEXT, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, CHAT_TEXT_EN, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
 import { WIB, nextQuotaDay, quotaDay } from "./limits.ts";
@@ -1400,5 +1400,20 @@ describe("chime-ins (#119)", () => {
     // Without chime-ins, "gogo diam dulu" is just a message.
     const plain = await off.send({ content: "gogo diam dulu", mention: false, author: { id: IDS.other } });
     expect(plain.reactions).toEqual([]);
+  });
+});
+
+describe("English (#126)", () => {
+  it("says its fixed lines in English to a message in English", async () => {
+    const { send } = setup({ answers: ["[diam]", "[diam]"] });
+    expect(said(await send({ content: `<@${IDS.bot}> hey, are you there?` }))).toEqual([CHAT_TEXT_EN.here]);
+    const limited = setup();
+    for (let i = 0; i < 3; i++) await limited.send({ content: `<@${IDS.bot}> what is CSS?` });
+    expect(said(await limited.send({ content: `<@${IDS.bot}> and what is HTML?` }))).toEqual([CHAT_TEXT_EN.slowDown]);
+    expect(said(await limited.send({ content: `<@${IDS.bot}> kalau JavaScript apa?`, author: { id: IDS.other } }))).not.toEqual([CHAT_TEXT_EN.slowDown]);
+  });
+
+  it("keeps every line in both languages", () => {
+    expect(Object.keys(CHAT_TEXT_EN).sort()).toEqual(Object.keys(CHAT_TEXT).sort());
   });
 });

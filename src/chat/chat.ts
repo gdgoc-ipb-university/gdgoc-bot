@@ -8,6 +8,7 @@ import { mayWrite, mergeNote, noteInstruction, publicNote } from "./notes.ts";
 import { fetchImages, mediaOf, withPlaceholders, type Media } from "./media.ts";
 import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, type Decision, type Triaged } from "./attention.ts";
 import { ANNOUNCEMENT_LENGTH, asksForQuiet, createChime } from "./chime.ts";
+import { isEnglish } from "./language.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
@@ -15,7 +16,7 @@ import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaD
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, usedFacts, type Applied, type CommunityFacts, type MemoryEdit } from "./facts.ts";
 import { BARE_MENTION, OWN_MESSAGE, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
-import { allowedLinks, cleanAnswer } from "./reply.ts";
+import { WITHHELD, allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
@@ -84,7 +85,29 @@ export const CHAT_TEXT = {
   overloaded: "Maaf, aku lagi kewalahan nih. Coba tanya lagi sebentar lagi ya.",
   blocked: "Maaf, yang itu aku nggak bisa bantu.",
   failed: "Maaf, aku lagi error. Coba lagi sebentar lagi, atau tanya pengurus lewat Instagram @gdgoc.ipb.",
+  /** Instead of an answer that looks like it holds a flag or a code. */
+  withheld: WITHHELD,
 };
+
+/** The same lines in English, for a message written in English (#126). */
+export const CHAT_TEXT_EN: typeof CHAT_TEXT = {
+  slowDown: "Easy there, I can only answer a few messages a minute. Try again in a bit.",
+  busy: "It's busy right now, I'm answering others first. Try again in a bit.",
+  resting: (name: string) => `${name} is taking a break, try again later.`,
+  restingToday: (name: string) => `${name} has chatted a lot today and is taking a break. Try again tomorrow!`,
+  enoughToday: (name: string) => `You've chatted with ${name} a lot today, let's continue tomorrow!`,
+  here: "Yep, I'm here. What's up?",
+  noted: "Okay, noted.",
+  forgot: "Okay, forgotten.",
+  notedFirst: "(I saved that in my memory note. See it with /memori lihat, turn it off with /memori mati. If you're under 18, ask a parent first.)",
+  overloaded: "Sorry, I'm swamped right now. Try again in a bit.",
+  blocked: "Sorry, I can't help with that one.",
+  failed: "Sorry, something went wrong on my end. Try again in a bit, or ask the organizers on Instagram @gdgoc.ipb.",
+  withheld: "Sorry, I can't share that one.",
+};
+
+/** The fixed lines in the message's language. */
+const linesFor = (text: string): typeof CHAT_TEXT => (isEnglish(text) ? CHAT_TEXT_EN : CHAT_TEXT);
 
 export interface ChatOptions {
   config: ChatConfig;
@@ -445,22 +468,23 @@ export function createChat(options: ChatOptions) {
 
     // A mention alone asks for nothing new: over a limit it stays quiet rather than say so.
     const bare = question === BARE_MENTION;
+    const say = linesFor(question);
     const allowance = limits.take(message.author.id, message.channelId, startedAt);
     if (!allowance.ok) {
       log.info("chat limited", { where, scope: allowance.scope, notified: allowance.notify && !bare });
-      if (allowance.notify && !bare) await reply(message, allowance.scope === "person" ? CHAT_TEXT.slowDown : CHAT_TEXT.busy);
+      if (allowance.notify && !bare) await reply(message, allowance.scope === "person" ? say.slowDown : say.busy);
       return false;
     }
     if (!perPerson.allows(message.author.id, startedAt)) {
       const notify = perPerson.tell(message.author.id, startedAt);
       log.info("chat limited", { where, scope: "day", notified: notify });
-      if (notify) await reply(message, CHAT_TEXT.enoughToday(name));
+      if (notify) await reply(message, say.enoughToday(name));
       return false;
     }
     const spend = budget.spend(startedAt);
     if (!spend.ok) {
       log.info("chat resting", { where, reason: spend.reason, until: new Date(spend.until).toISOString() });
-      await reply(message, spend.reason === "daily" ? CHAT_TEXT.restingToday(name) : CHAT_TEXT.resting(name));
+      await reply(message, spend.reason === "daily" ? say.restingToday(name) : say.resting(name));
       return false;
     }
     perPerson.count(message.author.id, startedAt);
@@ -584,6 +608,7 @@ export function createChat(options: ChatOptions) {
   async function compose(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst, typing: () => void): Promise<void> {
     const followed = deciding === "unprompted" ? true : undefined;
     const name = message.client.user.displayName;
+    const say = linesFor(question);
     const conversation = message.channelId;
     // Only the asker's own note, and only with Anthropic, whose tool writes it (#100). In a
     // public channel without its DM lines; the tool only when their mode and message allow it.
@@ -621,6 +646,7 @@ export function createChat(options: ChatOptions) {
       decides: deciding,
       asker: named(message.author.id),
       question,
+      english: isEnglish(question),
       images,
       repliedTo: repliedTo?.text,
       repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
@@ -647,10 +673,10 @@ export function createChat(options: ChatOptions) {
       if (error.kind === "quota") {
         const until = budget.rest(error, now());
         log.warn("chat resting after a quota error", { until: new Date(until).toISOString(), daily: error.daily });
-        if (!followed) await reply(message, error.daily ? CHAT_TEXT.restingToday(name) : CHAT_TEXT.resting(name));
+        if (!followed) await reply(message, error.daily ? say.restingToday(name) : say.resting(name));
       } else if (!followed) {
         // Overload and slowness pass in a minute or two; say so rather than that something broke.
-        const text = error.kind === "blocked" ? CHAT_TEXT.blocked : error.kind === "unavailable" || error.kind === "timeout" ? CHAT_TEXT.overloaded : CHAT_TEXT.failed;
+        const text = error.kind === "blocked" ? say.blocked : error.kind === "unavailable" || error.kind === "timeout" ? say.overloaded : say.failed;
         await reply(message, text);
       }
       return;
@@ -677,12 +703,12 @@ export function createChat(options: ChatOptions) {
     const usage = { model: result.model, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
     // Only the model's words, or a line that says what was done with the note.
     const forgetting = instruction === "forget" || instruction === "forget-all" || result.note === "";
-    const spoken = result.text || (result.note !== undefined && writable ? (forgetting ? CHAT_TEXT.forgot : CHAT_TEXT.noted) : "");
+    const spoken = result.text || (result.note !== undefined && writable ? (forgetting ? say.forgot : say.noted) : "");
     const read = decide(spoken);
     // Words for a message for the bot, the fixed line if none came; for one triage judged is for it, words or an emoji, never silence.
     // Joining in, silence is a choice too (#119).
     const decision: Decision =
-      deciding === "chime" ? read : deciding ? (read.kind === "silent" ? { kind: "react", emoji: "👋" } : read) : read.kind === "reply" ? read : { kind: "reply", text: CHAT_TEXT.here };
+      deciding === "chime" ? read : deciding ? (read.kind === "silent" ? { kind: "react", emoji: "👋" } : read) : read.kind === "reply" ? read : { kind: "reply", text: say.here };
     if (burst.superseded) return;
     if (deciding === "chime" && decision.kind === "silent") return act(message, where, decision, { chime: true, ...usage });
     // A chime-in takes its slot before it shows typing or reacts, and only if none came first in the
@@ -705,7 +731,7 @@ export function createChat(options: ChatOptions) {
     // Nothing left after cleaning: an emoji for a message without a mention, the short refusal otherwise.
     if (!cleaned && deciding === "chime") return act(message, where, { kind: "silent", why: "empty" }, { chime: true, ...usage });
     if (!cleaned && followed) return act(message, where, { kind: "react", emoji: "👋" }, { followed, why: "empty", ...usage });
-    const text = cleaned ?? CHAT_TEXT.blocked;
+    const text = cleaned === WITHHELD ? say.withheld : (cleaned ?? say.blocked);
     // Typing shows only once the words are certain to go out (#108, #119).
     if (!claimed()) return;
     typing();
@@ -715,7 +741,7 @@ export function createChat(options: ChatOptions) {
       return;
     }
     const noted = writable ? keepNote(message, where, result.note, kept?.note, kept !== undefined, startedAt, instruction === "forget-all") : false;
-    await reply(message, noted && !kept ? `${text}\n\n${CHAT_TEXT.notedFirst}` : text);
+    await reply(message, noted && !kept ? `${text}\n\n${say.notedFirst}` : text);
     try {
       store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
       // The facts the answer drew on start their 90 days again (#118).
@@ -810,7 +836,7 @@ export function createChat(options: ChatOptions) {
     } catch (error) {
       log.error("chat failed", { where, followed: burst.addressed ? undefined : true, error });
       // Nobody asked a message without a mention, so nobody hears of its failure.
-      if (burst.addressed && !burst.superseded) await reply(message, CHAT_TEXT.failed).catch(() => undefined);
+      if (burst.addressed && !burst.superseded) await reply(message, linesFor(burst.questions.join("\n")).failed).catch(() => undefined);
     } finally {
       if (burst.chime) chime.ended(message.channelId);
       if (bursts.get(key) === burst) bursts.delete(key);
@@ -859,7 +885,7 @@ export function createChat(options: ChatOptions) {
         burst = await admit(message, where, key, forBot);
       } catch (error) {
         log.error("chat failed", { where, followed: forBot ? undefined : true, error });
-        if (forBot) await reply(message, CHAT_TEXT.failed).catch(() => undefined);
+        if (forBot) await reply(message, linesFor(message.content).failed).catch(() => undefined);
       } finally {
         if (inLine.get(key) === mine) inLine.delete(key);
         decided();
