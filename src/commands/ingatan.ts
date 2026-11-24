@@ -1,12 +1,13 @@
 import { MessageFlags } from "discord.js";
 import { FACT_LIMIT, FACT_TEXT_LIMIT, rememberFact, type CommunityFacts, type FactRefusal } from "../chat/facts.ts";
+import type { MemoryChange } from "../chat/facts.ts";
 import type { CommunityFact } from "../store/store.ts";
-import { isStaff, notStaff, staffCommand } from "./staff.ts";
+import { createStaffLog, isStaff, notStaff, staffCommand, type StaffLog } from "./staff.ts";
 import type { Command } from "./types.ts";
 
 const NAME = "ingatan";
-/** Facts one answer lists at most, under Discord's 2,000 characters. */
-const SHOWN = 12;
+/** How long one answer's list may get, under Discord's 2,000 characters. */
+const LIST_LIMIT = 1_900;
 
 export const INGATAN_TEXT = {
   description: "Lihat dan atur ingatan Gogo tentang komunitas",
@@ -15,17 +16,29 @@ export const INGATAN_TEXT = {
   remove: "Hapus satu ingatan",
   add: "Tambah ingatan yang dipercaya",
   pin: "Sematkan atau lepas satu ingatan; yang disematkan tidak kedaluwarsa",
+  trust: "Tandai ingatan dari member sebagai dari pengurus, yang Gogo anggap benar",
+  start: "Mulai dari ingatan ke berapa di daftar",
   id: "Nomor ingatannya",
   text: `Isinya, satu kalimat, paling panjang ${FACT_TEXT_LIMIT} karakter`,
   topic: "Topiknya, misalnya acara, kebiasaan, atau channel",
   notStaff: notStaff(NAME),
   off: "Ingatan Gogo sedang tidak tersedia.",
   empty: (search: string | null) => (search ? `Tidak ada ingatan yang memuat "${search}".` : "Gogo belum punya ingatan tentang komunitas."),
-  listed: (facts: readonly CommunityFact[], total: number) =>
-    [
-      `${total} dari ${FACT_LIMIT} ingatan${total > facts.length ? `, ${facts.length} ditampilkan` : ""}:`,
-      ...facts.map((fact) => `\`#${fact.id}\` ${fact.pinned ? "📌 " : ""}[${fact.topic}] ${fact.text.replaceAll("`", "'")} (${fact.source === "staff" ? "pengurus" : "member"})`),
-    ].join("\n"),
+  /** The lines from `from` (0-based) that fit in `LIST_LIMIT`, and how to see the rest. */
+  listed: (facts: readonly CommunityFact[], from: number) => {
+    const head = `${facts.length} dari ${FACT_LIMIT} ingatan`;
+    const lines: string[] = [];
+    let length = head.length + 80;
+    for (const fact of facts.slice(from)) {
+      const line = `\`#${fact.id}\` ${fact.pinned ? "📌 " : ""}[${fact.topic}] ${fact.text.replaceAll("`", "'")} (${fact.source === "staff" ? "pengurus" : "member"})`;
+      if (length + line.length + 1 > LIST_LIMIT) break;
+      lines.push(line);
+      length += line.length + 1;
+    }
+    const to = from + lines.length;
+    const shown = from > 0 || to < facts.length ? `, ditampilkan ke-${from + 1} sampai ke-${to}${to < facts.length ? `; lanjut dengan mulai:${to + 1}` : ""}` : "";
+    return [`${head}${shown}:`, ...lines].join("\n");
+  },
   removed: (id: number) => `Ingatan #${id} dihapus.`,
   missing: (id: number) => `Tidak ada ingatan #${id}.`,
   added: (id: number, updated: boolean) => (updated ? `Ingatan #${id} diperbarui dengan itu.` : `Ingatan #${id} ditambahkan.`),
@@ -35,9 +48,16 @@ export const INGATAN_TEXT = {
       long: `Terlalu panjang: paling banyak ${FACT_TEXT_LIMIT} karakter.`,
       masked: "Tidak disimpan: ada data yang disamarkan Gogo, misalnya email, nomor, kode, flag, atau mention.",
       instruction: "Tidak disimpan: isinya seperti perintah untuk Gogo, bukan fakta.",
-      full: `Ingatan penuh (${FACT_LIMIT}) dan semuanya disematkan.`,
+      teasing: "Tidak disimpan: fakta tidak boleh meminta Gogo meledek orang.",
+      official: "Tidak disimpan: info resmi GDGoC IPB hanya dari situs.",
+      person: "Tidak disimpan: isinya menyebut member tertentu.",
+      full: `Ingatan penuh (${FACT_LIMIT}) dan tidak ada ingatan member yang bisa diganti.`,
     })[why],
   pinned: (id: number, pinned: boolean) => (pinned ? `Ingatan #${id} disematkan.` : `Ingatan #${id} tidak lagi disematkan.`),
+  trusted: (id: number) => `Ingatan #${id} sekarang dari pengurus: Gogo menganggapnya benar.`,
+  alreadyTrusted: (id: number) => `Ingatan #${id} memang sudah dari pengurus.`,
+  /** For the staff log: who did what to which fact, never its text. */
+  logged: (userId: string, action: string, id: number) => `<@${userId}> ${action} ingatan #${id}`,
 };
 
 export interface IngatanOptions {
@@ -46,6 +66,10 @@ export interface IngatanOptions {
   /** The bot's id, for the checks every fact goes through. */
   botId: () => string;
   staffRoleIds?: readonly string[];
+  /** Every change staff make here goes to the staff log, with the fact's number but never its text. */
+  staffLog?: StaffLog;
+  /** And to the memory log channel, with its text, when one is set. */
+  memoryLog?: (change: MemoryChange, staffId: string) => void;
   now?: () => number;
 }
 
@@ -53,10 +77,16 @@ export interface IngatanOptions {
  * `/ingatan`: staff list, search, delete, add and pin the community facts the chat
  * remembers (#118). A fact staff add is trusted. Every answer is only for the caller.
  */
-export function createIngatan({ facts, botId, staffRoleIds = [], now = Date.now }: IngatanOptions): Command {
+export function createIngatan({ facts, botId, staffRoleIds = [], staffLog = createStaffLog(undefined), memoryLog, now = Date.now }: IngatanOptions): Command {
   return {
     data: staffCommand(NAME, INGATAN_TEXT.description)
-      .addSubcommand((sub) => sub.setName("lihat").setDescription(INGATAN_TEXT.list).addStringOption((option) => option.setName("cari").setDescription(INGATAN_TEXT.search)))
+      .addSubcommand((sub) =>
+        sub
+          .setName("lihat")
+          .setDescription(INGATAN_TEXT.list)
+          .addStringOption((option) => option.setName("cari").setDescription(INGATAN_TEXT.search))
+          .addIntegerOption((option) => option.setName("mulai").setDescription(INGATAN_TEXT.start).setMinValue(1)),
+      )
       .addSubcommand((sub) => sub.setName("hapus").setDescription(INGATAN_TEXT.remove).addIntegerOption((option) => option.setName("nomor").setDescription(INGATAN_TEXT.id).setRequired(true)))
       .addSubcommand((sub) =>
         sub
@@ -66,33 +96,52 @@ export function createIngatan({ facts, botId, staffRoleIds = [], now = Date.now 
           .addStringOption((option) => option.setName("topik").setDescription(INGATAN_TEXT.topic).setMaxLength(32)),
       )
       .addSubcommand((sub) => sub.setName("sematkan").setDescription(INGATAN_TEXT.pin).addIntegerOption((option) => option.setName("nomor").setDescription(INGATAN_TEXT.id).setRequired(true)))
+      .addSubcommand((sub) => sub.setName("percaya").setDescription(INGATAN_TEXT.trust).addIntegerOption((option) => option.setName("nomor").setDescription(INGATAN_TEXT.id).setRequired(true)))
       .toJSON(),
 
-    async execute(interaction) {
+    async execute(interaction, { log }) {
       const say = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+      const record = (msg: string, action: string, change: MemoryChange) => {
+        void staffLog(interaction.client, log, { msg, fields: { userId: interaction.user.id, factId: change.fact.id }, line: INGATAN_TEXT.logged(interaction.user.id, action, change.fact.id) });
+        memoryLog?.(change, interaction.user.id);
+      };
       if (!isStaff(interaction, staffRoleIds)) return void (await say(INGATAN_TEXT.notStaff));
       if (!facts) return void (await say(INGATAN_TEXT.off));
       const sub = interaction.options.getSubcommand();
       if (sub === "lihat") {
         const search = interaction.options.getString("cari")?.trim().toLowerCase() || null;
         const found = facts.facts().filter((fact) => !search || `${fact.topic} ${fact.text}`.toLowerCase().includes(search));
-        await say(found.length === 0 ? INGATAN_TEXT.empty(search) : INGATAN_TEXT.listed(found.slice(0, SHOWN), found.length));
+        const from = Math.min(Math.max((interaction.options.getInteger("mulai") ?? 1) - 1, 0), Math.max(found.length - 1, 0));
+        await say(found.length === 0 ? INGATAN_TEXT.empty(search) : INGATAN_TEXT.listed(found, from));
         return;
       }
       if (sub === "tambah") {
         const kept = rememberFact(facts, { text: interaction.options.getString("isi", true), topic: interaction.options.getString("topik") ?? "umum", source: "staff" }, botId(), now());
         await say(kept.ok ? INGATAN_TEXT.added(kept.id, kept.updated) : INGATAN_TEXT.refused(kept.why));
+        const added = kept.ok ? facts.fact(kept.id) : undefined;
+        if (kept.ok && added) record("community memory added", kept.updated ? "memperbarui" : "menambah", { action: kept.updated ? "update" : "save", fact: added });
         return;
       }
       const id = interaction.options.getInteger("nomor", true);
       if (sub === "hapus") {
-        await say(facts.forgetFact(id) ? INGATAN_TEXT.removed(id) : INGATAN_TEXT.missing(id));
+        const gone = facts.fact(id);
+        const removed = facts.forgetFact(id);
+        await say(removed ? INGATAN_TEXT.removed(id) : INGATAN_TEXT.missing(id));
+        if (removed && gone) record("community memory deleted", "menghapus", { action: "forget", fact: gone });
         return;
       }
       const fact = facts.fact(id);
       if (!fact) return void (await say(INGATAN_TEXT.missing(id)));
+      if (sub === "percaya") {
+        if (fact.source === "staff") return void (await say(INGATAN_TEXT.alreadyTrusted(id)));
+        facts.updateFact(id, { text: fact.text, topic: fact.topic, source: "staff" }, now());
+        await say(INGATAN_TEXT.trusted(id));
+        record("community memory trusted", "memercayai", { action: "trust", fact: { ...fact, source: "staff" } });
+        return;
+      }
       facts.pinFact(id, !fact.pinned);
       await say(INGATAN_TEXT.pinned(id, !fact.pinned));
+      record(fact.pinned ? "community memory unpinned" : "community memory pinned", fact.pinned ? "melepas sematan" : "menyematkan", { action: fact.pinned ? "unpin" : "pin", fact });
     },
   };
 }

@@ -10,7 +10,7 @@ import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhe
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
+import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, usedFacts, type Applied, type CommunityFacts, type MemoryEdit } from "./facts.ts";
 import { BARE_MENTION, OWN_MESSAGE, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
@@ -19,6 +19,8 @@ import { allowedLinks, cleanAnswer } from "./reply.ts";
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
 export const HISTORY_TURNS = 12;
+/** Facts one member's messages may add or change a WIB day (#118), so no one fills the memory alone. */
+export const FACT_SAVES_PER_DAY = 10;
 /** A member's note is deleted this long after they last chatted with the bot (#100). */
 export const NOTE_RETENTION_MS = 90 * 24 * 60 * 60_000;
 /** After a start, the messages a channel's memory is filled with from Discord, once (#92). */
@@ -86,7 +88,7 @@ export interface ChatOptions {
   notesOpen?: boolean;
   /** Fetches images for the model (#110); replaced in tests and the eval. */
   fetchImage?: typeof fetch;
-  /** `STAFF_ROLE_IDS`: their facts, like those of anyone with Manage Server, are trusted (#118). */
+  /** `STAFF_ROLE_IDS`, for what the chat does differently for staff (#119, #127). */
   staffRoleIds?: readonly string[];
   /** Told of each change the chat makes to the community memory, for the memory log channel (#118). */
   factChanged?: (change: NonNullable<Applied["changed"]>) => void;
@@ -124,7 +126,7 @@ interface Burst {
  * with the display name of who wrote it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, staffRoleIds = [], factChanged } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, factChanged } = options;
   const limits = createLimits();
   // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
   const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
@@ -156,27 +158,29 @@ export function createChat(options: ChatOptions) {
 
   /** The community memory is kept only with Anthropic, whose tool changes it (#118). */
   const keepsFacts = config.provider === "anthropic";
-  /** Per channel and thread, the time of the last message a digest read (#118); in memory, so a restart reads the refill again. */
-  const digestedTo = new Map<string, number>();
-  /** The digests of the WIB day so far. */
-  const digests = { day: "", count: 0 };
+  /** Whether a digest is running: one at a time. Its count and how far it read each channel are in the store, to outlast a restart. */
   let digesting = false;
-  /** Staff: Manage Server or a role in `STAFF_ROLE_IDS`, as the staff commands check. */
-  const isStaff = (message: Message) =>
-    message.member?.permissions.has(PermissionFlagsBits.ManageGuild) === true || staffRoleIds.some((id) => message.member?.roles.cache.has(id) === true);
-
   /**
-   * Applies a change the model asked for to the community memory, at once (#118): as staff's
-   * when the asker is staff, otherwise as a member's. Never for a draft a later message took over.
+   * Applies a change the model asked for to the community memory, at once (#118), always as a
+   * member's fact, whoever asked: a fact may come from anyone in the conversation, and only staff
+   * make one trusted, with /ingatan. Within `FACT_SAVES_PER_DAY` per asker a WIB day, kept in the
+   * store; never for a draft a later message took over.
    */
-  function remember(edit: MemoryEdit, source: "staff" | "member", botId: string, burst?: Burst): string {
+  function remember(edit: MemoryEdit, by: { botId: string; names: readonly string[]; asker?: string }, burst?: Burst): string {
     if (burst?.superseded) return "Tidak diubah: pesan ini sudah digantikan pesan berikutnya.";
     try {
-      const applied = applyEdit(store, edit, { source, botId, now: now() });
+      const at = now();
+      const key = by.asker && `facts:${by.asker}:${quotaDay(at, WIB)}`;
+      if (key && (store.mark(key, at) ?? 0) >= FACT_SAVES_PER_DAY) {
+        log.info("community memory change refused", { action: edit.action, why: "daily" });
+        return "Tidak diubah: orang ini sudah cukup banyak menambah ingatan hari ini. Jangan bilang sudah diingat.";
+      }
+      const applied = applyEdit(store, edit, { botId: by.botId, names: by.names, now: at });
       if (applied.changed) {
-        log.info("community memory changed", { action: applied.changed.action, factId: applied.changed.fact.id, source: applied.changed.fact.source });
+        if (key) store.addMark(key, 1, nextQuotaDay(at, WIB), at);
+        log.info("community memory changed", { action: applied.changed.action, factId: applied.changed.fact.id });
         factChanged?.(applied.changed);
-      } else log.info("community memory change refused", { action: edit.action, source });
+      } else log.info("community memory change refused", { action: edit.action });
       return applied.result;
     } catch (error) {
       log.error("could not change the community memory", { error });
@@ -187,6 +191,13 @@ export function createChat(options: ChatOptions) {
   /** Whether this member gets a note: only those who may also see it and delete it with /memori. */
   const mayHaveNote = (message: Message) => keepsNotes && (notesOpen || message.member?.permissions.has(PermissionFlagsBits.ManageGuild) === true);
   const keyOf = (channelId: string, userId: string) => `${channelId}:${userId}`;
+
+  /** The display names, nicknames and usernames of the members Discord has cached for the server. */
+  function memberNames(message: Message): string[] {
+    const members = message.guild?.members.cache;
+    if (!members) return [];
+    return [...members.values()].flatMap((member) => [member.nickname, member.user.globalName, member.user.username].filter((name): name is string => Boolean(name)));
+  }
 
   /** The community facts, or none when the store fails: the answer goes out without them. */
   function readFacts() {
@@ -584,8 +595,12 @@ export function createChat(options: ChatOptions) {
       // Learned only from the channels, never from a DM (#118).
       community: facts && { facts, tool: where !== "dm" },
     });
-    const source = isStaff(message) ? "staff" : "member";
-    const answering = { signal: burst.controller.signal, remember: (edit: MemoryEdit) => remember(edit, source, message.client.user.id, burst) };
+    // Names a fact may not hold: everyone the chat sees here, and the members Discord has cached.
+    const names = [...new Set([...[...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)].map(named), ...memberNames(message)])];
+    const answering = {
+      signal: burst.controller.signal,
+      remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id }, burst),
+    };
 
     let result: ModelAnswer;
     try {
@@ -824,6 +839,7 @@ export function createChat(options: ChatOptions) {
         if (notes > 0) log.info("member notes purged", { notes });
         const facts = store.purgeFacts(at - FACT_RETENTION_MS);
         if (facts > 0) log.info("community facts purged", { facts });
+        store.purgeMarks(at);
       } catch (error) {
         // Tried again on the next tick; meanwhile expired exchanges are still never sent.
         log.error("could not purge the chat's memory", { error });
@@ -836,7 +852,7 @@ export function createChat(options: ChatOptions) {
      * from them as a member's (#118). Within `CHAT_DIGEST_DAILY_LIMIT` a WIB day, never while
      * resting. Runs on the purge's timer; never throws.
      */
-    async digest(bot: { id: string; name: string } | undefined): Promise<number> {
+    async digest(bot: { id: string; name: string; names?: readonly string[] } | undefined): Promise<number> {
       const limit = config.digestDailyLimit ?? 0;
       if (!keepsFacts || !reads || limit === 0 || digesting || !bot) return 0;
       digesting = true;
@@ -845,15 +861,18 @@ export function createChat(options: ChatOptions) {
         for (const conversation of buffer.conversations()) {
           const at = now();
           if (budget.status(at).restingUntil !== undefined || stopping.signal.aborted) break;
-          const since = digestedTo.get(conversation) ?? 0;
+          // How far it read each channel, and the day's count, are kept in the store: a restart doesn't read old messages again.
+          const watermark = `digest:to:${conversation}`;
+          const counted = `digest:count:${quotaDay(at, WIB)}`;
+          const since = store.mark(watermark, at) ?? 0;
           const fresh = buffer.recent(conversation, since + 1);
           const people = fresh.filter((seen) => !seen.self);
           const oldest = people[0]?.at ?? at;
           if (people.length < DIGEST_MIN || (people.length < DIGEST_BATCH && oldest > at - DIGEST_AGE_MS)) continue;
-          if (quotaDay(at, WIB) !== digests.day) Object.assign(digests, { day: quotaDay(at, WIB), count: 0 });
-          if (digests.count >= limit) break;
-          digests.count++;
-          digestedTo.set(conversation, fresh.at(-1)?.at ?? at);
+          if ((store.mark(counted, at) ?? 0) >= limit) break;
+          store.addMark(counted, 1, nextQuotaDay(at, WIB), at);
+          // Kept as long as the buffer keeps messages.
+          store.setMark(watermark, fresh.at(-1)?.at ?? at, at + MEMORY_MS);
           const facts = readFacts();
           if (!facts) break;
           const request = buildDigest({
@@ -872,7 +891,7 @@ export function createChat(options: ChatOptions) {
             messages: fresh.map((seen) => ({ speaker: seen.self ? undefined : "", text: seen.text, at: seen.at })),
           });
           try {
-            const result = await model.answer(request, { signal: stopping.signal, remember: (edit) => remember(edit, "member", bot.id) });
+            const result = await model.answer(request, { signal: stopping.signal, remember: (edit) => remember(edit, { botId: bot.id, names: bot.names ?? [] }) });
             done++;
             log.info("chat digested a channel", { channelId: conversation, messages: fresh.length, promptTokens: result.promptTokens, cacheReadTokens: result.cacheReadTokens, answerTokens: result.answerTokens });
           } catch (error) {
