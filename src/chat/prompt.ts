@@ -107,6 +107,8 @@ export interface PromptInput {
   keywordRule?: number;
   /** Staff set the channel to quiet on the website (#129): the answer stays short. */
   short?: boolean;
+  /** Staff set the channel to lively (#129): joining in, an emoji rather than silence. */
+  lively?: boolean;
   /** The asker asked not to be teased: no light roasting, no rule's jab (#127 review). */
   noRoast?: boolean;
   /** A taught rule the message calls up that was already used on the asker today, or that they opted out of. */
@@ -203,6 +205,7 @@ export function buildRequest(input: PromptInput): ModelRequest {
   else if (input.ruleUsed !== undefined) waiting.push(`(Aturan #${input.ruleUsed} sudah dipakai ke orang ini hari ini: jangan pakai lagi ke dia.)`);
   // The instructions are in Indonesian, so the asker's English needs saying where the model reads it last.
   if (input.english) waiting.push("(Pesan ini berbahasa Inggris: tulis seluruh jawabanmu dalam bahasa Inggris yang santai, dari awal sampai akhir, tanpa kalimat bahasa Indonesia, dengan sedikit slang chat bahasa Inggris seperti lol, ngl, atau fr kalau suasananya santai; tanpa slang kalau serius atau menolak.)");
+  if (input.decides === "chime" && input.lively) waiting.push(`(Channel ini diatur ramai: kalau ragu antara ${DECISIONS.react} dan ${DECISIONS.silent}, pilih ${DECISIONS.react}.)`);
   if (input.decides === "chime") waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply}, ${DECISIONS.react}, atau ${DECISIONS.silent}.)`);
   else if (input.decides) waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply} atau ${DECISIONS.react}.)`);
   turns.push({ role: "user", text: waiting.join("\n"), ...(input.images?.length ? { images: input.images } : {}) });

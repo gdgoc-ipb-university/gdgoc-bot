@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
 import { openStore } from "../store/store.ts";
 import { ChannelType, PermissionFlagsBits, type Guild } from "discord.js";
-import { activityDays, channelReport, memoryLogLine, sweepLeavers } from "./start.ts";
+import { SiteApiError } from "../site/api.ts";
+import { REPORT_INTERVAL_MS, activityDays, channelReport, createSiteReports, memoryLogLine, sweepLeavers } from "./start.ts";
 
 const GUILD = "222222222222222222";
 const STAYED = "555555555555555555";
@@ -81,5 +82,54 @@ describe("the website reports (#129)", () => {
     expect(days[0]).toEqual({ day: "2026-11-24", channels: [{ channelId: "333", answers: 2, chimeIns: 0, reactions: 0, requests: 0, limited: 0, learned: 0, costMicroUsd: 0 }], limits });
     expect(days[1]).not.toHaveProperty("limits");
     expect(store.sync.activity(["2026-11-10"])).toEqual([]);
+  });
+
+  it("sends no counts of a channel @everyone can't view", () => {
+    const store = openStore(":memory:");
+    const now = Date.parse("2026-11-24T10:00:00Z");
+    store.sync.countActivity("2026-11-24", "333", { answers: 2 });
+    store.sync.countActivity("2026-11-24", "444", { answers: 1 });
+    store.sync.countActivity("2026-11-24", "dm", { answers: 1 });
+    const [today] = activityDays(store, now, undefined, (channelId) => channelId === "333");
+    expect(today?.channels.map((each) => each.channelId)).toEqual(["333", "dm"]);
+  });
+});
+
+describe("createSiteReports (#129)", () => {
+  function setup() {
+    const store = openStore(":memory:");
+    let at = Date.parse("2026-11-24T10:00:00Z");
+    store.sync.countActivity("2026-11-24", "333", { answers: 1 });
+    const site = { channels: vi.fn(async () => ({ known: 1, storeId: "s", serverTime: 0 })), activity: vi.fn(async () => ({ days: 1, skipped: [], storeId: "s", serverTime: 0 })) };
+    const lines: string[] = [];
+    const reports = createSiteReports({
+      site,
+      store,
+      log: createLogger({ write: (line) => void lines.push(line) }),
+      channels: () => [{ id: "333", name: "ngobrol", category: null, position: 0, envChat: false }],
+      limitsToday: () => undefined,
+      isPublic: () => true,
+      now: () => at,
+    });
+    return { site, reports, lines, later: (ms: number) => void (at += ms) };
+  }
+
+  it("logs a report that failed, sends the other, and tries it again next round", async () => {
+    const { site, reports, lines, later } = setup();
+    site.channels.mockRejectedValueOnce(new SiteApiError("server", "/bot/v1/gogo/channels", "answered 500", { status: 500 }));
+    await expect(reports.send()).resolves.toBeUndefined();
+    expect(site.activity).toHaveBeenCalledTimes(1);
+    expect(lines.some((line) => line.includes("could not report to the site") && line.includes('"report":"channels"'))).toBe(true);
+    later(60_000);
+    await reports.send();
+    expect(site.channels).toHaveBeenCalledTimes(2);
+    // Sent, the channels wait for a change; the counts for 10 minutes.
+    expect(site.activity).toHaveBeenCalledTimes(1);
+    later(REPORT_INTERVAL_MS);
+    await reports.send();
+    expect([site.channels.mock.calls.length, site.activity.mock.calls.length]).toEqual([2, 2]);
+    reports.channelsChanged();
+    await reports.send();
+    expect(site.channels).toHaveBeenCalledTimes(3);
   });
 });

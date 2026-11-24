@@ -731,10 +731,13 @@ export function createChat(options: ChatOptions) {
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
     const context = seen.map((other) => sayIt(other, seen, named));
     const channels = options.channels?.();
-    // A quiet channel gets short answers, and no emoji in place of an answer nobody asked for (#129).
-    const quiet = where !== "dm" && policy.liveliness(homeOf(message.channelId), startedAt) === "quiet";
+    // A quiet channel gets short answers, and no emoji in place of an answer nobody asked for; a lively
+    // one, joining in, an emoji rather than silence (#129).
+    const liveliness = where === "dm" ? "normal" : policy.liveliness(homeOf(message.channelId), startedAt);
+    const quiet = liveliness === "quiet";
     const request = buildRequest({
       short: quiet,
+      lively: liveliness === "lively",
       name,
       siteUrl,
       knowledge,
@@ -818,7 +821,8 @@ export function createChat(options: ChatOptions) {
     // Words for a message for the bot, the fixed line if none came; for one triage judged is for it, words or an emoji, never silence.
     // Joining in, silence is a choice too (#119).
     const wave: Decision = quiet ? { kind: "silent", why: "empty" } : { kind: "react", emoji: "👋" };
-    const decision: Decision = deciding === "chime" ? read : deciding ? (read.kind === "silent" ? wave : read) : read.kind === "reply" ? read : { kind: "reply", text: say.here };
+    const chosen: Decision = deciding === "chime" ? read : deciding ? (read.kind === "silent" ? wave : read) : read.kind === "reply" ? read : { kind: "reply", text: say.here };
+    const decision: Decision = quiet && deciding && chosen.kind === "react" ? { kind: "silent", why: "quiet" } : chosen;
     if (burst.superseded) return;
     if (deciding === "chime" && decision.kind === "silent") return act(message, where, decision, { chime: true, ...usage });
     // A chime-in takes its slot before it shows typing or reacts, and only if none came first in the

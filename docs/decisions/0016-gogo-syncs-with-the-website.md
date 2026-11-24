@@ -11,9 +11,10 @@ Gogo's community memory, its trusted teachers and where it reads lived only in t
 ## Decision
 
 - **The bot stays local-first.** It answers from its own store, always. A change made in Discord waits in an outbox and goes to the site about every minute; staff's changes on the page come back with the next pull. When the site can't be reached, the outbox waits and the loop backs off up to 10 minutes. With `SITE_SYNC_KEY` unset, nothing is queued or sent, and the bot works as before.
-- **The site is where staff decide.** A one-time import brings the bot's facts and teachers. After it, staff's newer edit wins over a stale local change (`conflict`), and a fact the site refuses is dropped locally, or put back as the site has it.
+- **The site is where staff decide.** A one-time import brings the bot's facts and teachers. After it, staff's newer edit wins over a stale local change (`conflict`), and a fact the site refuses is dropped locally, or put back as the site has it. A change carries the version it was made on, taken when it's queued.
+- **Another store never empties Gogo's memory.** A restored backup or another deployment gets every fact and teacher the bot has, imported again, before the bot pulls from it.
 - **Trust is where the bot keeps it.** A fact's `source` is staff's or a member's; a rule's trust is who taught it (`taught_by`, `taught_as`). The sync maps that to the site's `source` (`staff`, `trusted` or `member`) and back, and names who made each change for the site's audit trail (`chat`, `gogo`, a staff member or a teacher), never who said a learned fact.
-- **Channel settings replace `CHAT_CHANNEL_IDS` only once staff save them**, and hand the choice back when staff reset them. Quiet, normal and lively, and the pause, are the bot's to interpret.
+- **Channel settings replace `CHAT_CHANNEL_IDS` only once staff save them**, and hand the choice back when staff reset them. They only open a channel @everyone can view now. Quiet, normal and lively, and the pause, are the bot's to interpret.
 - **Counts only.** Per WIB day and channel: answers, chime-ins, reactions, requests, limited messages, facts learned and cost. Never message text, who was answered, or members' `/memori` notes.
 - **One set of checks.** The site runs a port of the bot's fact checks; both run the same cases (`src/chat/fact-vectors.json`, #134).
 

@@ -1532,6 +1532,20 @@ describe("channel settings and counts from the website (#129)", () => {
     expect(quiet.requests[0]?.turns.at(-1)?.text).toContain("(Channel ini diatur tenang: jawab singkat");
   });
 
+  it("reacts less in a quiet channel and leans to an emoji in a lively one", async () => {
+    const quiet = withSettings([setting(IDS.channel, { liveliness: "quiet" })], { reads: true, triage: ["[balas]"], answers: ["[reaksi] 👍"] });
+    expect((await quiet.send({ content: "makasih gogo", mention: false })).reactions).toEqual([]);
+    // Called, it still answers.
+    const called = withSettings([setting(IDS.channel, { liveliness: "quiet" })], { answers: ["Sama-sama!"] });
+    expect(said(await called.send({ content: `<@${IDS.bot}> makasih` }))).toEqual(["Sama-sama!"]);
+    const lively = withSettings([setting(IDS.channel, { liveliness: "lively" })], { reads: true, triage: ["[ikut]"], answers: ["[reaksi] 🔥"] });
+    expect((await lively.send({ content: "akhirnya deploy berhasil!", mention: false })).reactions).toEqual(["🔥"]);
+    expect(lively.requests[0]?.turns.at(-1)?.text).toContain("(Channel ini diatur ramai: kalau ragu antara [reaksi] dan [diam], pilih [reaksi].)");
+    const normal = withSettings([setting(IDS.channel)], { reads: true, triage: ["[ikut]"], answers: ["[diam]"] });
+    await normal.send({ content: "akhirnya deploy berhasil!", mention: false });
+    expect(normal.requests[0]?.turns.at(-1)?.text).not.toContain("diatur ramai");
+  });
+
   it("counts answers, requests, reactions and limits per channel and day while the sync runs, and nothing before", async () => {
     const run = setup({ answers: ["Final 17 Januari.", "Final 17 Januari.", "[reaksi] 👍"], reads: true, triage: ["[balas]"] });
     await run.send({ content: `<@${IDS.bot}> kapan final?` });

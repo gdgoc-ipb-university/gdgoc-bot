@@ -27,6 +27,17 @@ describe("channelPolicy (#129)", () => {
     expect(policy.configured()).toBe(true);
   });
 
+  it("never reads a channel made private since staff turned it on", () => {
+    const settings = new Map([["222", setting("222")]]);
+    let visible = true;
+    const policy = channelPolicy(["222"], () => settings, () => visible);
+    expect([policy.reads("222", AT), policy.chimes("222", AT)]).toEqual([true, true]);
+    visible = false;
+    expect([policy.reads("222", AT), policy.chimes("222", AT), policy.liveliness("222", AT)]).toEqual([false, false, "normal"]);
+    // CHAT_CHANNEL_IDS is the operator's choice, before the settings.
+    expect(channelPolicy(["222"], () => undefined, () => false).reads("222", AT)).toBe(true);
+  });
+
   it("keeps a paused channel silent until the pause ends, or for good without an end", () => {
     const settings = new Map([
       ["222", setting("222", { paused: true, pausedUntil: AT + 60_000 })],

@@ -8,6 +8,8 @@ import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig, type SiteApiConfig } from "../config.ts";
 import { createGogoSync, type GogoSync } from "../site/gogo.ts";
 import { createSyncLoop, type SyncLoop } from "../site/sync.ts";
+import { SiteApiError } from "../site/api.ts";
+import type { Logger } from "../log.ts";
 import { channelPolicy } from "./policy.ts";
 import type { ActivityDay, ChannelReport } from "../site/gogo.ts";
 import { WIB, quotaDay } from "./limits.ts";
@@ -88,18 +90,19 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     return {};
   });
   let channels: readonly PublicChannel[] = [];
+  /** The ids @everyone can view now: the site's settings open no other channel, and no other channel's counts go to it (#129). */
+  let publicIds = new Set<string>();
   const readChannels = () => {
     const guild = client.guilds.cache.get(options.guildId);
     if (!guild) return;
     channels = publicChannels(guild, notes);
+    publicIds = new Set(channels.map((channel) => channel.id));
+    reports?.channelsChanged();
     log.debug("chat read the public channels", { channels: channels.length });
   };
-  /** Set when the channels changed since they were last reported to the site (#129). */
-  let channelsDirty = true;
   const channelChanged = (channel: ClientEvents[Events.ChannelDelete][0]) => {
     if (channel.isDMBased() || channel.guildId !== options.guildId) return;
     readChannels();
-    channelsDirty = true;
   };
   const channelUpdated = (...[, channel]: ClientEvents[Events.ChannelUpdate]) => channelChanged(channel);
   // What @everyone may view changes with its role's permissions too.
@@ -113,7 +116,19 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   client.on(Events.GuildRoleUpdate, roleUpdated);
   // The website sync (#129), only with SITE_SYNC_KEY: it keeps the store in step with the staff page.
   const site = options.syncSite ?? (options.siteSync ? createGogoSync(options.siteSync) : undefined);
-  const reports = { channelsAt: 0, activityAt: 0 };
+  const reports =
+    site &&
+    createSiteReports({
+      site,
+      store,
+      log,
+      channels: () => {
+        const guild = client.isReady() ? client.guilds.cache.get(options.guildId) : undefined;
+        return guild && channelReport(guild, config.channelIds);
+      },
+      limitsToday: () => chat.limitsToday(),
+      isPublic: (channelId) => publicIds.has(channelId),
+    });
   const syncLoop: SyncLoop | undefined =
     site &&
     createSyncLoop({
@@ -122,27 +137,10 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       log,
       teacherName: (userId) => memberName(client, options.guildId, userId),
       channelsChanged: () => log.info("chat's channel settings changed on the site", { configured: syncLoop?.channels() !== undefined }),
-      afterRound: async () => {
-        const at = Date.now();
-        // The public text channels, when they changed, at most every 10 minutes.
-        if (channelsDirty && at - reports.channelsAt >= REPORT_INTERVAL_MS && client.isReady()) {
-          const guild = client.guilds.cache.get(options.guildId);
-          if (guild) {
-            await site.channels(channelReport(guild, config.channelIds));
-            channelsDirty = false;
-            reports.channelsAt = at;
-          }
-        }
-        // Each day's counts, every 10 minutes: today and the seven days before.
-        if (at - reports.activityAt >= REPORT_INTERVAL_MS) {
-          const days = activityDays(store, at, chat.limitsToday());
-          if (days.length > 0) await site.activity(days);
-          reports.activityAt = at;
-        }
-      },
+      afterRound: () => reports?.send() ?? Promise.resolve(),
     });
-  // Where and how the chat reads: the site's settings once staff saved them, else CHAT_CHANNEL_IDS.
-  const policy = channelPolicy(config.channelIds, () => syncLoop?.channels());
+  // Where and how the chat reads: the site's settings once staff saved them, only in public channels, else CHAT_CHANNEL_IDS.
+  const policy = channelPolicy(config.channelIds, () => syncLoop?.channels(), (channelId) => publicIds.has(channelId));
   const chat = createChat({ ...options, store, model, knowledge, factChanged, channels: () => channels, policy });
   syncLoop?.start();
   if (syncLoop) log.info("site sync on");
@@ -266,8 +264,57 @@ export function channelReport(guild: Pick<Guild, "channels" | "roles">, channelI
     .map((channel, position) => ({ id: channel.id, name: channel.name, category: channel.category ?? null, position, envChat: channelIds.includes(channel.id) }));
 }
 
-/** Today's and the seven days before's counts, as the site takes them; today's with its limit use. */
-export function activityDays(store: Pick<Store, "sync">, now: number, limitsToday: ActivityDay["limits"]): ActivityDay[] {
+export interface SiteReportsOptions {
+  site: Pick<GogoSync, "channels" | "activity">;
+  store: Pick<Store, "sync">;
+  log: Logger;
+  /** The public text channels to report; undefined while Discord isn't ready. */
+  channels: () => ChannelReport[] | undefined;
+  limitsToday: () => ActivityDay["limits"];
+  isPublic: (channelId: string) => boolean;
+  now?: () => number;
+}
+
+/**
+ * The reports after each sync round (#129): the public text channels when they changed, and each day's counts, each at
+ * most every 10 minutes. A report that fails is logged and tried again next round, and holds back neither the other
+ * report nor the sync.
+ */
+export function createSiteReports({ site, store, log, channels, limitsToday, isPublic, now = Date.now }: SiteReportsOptions) {
+  let dirty = true;
+  let channelsAt = Number.NEGATIVE_INFINITY;
+  let activityAt = Number.NEGATIVE_INFINITY;
+  const failed = (report: string, error: unknown) =>
+    log.warn("could not report to the site", { report, ...(error instanceof SiteApiError ? { kind: error.kind, status: error.status, endpoint: error.endpoint } : { error }) });
+  return {
+    channelsChanged: () => void (dirty = true),
+    async send(): Promise<void> {
+      const at = now();
+      const list = dirty && at - channelsAt >= REPORT_INTERVAL_MS ? channels() : undefined;
+      if (list) {
+        try {
+          await site.channels(list);
+          dirty = false;
+          channelsAt = at;
+        } catch (error) {
+          failed("channels", error);
+        }
+      }
+      if (at - activityAt >= REPORT_INTERVAL_MS) {
+        try {
+          const days = activityDays(store, at, limitsToday(), isPublic);
+          if (days.length > 0) await site.activity(days);
+          activityAt = at;
+        } catch (error) {
+          failed("activity", error);
+        }
+      }
+    },
+  };
+}
+
+/** Today's and the seven days before's counts, as the site takes them; today's with its limit use. A private channel's counts stay here. */
+export function activityDays(store: Pick<Store, "sync">, now: number, limitsToday: ActivityDay["limits"], isPublic: (channelId: string) => boolean = () => true): ActivityDay[] {
   const today = quotaDay(now, WIB);
   const days = Array.from({ length: 8 }, (_, back) => quotaDay(now - back * 24 * 60 * 60_000, WIB));
   store.sync.purgeActivity(days.at(-1) ?? today);
@@ -276,7 +323,7 @@ export function activityDays(store: Pick<Store, "sync">, now: number, limitsToda
     .map((day) => ({
       day,
       channels: rows
-        .filter((row) => row.day === day)
+        .filter((row) => row.day === day && (row.channelId === "dm" || isPublic(row.channelId)))
         .slice(0, 200)
         .map(({ channelId, answers, chimeIns, reactions, requests, limited, learned, costMicroUsd }) => ({ channelId, answers, chimeIns, reactions, requests, limited, learned, costMicroUsd })),
       ...(day === today ? { limits: limitsToday } : {}),

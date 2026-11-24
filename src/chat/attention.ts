@@ -126,7 +126,7 @@ export function createTriageBudget(dailyLimit: number, zone: QuotaZone = PACIFIC
 export type Decision =
   | { kind: "reply"; text: string; untagged?: true }
   | { kind: "react"; emoji: string }
-  | { kind: "silent"; why: "chosen" | "untagged" | "empty" | "emoji" };
+  | { kind: "silent"; why: "chosen" | "untagged" | "empty" | "emoji" | "quiet" };
 
 const TAGS = /\[(?:balas|reaksi|diam|ikut)\]/gi;
 
