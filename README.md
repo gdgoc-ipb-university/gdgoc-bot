@@ -339,7 +339,7 @@ The bot reads events, tasks, programs and cohorts from the site's read-only bot 
 
 ## Website sync
 
-With `SITE_SYNC_KEY` set, the bot keeps its community memory and trusted teachers in step with the staff page on the website (`/dashboard/gogo`, #129; the contract is gdgoc-web `docs/GOGO.md`). Unset, nothing is synced, nothing is queued, and the bot works as before.
+With `SITE_SYNC_KEY` set, the bot keeps its community memory and trusted teachers in step with the staff page on the website (`/dashboard/gogo`, #129, [ADR 0016](docs/decisions/0016-gogo-syncs-with-the-website.md); the contract is gdgoc-web `docs/GOGO.md`). Unset, nothing is synced, nothing is queued, and the bot works as before.
 
 - **The bot answers from its own store** ([`src/site/sync.ts`](src/site/sync.ts)). Every fact and teacher change made in Discord (the chat, `/ingatan`, expiry, making room, the leaver sweep) waits in the store's `sync_outbox`, with who made it as the site's audit trail names them and never who said a learned fact.
 - **First run with the key:** a one-time import of every fact and teacher, each fact with its `ref`; if the import's answer was lost, the retry's 409 maps each ref to its id. Then a pull from version 0.
