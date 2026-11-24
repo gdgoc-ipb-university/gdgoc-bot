@@ -7,8 +7,11 @@ import type { MemberNotes } from "../commands/memori.ts";
 import { mayWrite, mergeNote, noteInstruction, publicNote } from "./notes.ts";
 import { fetchImages, mediaOf, withPlaceholders, type Media } from "./media.ts";
 import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, type Decision, type Triaged } from "./attention.ts";
-import { ANNOUNCEMENT_LENGTH, asksForQuiet, createChime } from "./chime.ts";
+import { ANNOUNCEMENT_LENGTH, CHIME_COOLDOWN_MS, asksForQuiet, createChime } from "./chime.ts";
 import { isEnglish } from "./language.ts";
+import { costMicroUsd } from "./cost.ts";
+import { channelPolicy, type ChannelPolicy } from "./policy.ts";
+import type { ActivityCounts } from "../store/sync.ts";
 import type { PublicChannel } from "./channels.ts";
 import { ROAST_OPT_OUT_MS, roastWish } from "./roast.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
@@ -130,6 +133,8 @@ export interface ChatOptions {
   fetchImage?: typeof fetch;
   /** `STAFF_ROLE_IDS`, for what the chat does differently for staff (#119, #127). */
   staffRoleIds?: readonly string[];
+  /** Where and how the chat reads (#129): the website's channel settings once staff saved them, else `CHAT_CHANNEL_IDS`. */
+  policy?: ChannelPolicy;
   /** The server's public channels as they are now (#128); unset, none are named. */
   channels?: () => readonly PublicChannel[];
   /** Told of each change the chat makes to the community memory, for the memory log channel (#118). */
@@ -181,7 +186,29 @@ export function createChat(options: ChatOptions) {
   const follows = createFollowBudget(config.dailyLimit, limits, zone);
   const perPerson = createPersonDaily(config.userDailyLimit, zone);
   const triages = createTriageBudget(config.triageDailyLimit, zone);
-  const chime = createChime(config.chimeDailyLimit ?? 0, zone, store);
+  const policy = options.policy ?? channelPolicy(config.channelIds);
+  /** The channel a thread is in, from the messages seen there, so its settings and counts are its channel's (#129). */
+  const parents = new Map<string, string>();
+  const homeOf = (conversation: string) => parents.get(conversation) ?? conversation;
+  // Lively channels may be joined again after half the cooldown (#129).
+  const chime = createChime(config.chimeDailyLimit ?? 0, zone, store, (channelId) => (policy.liveliness(homeOf(channelId), now()) === "lively" ? CHIME_COOLDOWN_MS / 2 : CHIME_COOLDOWN_MS));
+
+  /**
+   * Adds to the day's counts for the website (#129), per channel (a thread's are its channel's,
+   * every DM's are `dm`), only while the sync runs. Never who, or what was said.
+   */
+  function count(conversation: string, counts: Partial<ActivityCounts>): void {
+    if (!store.sync.syncing()) return;
+    try {
+      store.sync.countActivity(quotaDay(now(), WIB), homeOf(conversation), counts);
+    } catch (error) {
+      log.error("could not count the chat's activity", { error });
+    }
+  }
+  /** Where a message counts: its channel, or `dm`. */
+  const countedAt = (message: Message) => (message.inGuild() ? message.channelId : "dm");
+  /** The requests an answer took and what they cost, Anthropic's only. */
+  const spent = (answer: ModelAnswer): Partial<ActivityCounts> => ({ requests: answer.requests ?? 1, costMicroUsd: config.provider === "anthropic" ? costMicroUsd(answer) : 0 });
   /** For /status: the model that last answered, since the start. */
   let lastModel: string | undefined;
   /** Channels and threads whose last messages were read from Discord since the start, or are being read. */
@@ -216,7 +243,7 @@ export function createChat(options: ChatOptions) {
    * make one trusted, with /ingatan. Within `FACT_SAVES_PER_DAY` per asker a WIB day, kept in the
    * store; never for a draft a later message took over.
    */
-  function remember(edit: MemoryEdit, by: Omit<EditBy, "now"> & { names: readonly string[]; asker?: string }, burst?: Burst): string {
+  function remember(edit: MemoryEdit, by: Omit<EditBy, "now"> & { names: readonly string[]; asker?: string; at?: string }, burst?: Burst): string {
     if (burst?.superseded) return "Tidak diubah: pesan ini sudah digantikan pesan berikutnya.";
     try {
       const at = now();
@@ -230,6 +257,7 @@ export function createChat(options: ChatOptions) {
         if (key) store.addMark(key, 1, nextQuotaDay(at, WIB), at);
         log.info("community memory changed", { action: applied.changed.action, factId: applied.changed.fact.id });
         factChanged?.(applied.changed);
+        if (applied.changed.action === "save" && by.at) count(by.at, { learned: 1 });
       } else log.info("community memory change refused", { action: edit.action });
       return applied.result;
     } catch (error) {
@@ -275,7 +303,7 @@ export function createChat(options: ChatOptions) {
     const facts = readFacts();
     const rule = facts && ruleFor(facts, question);
     if (!rule) return undefined;
-    if (!chime.allowed(message.channelId, startedAt) || (question.length > ANNOUNCEMENT_LENGTH && isStaff(message))) return undefined;
+    if (!chime.allowed(message.channelId, startedAt) || !policy.chimes(homeOf(message.channelId), startedAt) || (question.length > ANNOUNCEMENT_LENGTH && isStaff(message))) return undefined;
     if (ruleUsed(rule.id, message.author.id, startedAt)) return undefined;
     log.info("chat heard a rule's keyword", { channelId: message.channelId, factId: rule.id });
     return rule.id;
@@ -360,9 +388,12 @@ export function createChat(options: ChatOptions) {
   function placeOf(message: Message): Where | undefined {
     if (!message.inGuild()) return message.channel.type === ChannelType.DM && config.dms ? "dm" : undefined;
     if (message.guildId !== guildId) return undefined;
-    if (config.channelIds.includes(message.channelId)) return "channel";
+    const at = now();
+    if (policy.reads(message.channelId, at)) return "channel";
     const { channel } = message;
-    return channel.isThread() && channel.parentId && config.channelIds.includes(channel.parentId) ? "thread" : undefined;
+    if (!channel.isThread() || !channel.parentId || !policy.reads(channel.parentId, at)) return undefined;
+    parents.set(message.channelId, channel.parentId);
+    return "thread";
   }
 
   /** The message as the model may see it, without the bot's own role: mentioning it is mentioning the bot. */
@@ -445,7 +476,12 @@ export function createChat(options: ChatOptions) {
    * paid for, could take it. Only `reply` goes on to a full answer.
    */
   async function triage(message: Message, where: Where, startedAt: number, question: string, joinable: boolean): Promise<Triaged | undefined> {
-    const pass = (why: string) => void log.info("chat let a message pass", { where, why });
+    const pass = (why: string): undefined => {
+      log.info("chat let a message pass", { where, why });
+      // A message a limit kept from being weighed counts as limited; resting doesn't.
+      if (why !== "resting") count(message.channelId, { limited: 1 });
+      return undefined;
+    };
     if (budget.status(startedAt).restingUntil !== undefined) return pass("resting");
     if (!joinable && !perPerson.allows(message.author.id, startedAt)) return pass("person");
     if (!joinable && !follows.room(startedAt, budget.status(startedAt).requests)) return pass("budget");
@@ -457,6 +493,7 @@ export function createChat(options: ChatOptions) {
     // and never between two people taking turns (#119).
     const mayChime =
       chime.allowed(message.channelId, startedAt) &&
+      policy.chimes(homeOf(message.channelId), startedAt) &&
       !(question.length > ANNOUNCEMENT_LENGTH && isStaff(message)) &&
       !twoTalking([...seen.map((other) => ({ author: other.self ? undefined : other.author, at: other.at })), { author: message.author.id, at: startedAt }], startedAt);
     const request = buildTriage({
@@ -473,6 +510,7 @@ export function createChat(options: ChatOptions) {
     let result: ModelAnswer;
     try {
       result = await model.answer(request, { signal: stopping.signal });
+      count(message.channelId, spent(result));
     } catch (error) {
       if (stopping.signal.aborted) return undefined;
       if (!(error instanceof ModelError)) throw error;
@@ -494,6 +532,12 @@ export function createChat(options: ChatOptions) {
    * is reached; for one triage judged is for it, quietly. False when refused.
    */
   async function pay(message: Message, where: Where, addressed: boolean, startedAt: number, question: string, chiming = false): Promise<boolean> {
+    const paid = await charge(message, where, addressed, startedAt, question, chiming);
+    if (!paid) count(countedAt(message), { limited: 1 });
+    return paid;
+  }
+
+  async function charge(message: Message, where: Where, addressed: boolean, startedAt: number, question: string, chiming: boolean): Promise<boolean> {
     const name = message.client.user.displayName;
     if (!addressed) {
       // Quietly: nobody asked, so nobody is told to slow down or that the bot rests.
@@ -635,6 +679,7 @@ export function createChat(options: ChatOptions) {
       return;
     }
     await message.react(decision.emoji).catch((error: unknown) => log.warn("could not react", { where, error }));
+    count(countedAt(message), { reactions: 1 });
     log.info("chat reacted", { where, emoji: decision.emoji, ...logged });
   }
 
@@ -686,7 +731,10 @@ export function createChat(options: ChatOptions) {
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
     const context = seen.map((other) => sayIt(other, seen, named));
     const channels = options.channels?.();
+    // A quiet channel gets short answers, and no emoji in place of an answer nobody asked for (#129).
+    const quiet = where !== "dm" && policy.liveliness(homeOf(message.channelId), startedAt) === "quiet";
     const request = buildRequest({
+      short: quiet,
       name,
       siteUrl,
       knowledge,
@@ -718,12 +766,13 @@ export function createChat(options: ChatOptions) {
     const names = [...new Set([...[...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)].map(named), ...memberNames(message)])];
     const answering = {
       signal: burst.controller.signal,
-      remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id, teacher }, burst),
+      remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id, teacher, at: countedAt(message) }, burst),
     };
 
     let result: ModelAnswer;
     try {
       result = await model.answer(request, answering);
+      count(countedAt(message), spent(result));
       lastModel = result.model ?? config.models[0];
     } catch (error) {
       // A later message of theirs took over: its answer covers this one.
@@ -750,6 +799,7 @@ export function createChat(options: ChatOptions) {
       budget.note(startedAt);
       try {
         const retried = await model.answer(again, answering);
+        count(countedAt(message), spent(retried));
         result = { ...retried, requests: (retried.requests ?? 1) + (result.requests ?? 1) - 1 };
       } catch (error) {
         if (burst.superseded) return;
@@ -767,8 +817,8 @@ export function createChat(options: ChatOptions) {
     const read = decide(spoken);
     // Words for a message for the bot, the fixed line if none came; for one triage judged is for it, words or an emoji, never silence.
     // Joining in, silence is a choice too (#119).
-    const decision: Decision =
-      deciding === "chime" ? read : deciding ? (read.kind === "silent" ? { kind: "react", emoji: "👋" } : read) : read.kind === "reply" ? read : { kind: "reply", text: say.here };
+    const wave: Decision = quiet ? { kind: "silent", why: "empty" } : { kind: "react", emoji: "👋" };
+    const decision: Decision = deciding === "chime" ? read : deciding ? (read.kind === "silent" ? wave : read) : read.kind === "reply" ? read : { kind: "reply", text: say.here };
     if (burst.superseded) return;
     if (deciding === "chime" && decision.kind === "silent") return act(message, where, decision, { chime: true, ...usage });
     // A chime-in takes its slot before it shows typing or reacts, and only if none came first in the
@@ -790,7 +840,7 @@ export function createChat(options: ChatOptions) {
     const cleaned = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site, channels));
     // Nothing left after cleaning: an emoji for a message without a mention, the short refusal otherwise.
     if (!cleaned && deciding === "chime") return act(message, where, { kind: "silent", why: "empty" }, { chime: true, ...usage });
-    if (!cleaned && followed) return act(message, where, { kind: "react", emoji: "👋" }, { followed, why: "empty", ...usage });
+    if (!cleaned && followed) return act(message, where, wave.kind === "react" ? wave : { kind: "silent", why: "empty" }, { followed, why: "empty", ...usage });
     const text = cleaned === WITHHELD ? say.withheld : (cleaned ?? say.blocked);
     // Typing shows only once the words are certain to go out (#108, #119).
     if (!claimed()) return;
@@ -802,6 +852,7 @@ export function createChat(options: ChatOptions) {
     }
     const noted = writable ? keepNote(message, where, result.note, kept?.note, kept !== undefined, startedAt, instruction === "forget-all") : false;
     await reply(message, noted && !kept ? `${text}\n\n${say.notedFirst}` : text);
+    count(countedAt(message), deciding === "chime" ? { chimeIns: 1 } : { answers: 1 });
     try {
       store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
       // The facts the answer drew on start their 90 days again (#118).
@@ -1028,6 +1079,8 @@ export function createChat(options: ChatOptions) {
       let done = 0;
       try {
         for (const conversation of buffer.conversations()) {
+          // Only where Gogo reads now: a paused channel learns nothing (#129).
+          if (!policy.reads(homeOf(conversation), now())) continue;
           const at = now();
           if (budget.status(at).restingUntil !== undefined || stopping.signal.aborted) break;
           // How far it read each channel, and the day's count, are kept in the store: a restart doesn't read old messages again.
@@ -1061,7 +1114,8 @@ export function createChat(options: ChatOptions) {
             messages: fresh.map((seen) => ({ speaker: seen.self ? undefined : "", text: seen.text, at: seen.at })),
           });
           try {
-            const result = await model.answer(request, { signal: stopping.signal, remember: (edit) => remember(edit, { botId: bot.id, names: bot.names ?? [] }) });
+            const result = await model.answer(request, { signal: stopping.signal, remember: (edit) => remember(edit, { botId: bot.id, names: bot.names ?? [], at: conversation }) });
+            count(conversation, spent(result));
             done++;
             log.info("chat digested a channel", { channelId: conversation, messages: fresh.length, promptTokens: result.promptTokens, cacheReadTokens: result.cacheReadTokens, answerTokens: result.answerTokens });
           } catch (error) {
@@ -1080,6 +1134,17 @@ export function createChat(options: ChatOptions) {
     },
 
     status: (): ChatReport => ({ ...budget.status(now()), lastModel }),
+
+    /** Today's use of each daily limit, for the website's activity page (#129). */
+    limitsToday(): Record<string, { used: number; cap: number }> {
+      const at = now();
+      return {
+        answers: { used: budget.status(at).requests, cap: config.dailyLimit },
+        chimeIns: { used: chime.count(at), cap: config.chimeDailyLimit ?? 0 },
+        digests: { used: store.mark(`digest:count:${quotaDay(at, WIB)}`, at) ?? 0, cap: config.digestDailyLimit ?? 0 },
+        triage: { used: triages.used(at), cap: config.triageDailyLimit },
+      };
+    },
 
     /** The community facts, for /ingatan (#118). */
     facts: store as CommunityFacts,

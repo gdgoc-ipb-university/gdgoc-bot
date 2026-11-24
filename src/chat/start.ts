@@ -8,6 +8,10 @@ import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig, type SiteApiConfig } from "../config.ts";
 import { createGogoSync, type GogoSync } from "../site/gogo.ts";
 import { createSyncLoop, type SyncLoop } from "../site/sync.ts";
+import { channelPolicy } from "./policy.ts";
+import type { ActivityDay, ChannelReport } from "../site/gogo.ts";
+import { WIB, quotaDay } from "./limits.ts";
+import type { Guild } from "discord.js";
 import { createAnthropic, type AnthropicWatch } from "./anthropic.ts";
 import { createAnthropicAlerts } from "./alerts.ts";
 import { createIncidentPoster } from "../incident.ts";
@@ -90,8 +94,12 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     channels = publicChannels(guild, notes);
     log.debug("chat read the public channels", { channels: channels.length });
   };
+  /** Set when the channels changed since they were last reported to the site (#129). */
+  let channelsDirty = true;
   const channelChanged = (channel: ClientEvents[Events.ChannelDelete][0]) => {
-    if (!channel.isDMBased() && channel.guildId === options.guildId) readChannels();
+    if (channel.isDMBased() || channel.guildId !== options.guildId) return;
+    readChannels();
+    channelsDirty = true;
   };
   const channelUpdated = (...[, channel]: ClientEvents[Events.ChannelUpdate]) => channelChanged(channel);
   // What @everyone may view changes with its role's permissions too.
@@ -103,17 +111,46 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   client.on(Events.ChannelUpdate, channelUpdated);
   client.on(Events.ChannelDelete, channelChanged);
   client.on(Events.GuildRoleUpdate, roleUpdated);
-  const chat = createChat({ ...options, store, model, knowledge, factChanged, channels: () => channels });
   // The website sync (#129), only with SITE_SYNC_KEY: it keeps the store in step with the staff page.
   const site = options.syncSite ?? (options.siteSync ? createGogoSync(options.siteSync) : undefined);
-  const syncLoop: SyncLoop | undefined = site && createSyncLoop({ store, site, log, teacherName: (userId) => memberName(client, options.guildId, userId) });
+  const reports = { channelsAt: 0, activityAt: 0 };
+  const syncLoop: SyncLoop | undefined =
+    site &&
+    createSyncLoop({
+      store,
+      site,
+      log,
+      teacherName: (userId) => memberName(client, options.guildId, userId),
+      channelsChanged: () => log.info("chat's channel settings changed on the site", { configured: syncLoop?.channels() !== undefined }),
+      afterRound: async () => {
+        const at = Date.now();
+        // The public text channels, when they changed, at most every 10 minutes.
+        if (channelsDirty && at - reports.channelsAt >= REPORT_INTERVAL_MS && client.isReady()) {
+          const guild = client.guilds.cache.get(options.guildId);
+          if (guild) {
+            await site.channels(channelReport(guild, config.channelIds));
+            channelsDirty = false;
+            reports.channelsAt = at;
+          }
+        }
+        // Each day's counts, every 10 minutes: today and the seven days before.
+        if (at - reports.activityAt >= REPORT_INTERVAL_MS) {
+          const days = activityDays(store, at, chat.limitsToday());
+          if (days.length > 0) await site.activity(days);
+          reports.activityAt = at;
+        }
+      },
+    });
+  // Where and how the chat reads: the site's settings once staff saved them, else CHAT_CHANNEL_IDS.
+  const policy = channelPolicy(config.channelIds, () => syncLoop?.channels());
+  const chat = createChat({ ...options, store, model, knowledge, factChanged, channels: () => channels, policy });
   syncLoop?.start();
   if (syncLoop) log.info("site sync on");
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
   // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
   const typing = ({ channel, user, startedTimestamp }: ClientEvents[Events.TypingStart][0]) => {
-    if (!user.bot && typingCounts(channel, options.config)) chat.typing(channel.id, user.id, startedTimestamp);
+    if (!user.bot && typingCounts(channel, { dms: config.dms, reads: (id) => policy.reads(id, Date.now()) })) chat.typing(channel.id, user.id, startedTimestamp);
   };
   client.on(Events.TypingStart, typing);
   // Reading its channels, the chat keeps edits and forgets what's deleted.
@@ -213,12 +250,38 @@ function memberName(client: Client, guildId: string, userId: string): string | n
 }
 
 /** Whether someone typing there matters to the chat: its channels and their threads, and DMs only while they're on. */
-export function typingCounts(
-  channel: { id: string; parentId?: string | null; isDMBased(): boolean; isThread(): boolean },
-  config: Pick<ChatConfig, "dms" | "channelIds">,
-): boolean {
-  if (channel.isDMBased()) return config.dms;
-  return config.channelIds.includes(channel.id) || (channel.isThread() && config.channelIds.includes(channel.parentId ?? ""));
+export function typingCounts(channel: { id: string; parentId?: string | null; isDMBased(): boolean; isThread(): boolean }, where: { dms: boolean; reads: (channelId: string) => boolean }): boolean {
+  if (channel.isDMBased()) return where.dms;
+  return where.reads(channel.id) || (channel.isThread() && where.reads(channel.parentId ?? ""));
+}
+
+/** How often the channel list and the daily counts go to the site, at most (#129). */
+export const REPORT_INTERVAL_MS = 10 * 60_000;
+
+/** The server's public text channels for the site, in the order members see them, with whether `CHAT_CHANNEL_IDS` lists each. */
+export function channelReport(guild: Pick<Guild, "channels" | "roles">, channelIds: readonly string[]): ChannelReport[] {
+  return publicChannels(guild)
+    .filter((channel) => channel.type === "text" || channel.type === "announcement" || channel.type === "forum")
+    .slice(0, 500)
+    .map((channel, position) => ({ id: channel.id, name: channel.name, category: channel.category ?? null, position, envChat: channelIds.includes(channel.id) }));
+}
+
+/** Today's and the seven days before's counts, as the site takes them; today's with its limit use. */
+export function activityDays(store: Pick<Store, "sync">, now: number, limitsToday: ActivityDay["limits"]): ActivityDay[] {
+  const today = quotaDay(now, WIB);
+  const days = Array.from({ length: 8 }, (_, back) => quotaDay(now - back * 24 * 60 * 60_000, WIB));
+  store.sync.purgeActivity(days.at(-1) ?? today);
+  const rows = store.sync.activity(days);
+  return days
+    .map((day) => ({
+      day,
+      channels: rows
+        .filter((row) => row.day === day)
+        .slice(0, 200)
+        .map(({ channelId, answers, chimeIns, reactions, requests, limited, learned, costMicroUsd }) => ({ channelId, answers, chimeIns, reactions, requests, limited, learned, costMicroUsd })),
+      ...(day === today ? { limits: limitsToday } : {}),
+    }))
+    .filter((day) => day.channels.length > 0 || day.day === today);
 }
 
 /** The configured provider's client: Anthropic's one model, OpenRouter's free models in order, or Gemini's one model. */

@@ -8,6 +8,8 @@ import { FACT_RETENTION_MS } from "./facts.ts";
 import { CHAT_TEXT, CHAT_TEXT_EN, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
+import { channelPolicy } from "./policy.ts";
+import type { ChannelSetting } from "../site/sync.ts";
 import { WIB, nextQuotaDay, quotaDay } from "./limits.ts";
 import { BARE_MENTION } from "./prompt.ts";
 import { WITHHELD } from "./reply.ts";
@@ -24,6 +26,7 @@ function base(
     fetchImage?: typeof fetch;
     staffRoleIds?: string[];
     channels?: Parameters<typeof createChat>[0]["channels"];
+    policy?: Parameters<typeof createChat>[0]["policy"];
     factChanged?: Parameters<typeof createChat>[0]["factChanged"];
     /** The fake timers' clock, for waits that run on timers. */
     clock?: () => number;
@@ -52,6 +55,7 @@ function base(
     fetchImage: options.fetchImage,
     staffRoleIds: options.staffRoleIds,
     channels: options.channels,
+    policy: options.policy,
     factChanged: options.factChanged,
     log,
     now: current,
@@ -1498,5 +1502,44 @@ describe("public channels (#128)", () => {
     const fake = await send({ content: `<@${IDS.bot}> di mana aku bisa kenalan?` });
     expect(requests[0]?.system).toContain("- #general, id 1570045531567300643 (teks): ngobrol santai");
     expect(said(fake)).toEqual(["Kenalan di <#1570045531567300643>, jangan di ya."]);
+  });
+});
+
+describe("channel settings and counts from the website (#129)", () => {
+  const setting = (id: string, extra: Partial<ChannelSetting> = {}): ChannelSetting => ({ id, reads: true, chimes: true, liveliness: "normal", paused: false, pausedUntil: null, version: 1, ...extra });
+  const OTHER_CHANNEL = "888888888888888881";
+  const withSettings = (list: ChannelSetting[], options: Parameters<typeof setup>[0] = {}) =>
+    setup({ ...options, config: { provider: "anthropic", chimeDailyLimit: 30, ...options.config }, policy: channelPolicy([IDS.channel], () => new Map(list.map((each) => [each.id, each]))) });
+
+  it("reads where the site says once staff saved settings, CHAT_CHANNEL_IDS no more", async () => {
+    const run = withSettings([setting(IDS.channel, { reads: false }), setting(OTHER_CHANNEL)], { answers: ["Halo dari channel baru."] });
+    expect(said(await run.send({ content: `<@${IDS.bot}> halo` }))).toEqual([]);
+    expect(said(await run.send({ content: `<@${IDS.bot}> halo`, channelId: OTHER_CHANNEL }))).toEqual(["Halo dari channel baru."]);
+  });
+
+  it("stays silent in a paused channel, even when called", async () => {
+    const run = withSettings([setting(IDS.channel, { paused: true, pausedUntil: null })]);
+    const fake = await run.send({ content: `<@${IDS.bot}> halo` });
+    expect([said(fake), fake.reactions, run.requests]).toEqual([[], [], []]);
+  });
+
+  it("never chimes in where chime-ins are off or the channel is quiet, and asks for short answers when quiet", async () => {
+    const off = withSettings([setting(IDS.channel, { chimes: false })], { reads: true, triage: ["[ikut]"] });
+    await off.send({ content: "ada yang tau cara deploy gratis?", mention: false });
+    expect(off.triages[0]?.system).not.toContain("[ikut] untuk pesan yang bukan untukmu");
+    const quiet = withSettings([setting(IDS.channel, { liveliness: "quiet" })], { answers: ["Pakai Vercel."] });
+    await quiet.send({ content: `<@${IDS.bot}> deploy gratis di mana?` });
+    expect(quiet.requests[0]?.turns.at(-1)?.text).toContain("(Channel ini diatur tenang: jawab singkat");
+  });
+
+  it("counts answers, requests, reactions and limits per channel and day while the sync runs, and nothing before", async () => {
+    const run = setup({ answers: ["Final 17 Januari.", "Final 17 Januari.", "[reaksi] 👍"], reads: true, triage: ["[balas]"] });
+    await run.send({ content: `<@${IDS.bot}> kapan final?` });
+    expect(run.store.sync.activity([quotaDay(run.now(), WIB)])).toEqual([]);
+    run.store.sync.startSyncing();
+    await run.send({ content: `<@${IDS.bot}> kapan final?` });
+    await run.send({ content: "makasih gogo", mention: false });
+    const [row] = run.store.sync.activity([quotaDay(run.now(), WIB)]);
+    expect(row).toMatchObject({ channelId: IDS.channel, answers: 1, reactions: 1, requests: 3 });
   });
 });

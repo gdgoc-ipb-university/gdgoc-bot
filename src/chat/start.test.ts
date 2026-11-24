@@ -2,7 +2,8 @@ import { DiscordAPIError, RESTJSONErrorCodes } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
 import { openStore } from "../store/store.ts";
-import { memoryLogLine, sweepLeavers } from "./start.ts";
+import { ChannelType, PermissionFlagsBits, type Guild } from "discord.js";
+import { activityDays, channelReport, memoryLogLine, sweepLeavers } from "./start.ts";
 
 const GUILD = "222222222222222222";
 const STAYED = "555555555555555555";
@@ -38,5 +39,47 @@ describe("memoryLogLine (#118)", () => {
     );
     // Staff's changes with /ingatan say which staff member.
     expect(memoryLogLine({ action: "forget", fact: { id: 4, text: "Maskot bebek.", topic: "maskot", source: "staff" } }, "200000000000000009")).toBe("<@200000000000000009> menghapus ingatan #4 [maskot] (dari pengurus): Maskot bebek.");
+  });
+});
+
+describe("the website reports (#129)", () => {
+  it("reports the public text channels, in order, with whether CHAT_CHANNEL_IDS lists each", () => {
+    const everyone = { id: "1" };
+    const channel = (id: string, name: string, type: ChannelType, position: number, visible = true) => ({
+      id,
+      name,
+      type,
+      topic: null,
+      position,
+      parent: { name: "Komunitas", position: 0 },
+      isThread: () => false,
+      permissionsFor: () => ({ has: (flag: bigint) => flag === PermissionFlagsBits.ViewChannel && visible }),
+    });
+    const guild = {
+      roles: { everyone },
+      channels: {
+        cache: new Map(
+          [channel("2", "ngobrol", ChannelType.GuildText, 1), channel("3", "info", ChannelType.GuildAnnouncement, 0), channel("4", "voice", ChannelType.GuildVoice, 2), channel("5", "pengurus", ChannelType.GuildText, 3, false)].map((each) => [each.id, each]),
+        ),
+      },
+    } as unknown as Pick<Guild, "channels" | "roles">;
+    expect(channelReport(guild, ["2"])).toEqual([
+      { id: "3", name: "info", category: "Komunitas", position: 0, envChat: false },
+      { id: "2", name: "ngobrol", category: "Komunitas", position: 1, envChat: true },
+    ]);
+  });
+
+  it("sends today's and the seven days before's counts, today's with its limits, and forgets older days", () => {
+    const store = openStore(":memory:");
+    const now = Date.parse("2026-11-24T10:00:00Z");
+    store.sync.countActivity("2026-11-24", "333", { answers: 2 });
+    store.sync.countActivity("2026-11-20", "dm", { reactions: 1 });
+    store.sync.countActivity("2026-11-10", "333", { answers: 9 });
+    const limits = { answers: { used: 3, cap: 300 } };
+    const days = activityDays(store, now, limits);
+    expect(days.map((day) => day.day)).toEqual(["2026-11-24", "2026-11-20"]);
+    expect(days[0]).toEqual({ day: "2026-11-24", channels: [{ channelId: "333", answers: 2, chimeIns: 0, reactions: 0, requests: 0, limited: 0, learned: 0, costMicroUsd: 0 }], limits });
+    expect(days[1]).not.toHaveProperty("limits");
+    expect(store.sync.activity(["2026-11-10"])).toEqual([]);
   });
 });
