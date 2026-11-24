@@ -49,7 +49,7 @@ export function createCommands(
     ping,
     createUmumkan(staff),
     createJeda({ ...staff, store: context.store, wake: context.wakeAnnouncements }),
-    ...(context.facts ? [createIngatan({ facts: context.facts, botId: context.botId ?? (() => ""), staffRoleIds: config.staffRoleIds })] : []),
+    ...(context.facts ? [createIngatan({ ...staff, facts: context.facts, botId: context.botId ?? (() => "") })] : []),
     ...(context.status ? [createStatus({ read: context.status, staffRoleIds: config.staffRoleIds })] : []),
     createProfil({ ...member, memberRoleId: config.memberRoleId }),
     ...(context.notes ? [createMemori({ ...member, notes: context.notes, canKeep: context.keepsNotes ?? true })] : []),

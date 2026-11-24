@@ -265,7 +265,7 @@ export interface Store {
   touchFacts(ids: readonly number[], now: number): void;
   /** Deletes unpinned facts last used before `before`, and says how many. */
   purgeFacts(before: number): number;
-  /** Deletes the least recently used unpinned fact, to make room; false when every fact is pinned. */
+  /** Deletes the least recently used unpinned member's fact, to make room; false when there's none: staff's are never dropped. */
   dropStalestFact(): boolean;
   close(): void;
 }
@@ -342,7 +342,7 @@ function statements(db: DatabaseSync): Store {
   const pinFact = db.prepare("UPDATE community_facts SET pinned = $pinned WHERE id = $id");
   const touchFact = db.prepare("UPDATE community_facts SET last_used_at = $now WHERE id = $id");
   const purgeFacts = db.prepare("DELETE FROM community_facts WHERE pinned = 0 AND last_used_at < ?");
-  const dropStalest = db.prepare("DELETE FROM community_facts WHERE id = (SELECT id FROM community_facts WHERE pinned = 0 ORDER BY last_used_at, id LIMIT 1)");
+  const dropStalest = db.prepare("DELETE FROM community_facts WHERE id = (SELECT id FROM community_facts WHERE pinned = 0 AND source = 'member' ORDER BY last_used_at, id LIMIT 1)");
   const asFact = (row: Omit<CommunityFact, "pinned"> & { pinned: number }): CommunityFact => ({ ...row, pinned: row.pinned === 1 });
 
   // Migration 3's `conversation` column holds `<conversation>:<speaker>`, so telling the speakers
