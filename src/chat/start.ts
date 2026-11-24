@@ -1,7 +1,7 @@
 import { DiscordAPIError, Events, RESTJSONErrorCodes, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
 import type { MemberNotes } from "../commands/memori.ts";
-import type { Applied, CommunityFacts } from "./facts.ts";
+import type { CommunityFacts, MemoryChange } from "./facts.ts";
 import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
@@ -37,6 +37,8 @@ export interface RunningChat {
   keepsNotes: boolean;
   /** The community facts, for staff's /ingatan (#118). */
   facts: CommunityFacts;
+  /** Posts a change to the memory log channel, when `MEMORY_LOG_CHANNEL_ID` is set; /ingatan's say which staff member. */
+  memoryLog: ((change: MemoryChange, staffId?: string) => void) | undefined;
   stop(): void;
 }
 
@@ -87,7 +89,10 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   // The digest rides the purge's timer, so channels are read before their messages age out (#118).
   const timer = setInterval(() => {
     chat.purge();
-    void chat.digest(client.user ? { id: client.user.id, name: client.user.displayName } : undefined);
+    // The members Discord has cached, whom a fact may not name.
+    const members = client.guilds.cache.get(options.guildId)?.members.cache;
+    const names = members ? [...members.values()].flatMap((member) => [member.nickname, member.user.globalName, member.user.username].filter((name): name is string => Boolean(name))) : [];
+    void chat.digest(client.user ? { id: client.user.id, name: client.user.displayName, names } : undefined);
   }, PURGE_INTERVAL_MS);
   timer.unref();
   // A member who leaves the server takes their note with them, within a day: checked once connected, then daily.
@@ -115,6 +120,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     notes: config.provider === "anthropic" || store.noteOwners().length > 0 ? chat.notes : undefined,
     keepsNotes: config.provider === "anthropic",
     facts: chat.facts,
+    memoryLog: factChanged,
     stop() {
       chat.stop();
       clearInterval(timer);
@@ -130,22 +136,22 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   };
 }
 
-/** What a change to the community memory reads as in the memory log channel (#118); never who caused it. */
-export function memoryLogLine({ action, fact }: NonNullable<Applied["changed"]>): string {
-  const verb = { save: "menyimpan", update: "memperbarui", forget: "melupakan" }[action];
+/** What a change to the community memory reads as in the memory log channel (#118): the chat's never says who caused it; staff's says which staff member. */
+export function memoryLogLine({ action, fact }: MemoryChange, staffId?: string): string {
+  const verb = { save: "menyimpan", update: "memperbarui", forget: "menghapus", trust: "memercayai", pin: "menyematkan", unpin: "melepas sematan" }[action];
   const from = fact.source === "staff" ? "pengurus" : "member";
-  return `Gogo ${verb} ingatan #${fact.id} [${fact.topic}] (dari ${from}): ${fact.text.replaceAll("`", "'")}`;
+  return `${staffId ? `<@${staffId}>` : "Gogo"} ${verb} ingatan #${fact.id} [${fact.topic}] (dari ${from}): ${fact.text.replaceAll("`", "'")}`;
 }
 
 /** Posts each change to `MEMORY_LOG_CHANNEL_ID`, pinging no one; unset, nothing. A failure is only logged. */
 function createMemoryLog(client: Client, channelId: string | undefined, log: StartChatOptions["log"]) {
   if (!channelId) return undefined;
-  return (change: NonNullable<Applied["changed"]>) => {
+  return (change: MemoryChange, staffId?: string) => {
     void (async () => {
       try {
         if (!client.isReady()) return;
         const channel = await sendableChannel(client, channelId);
-        await channel.send({ content: memoryLogLine(change), allowedMentions: NO_PINGS });
+        await channel.send({ content: memoryLogLine(change, staffId), allowedMentions: NO_PINGS });
       } catch (error) {
         log.error("could not post to the memory log channel", { channelId, error });
       }
