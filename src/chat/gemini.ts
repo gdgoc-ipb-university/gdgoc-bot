@@ -1,4 +1,5 @@
 import type { ThinkingLevel } from "../config.ts";
+import type { MemoryEdit } from "./facts.ts";
 import type { ModelRequest } from "./prompt.ts";
 
 /**
@@ -7,8 +8,17 @@ import type { ModelRequest } from "./prompt.ts";
  * and errors name what went wrong, never the key, the request or Google's message.
  */
 export interface ChatModel {
-  /** `signal` cancels a request whose answer is no longer wanted, where the provider allows (#92). */
-  answer(request: ModelRequest, options?: { signal?: AbortSignal }): Promise<ModelAnswer>;
+  /**
+   * `signal` cancels a request whose answer is no longer wanted, where the provider allows (#92).
+   * `remember` applies a change to the community memory the model asked for with its tool,
+   * and returns what the model reads back (#118).
+   */
+  answer(request: ModelRequest, options?: AnswerOptions): Promise<ModelAnswer>;
+}
+
+export interface AnswerOptions {
+  signal?: AbortSignal;
+  remember?: (edit: MemoryEdit) => string;
 }
 
 export interface ModelAnswer {

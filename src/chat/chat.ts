@@ -10,15 +10,17 @@ import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhe
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, type ChatStatus, type QuotaZone } from "./limits.ts";
+import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
-import { FACT_RETENTION_MS, type CommunityFacts } from "./facts.ts";
+import { FACT_RETENTION_MS, applyEdit, usedFacts, type Applied, type CommunityFacts, type MemoryEdit } from "./facts.ts";
 import { BARE_MENTION, OWN_MESSAGE, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { allowedLinks, cleanAnswer } from "./reply.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
 export const HISTORY_TURNS = 12;
+/** Facts one member's messages may add or change a WIB day (#118), so no one fills the memory alone. */
+export const FACT_SAVES_PER_DAY = 10;
 /** A member's note is deleted this long after they last chatted with the bot (#100). */
 export const NOTE_RETENTION_MS = 90 * 24 * 60 * 60_000;
 /** After a start, the messages a channel's memory is filled with from Discord, once (#92). */
@@ -81,6 +83,10 @@ export interface ChatOptions {
   notesOpen?: boolean;
   /** Fetches images for the model (#110); replaced in tests and the eval. */
   fetchImage?: typeof fetch;
+  /** `STAFF_ROLE_IDS`, for what the chat does differently for staff (#119, #127). */
+  staffRoleIds?: readonly string[];
+  /** Told of each change the chat makes to the community memory, for the memory log channel (#118). */
+  factChanged?: (change: NonNullable<Applied["changed"]>) => void;
 }
 
 type Where = "channel" | "thread" | "dm";
@@ -115,7 +121,7 @@ interface Burst {
  * with the display name of who wrote it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, factChanged } = options;
   const limits = createLimits();
   // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
   const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
@@ -145,9 +151,56 @@ export function createChat(options: ChatOptions) {
   /** Notes are kept only with Anthropic, whose tool writes them. */
   const keepsNotes = config.provider === "anthropic";
 
+  /** The community memory is kept only with Anthropic, whose tool changes it (#118). */
+  const keepsFacts = config.provider === "anthropic";
+  /**
+   * Applies a change the model asked for to the community memory, at once (#118), always as a
+   * member's fact, whoever asked: a fact may come from anyone in the conversation, and only staff
+   * make one trusted, with /ingatan. Within `FACT_SAVES_PER_DAY` per asker a WIB day, kept in the
+   * store; never for a draft a later message took over.
+   */
+  function remember(edit: MemoryEdit, by: { botId: string; names: readonly string[]; asker?: string }, burst?: Burst): string {
+    if (burst?.superseded) return "Tidak diubah: pesan ini sudah digantikan pesan berikutnya.";
+    try {
+      const at = now();
+      const key = by.asker && `facts:${by.asker}:${quotaDay(at, WIB)}`;
+      if (key && (store.mark(key, at) ?? 0) >= FACT_SAVES_PER_DAY) {
+        log.info("community memory change refused", { action: edit.action, why: "daily" });
+        return "Tidak diubah: orang ini sudah cukup banyak menambah ingatan hari ini. Jangan bilang sudah diingat.";
+      }
+      const applied = applyEdit(store, edit, { botId: by.botId, names: by.names, now: at });
+      if (applied.changed) {
+        if (key) store.addMark(key, 1, nextQuotaDay(at, WIB), at);
+        log.info("community memory changed", { action: applied.changed.action, factId: applied.changed.fact.id });
+        factChanged?.(applied.changed);
+      } else log.info("community memory change refused", { action: edit.action });
+      return applied.result;
+    } catch (error) {
+      log.error("could not change the community memory", { error });
+      return "Tidak diubah: ingatan sedang tidak bisa diubah. Jangan bilang sudah diingat.";
+    }
+  }
+
   /** Whether this member gets a note: only those who may also see it and delete it with /memori. */
   const mayHaveNote = (message: Message) => keepsNotes && (notesOpen || message.member?.permissions.has(PermissionFlagsBits.ManageGuild) === true);
   const keyOf = (channelId: string, userId: string) => `${channelId}:${userId}`;
+
+  /** The display names, nicknames and usernames of the members Discord has cached for the server. */
+  function memberNames(message: Message): string[] {
+    const members = message.guild?.members.cache;
+    if (!members) return [];
+    return [...members.values()].flatMap((member) => [member.nickname, member.user.globalName, member.user.username].filter((name): name is string => Boolean(name)));
+  }
+
+  /** The community facts, or none when the store fails: the answer goes out without them. */
+  function readFacts() {
+    try {
+      return store.facts();
+    } catch (error) {
+      log.error("could not read the community memory", { error });
+      return undefined;
+    }
+  }
 
   /** Keeps a message from a chat channel or thread, the bot's own included, to follow the conversation. */
   function observe(message: Message, where: Where | undefined): boolean {
@@ -510,6 +563,7 @@ export function createChat(options: ChatOptions) {
     ]);
     // The burst's images and the replied-to message's, fetched small for this request only, with Anthropic (#110).
     const images = config.provider === "anthropic" ? await fetchImages([...burst.media, ...(repliedTo?.media ?? [])], fetchImage) : [];
+    const facts = keepsFacts ? readFacts() : undefined;
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
     const context = seen.map((other) => sayIt(other, seen, named));
     const request = buildRequest({
@@ -531,11 +585,19 @@ export function createChat(options: ChatOptions) {
       repliedTo: repliedTo?.text,
       repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
       memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
+      // Learned only from the channels, never from a DM (#118).
+      community: facts && { facts, tool: where !== "dm" },
     });
+    // Names a fact may not hold: everyone the chat sees here, and the members Discord has cached.
+    const names = [...new Set([...[...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)].map(named), ...memberNames(message)])];
+    const answering = {
+      signal: burst.controller.signal,
+      remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id }, burst),
+    };
 
     let result: ModelAnswer;
     try {
-      result = await model.answer(request, { signal: burst.controller.signal });
+      result = await model.answer(request, answering);
       lastModel = result.model ?? config.models[0];
     } catch (error) {
       // A later message of theirs took over: its answer covers this one.
@@ -561,7 +623,7 @@ export function createChat(options: ChatOptions) {
       log.info("chat asked again for words", { where });
       budget.note(startedAt);
       try {
-        const retried = await model.answer(again, { signal: burst.controller.signal });
+        const retried = await model.answer(again, answering);
         result = { ...retried, requests: (retried.requests ?? 1) + (result.requests ?? 1) - 1 };
       } catch (error) {
         if (burst.superseded) return;
@@ -598,6 +660,8 @@ export function createChat(options: ChatOptions) {
     await reply(message, noted && !kept ? `${text}\n\n${CHAT_TEXT.notedFirst}` : text);
     try {
       store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
+      // The facts the answer drew on start their 90 days again (#118).
+      if (facts) store.touchFacts(usedFacts(facts, `${question}\n${text}`), startedAt);
     } catch (error) {
       // Answered all the same; the next question just won't see this one.
       log.error("could not keep the chat's exchange", { error });
@@ -768,6 +832,7 @@ export function createChat(options: ChatOptions) {
         if (notes > 0) log.info("member notes purged", { notes });
         const facts = store.purgeFacts(at - FACT_RETENTION_MS);
         if (facts > 0) log.info("community facts purged", { facts });
+        store.purgeMarks(at);
       } catch (error) {
         // Tried again on the next tick; meanwhile expired exchanges are still never sent.
         log.error("could not purge the chat's memory", { error });

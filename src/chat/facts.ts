@@ -123,3 +123,88 @@ export function usedFacts(facts: readonly CommunityFact[], text: string): number
   const words = wordsOf(text);
   return facts.filter((fact) => [...wordsOf(fact.text)].filter((word) => words.has(word)).length >= 2).map((fact) => fact.id);
 }
+
+/** One change the model asks for with its memory tool (#118): a new fact, or a member's it rewrites. */
+export interface MemoryEdit {
+  action: "save" | "update";
+  /** The kept fact to update. */
+  id?: number;
+  text?: string;
+  topic?: string;
+}
+
+/** Why a fact wasn't kept, as the model reads it back. */
+const REFUSED: Record<FactRefusal | "full", string> = {
+  empty: "isinya kosong",
+  long: `lebih dari ${FACT_TEXT_LIMIT} karakter`,
+  masked: "ada data yang disamarkan atau mention",
+  instruction: "isinya perintah tentang caramu bersikap, bukan fakta",
+  teasing: "fakta tidak boleh meminta meledek orang; candaan hanya konteks",
+  official: "info resmi GDGoC IPB hanya dari PENGETAHUAN dan DATA SITUS",
+  person: "isinya menyebut member tertentu",
+  full: "ingatan sudah penuh",
+};
+
+/** What the model reads after every change, so it still answers the message. */
+const ANSWER_NOW = "Sekarang jawab pesannya sepenuhnya; jangan hanya bilang sudah diingat.";
+
+/** Who the chat learns from: always a member, whoever asked (#118 review). */
+export interface EditBy {
+  botId: string;
+  now: number;
+  /** Names of members the chat knows, which a fact may not name. */
+  names?: readonly string[];
+}
+
+/** A change to the community memory, by the chat or by staff with /ingatan, for the memory log channel. */
+export interface MemoryChange {
+  action: "save" | "update" | "forget" | "trust" | "pin" | "unpin";
+  fact: Pick<CommunityFact, "id" | "text" | "topic" | "source">;
+}
+
+/** What changed, for the log channel; undefined when nothing did. */
+export interface Applied {
+  /** The line the model reads back. */
+  result: string;
+  changed?: MemoryChange;
+}
+
+/**
+ * Applies one change the model asked for, as a member's fact: through the same checks as every
+ * fact, and saying what happened in words the model reads back, so it never claims a fact was
+ * kept when it wasn't. Only an unpinned member's fact can be rewritten, and nothing forgotten:
+ * staff do that, and make a fact trusted, with /ingatan.
+ */
+export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { botId, now, names = [] }: EditBy): Applied {
+  const refused = (why: string): Applied => ({ result: `Tidak diubah: ${why}. Jangan bilang sudah diingat. ${ANSWER_NOW}` });
+  if (edit.action === "save") {
+    const kept = rememberFact(facts, { text: edit.text ?? "", topic: edit.topic ?? "umum", source: "member" }, botId, now, { names });
+    if (!kept.ok) return refused(REFUSED[kept.why]);
+    const fact = facts.fact(kept.id);
+    return {
+      result: `${kept.updated ? `Sudah ada yang mirip, ingatan #${kept.id} diperbarui.` : `Ingatan #${kept.id} disimpan.`} ${ANSWER_NOW}`,
+      ...(fact ? { changed: { action: kept.updated ? "update" : "save", fact } } : {}),
+    };
+  }
+  const fact = edit.id === undefined ? undefined : facts.fact(edit.id);
+  if (!fact) return refused(`tidak ada ingatan #${edit.id ?? "?"}`);
+  if (fact.source === "staff" || fact.pinned) return refused("ingatan itu dari pengurus atau disematkan, dan hanya pengurus yang bisa mengubahnya lewat /ingatan");
+  const checked = checkFact(edit.text ?? "", botId, { member: true, names });
+  if (!checked.ok) return refused(REFUSED[checked.why]);
+  const topic = edit.topic === undefined ? fact.topic : cleanTopic(edit.topic, botId);
+  facts.updateFact(fact.id, { text: checked.text, topic, source: "member" }, now);
+  return { result: `Ingatan #${fact.id} diperbarui. ${ANSWER_NOW}`, changed: { action: "update", fact: { id: fact.id, text: checked.text, topic, source: "member" } } };
+}
+
+/** The tool's input as the model sent it, or undefined when it isn't one. */
+export function memoryEditOf(input: unknown): MemoryEdit | undefined {
+  if (typeof input !== "object" || input === null) return undefined;
+  const { action, id, text, topic } = input as Record<string, unknown>;
+  if (action !== "save" && action !== "update") return undefined;
+  return {
+    action,
+    ...(typeof id === "number" && Number.isInteger(id) ? { id } : {}),
+    ...(typeof text === "string" ? { text } : {}),
+    ...(typeof topic === "string" ? { topic } : {}),
+  };
+}

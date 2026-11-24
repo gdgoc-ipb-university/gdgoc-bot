@@ -1,5 +1,6 @@
 import { MessageFlags } from "discord.js";
 import { FACT_LIMIT, FACT_TEXT_LIMIT, rememberFact, type CommunityFacts, type FactRefusal } from "../chat/facts.ts";
+import type { MemoryChange } from "../chat/facts.ts";
 import type { CommunityFact } from "../store/store.ts";
 import { createStaffLog, isStaff, notStaff, staffCommand, type StaffLog } from "./staff.ts";
 import type { Command } from "./types.ts";
@@ -67,6 +68,8 @@ export interface IngatanOptions {
   staffRoleIds?: readonly string[];
   /** Every change staff make here goes to the staff log, with the fact's number but never its text. */
   staffLog?: StaffLog;
+  /** And to the memory log channel, with its text, when one is set. */
+  memoryLog?: (change: MemoryChange, staffId: string) => void;
   now?: () => number;
 }
 
@@ -74,7 +77,7 @@ export interface IngatanOptions {
  * `/ingatan`: staff list, search, delete, add and pin the community facts the chat
  * remembers (#118). A fact staff add is trusted. Every answer is only for the caller.
  */
-export function createIngatan({ facts, botId, staffRoleIds = [], staffLog = createStaffLog(undefined), now = Date.now }: IngatanOptions): Command {
+export function createIngatan({ facts, botId, staffRoleIds = [], staffLog = createStaffLog(undefined), memoryLog, now = Date.now }: IngatanOptions): Command {
   return {
     data: staffCommand(NAME, INGATAN_TEXT.description)
       .addSubcommand((sub) =>
@@ -98,8 +101,10 @@ export function createIngatan({ facts, botId, staffRoleIds = [], staffLog = crea
 
     async execute(interaction, { log }) {
       const say = (content: string) => interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
-      const record = (msg: string, action: string, factId: number) =>
-        void staffLog(interaction.client, log, { msg, fields: { userId: interaction.user.id, factId }, line: INGATAN_TEXT.logged(interaction.user.id, action, factId) });
+      const record = (msg: string, action: string, change: MemoryChange) => {
+        void staffLog(interaction.client, log, { msg, fields: { userId: interaction.user.id, factId: change.fact.id }, line: INGATAN_TEXT.logged(interaction.user.id, action, change.fact.id) });
+        memoryLog?.(change, interaction.user.id);
+      };
       if (!isStaff(interaction, staffRoleIds)) return void (await say(INGATAN_TEXT.notStaff));
       if (!facts) return void (await say(INGATAN_TEXT.off));
       const sub = interaction.options.getSubcommand();
@@ -113,14 +118,16 @@ export function createIngatan({ facts, botId, staffRoleIds = [], staffLog = crea
       if (sub === "tambah") {
         const kept = rememberFact(facts, { text: interaction.options.getString("isi", true), topic: interaction.options.getString("topik") ?? "umum", source: "staff" }, botId(), now());
         await say(kept.ok ? INGATAN_TEXT.added(kept.id, kept.updated) : INGATAN_TEXT.refused(kept.why));
-        if (kept.ok) record("community memory added", kept.updated ? "memperbarui" : "menambah", kept.id);
+        const added = kept.ok ? facts.fact(kept.id) : undefined;
+        if (kept.ok && added) record("community memory added", kept.updated ? "memperbarui" : "menambah", { action: kept.updated ? "update" : "save", fact: added });
         return;
       }
       const id = interaction.options.getInteger("nomor", true);
       if (sub === "hapus") {
+        const gone = facts.fact(id);
         const removed = facts.forgetFact(id);
         await say(removed ? INGATAN_TEXT.removed(id) : INGATAN_TEXT.missing(id));
-        if (removed) record("community memory deleted", "menghapus", id);
+        if (removed && gone) record("community memory deleted", "menghapus", { action: "forget", fact: gone });
         return;
       }
       const fact = facts.fact(id);
@@ -129,12 +136,12 @@ export function createIngatan({ facts, botId, staffRoleIds = [], staffLog = crea
         if (fact.source === "staff") return void (await say(INGATAN_TEXT.alreadyTrusted(id)));
         facts.updateFact(id, { text: fact.text, topic: fact.topic, source: "staff" }, now());
         await say(INGATAN_TEXT.trusted(id));
-        record("community memory trusted", "memercayai", id);
+        record("community memory trusted", "memercayai", { action: "trust", fact: { ...fact, source: "staff" } });
         return;
       }
       facts.pinFact(id, !fact.pinned);
       await say(INGATAN_TEXT.pinned(id, !fact.pinned));
-      record(fact.pinned ? "community memory unpinned" : "community memory pinned", fact.pinned ? "melepas sematan" : "menyematkan", id);
+      record(fact.pinned ? "community memory unpinned" : "community memory pinned", fact.pinned ? "melepas sematan" : "menyematkan", { action: fact.pinned ? "unpin" : "pin", fact });
     },
   };
 }

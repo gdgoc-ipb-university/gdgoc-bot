@@ -2,7 +2,7 @@ import { DiscordAPIError, RESTJSONErrorCodes } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
 import { openStore } from "../store/store.ts";
-import { sweepLeavers } from "./start.ts";
+import { memoryLogLine, sweepLeavers } from "./start.ts";
 
 const GUILD = "222222222222222222";
 const STAYED = "555555555555555555";
@@ -25,5 +25,15 @@ describe("sweepLeavers (#100)", () => {
     expect(await sweepLeavers(client, GUILD, store, createLogger({ level: "info", write: (line) => void lines.push(line) }))).toBe(1);
     expect(store.noteOwners()).toEqual([STAYED, UNSURE]);
     expect(lines.join("")).not.toContain(LEFT);
+  });
+});
+
+describe("memoryLogLine (#118)", () => {
+  it("says what changed and whether staff or a member gave it, never who", () => {
+    expect(memoryLogLine({ action: "save", fact: { id: 3, text: "Ngumpul tiap `Jumat`.", topic: "kebiasaan", source: "member" } })).toBe(
+      "Gogo menyimpan ingatan #3 [kebiasaan] (dari member): Ngumpul tiap 'Jumat'.",
+    );
+    // Staff's changes with /ingatan say which staff member.
+    expect(memoryLogLine({ action: "forget", fact: { id: 4, text: "Maskot bebek.", topic: "maskot", source: "staff" } }, "200000000000000009")).toBe("<@200000000000000009> menghapus ingatan #4 [maskot] (dari pengurus): Maskot bebek.");
   });
 });

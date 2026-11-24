@@ -1,5 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { ThinkingLevel } from "../config.ts";
+import { memoryEditOf } from "./facts.ts";
 import { MAX_OUTPUT_TOKENS, ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 
 /**
@@ -25,6 +26,26 @@ export const NOTE_TOOL: Anthropic.Tool = {
     required: ["note"],
   },
 };
+/** The tool that changes the community memory (#118): one fact per call, which the chat checks and keeps at once. */
+export const MEMORY_TOOL: Anthropic.Tool = {
+  name: "update_memory",
+  description:
+    "Simpan satu fakta baru tentang komunitas server ini, atau perbarui fakta dari member, di ingatan komunitas. Pakai hanya seperti yang diizinkan bagian Ingatan komunitas; jangan untuk hal tentang orang tertentu atau info resmi GDGoC IPB.",
+  input_schema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["save", "update"], description: "save untuk fakta baru, update untuk fakta dari member yang sudah ada." },
+      id: { type: "integer", description: "Nomor fakta yang diperbarui." },
+      text: { type: "string", description: "Faktanya, satu kalimat, paling panjang 200 karakter. Untuk save dan update." },
+      topic: { type: "string", description: "Topiknya, satu atau dua kata, misalnya kebiasaan, istilah, channel, atau acara komunitas." },
+    },
+    required: ["action"],
+  },
+};
+/** Changes to the community memory one answer may make (#118 review); calls past it are refused. */
+export const MEMORY_EDITS_PER_ANSWER = 2;
+/** What the model reads back from a tool it may not use on this message. */
+const CLOSED_TOOL = "Alat ini tidak tersedia di pesan ini.";
 /** What the model reads back after writing the note. */
 const NOTE_SAVED = "Catatan disimpan. Sekarang jawab pesannya sepenuhnya, termasuk pertanyaannya kalau ada; jangan hanya bilang sudah dicatat.";
 
@@ -93,12 +114,13 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
   };
 
   return {
-    async answer({ system, turns, brief, stable, noteTool }, options) {
+    async answer({ system, turns, brief, stable, remembered, noteTool, memoryTool }, options) {
       let message: Anthropic.Message;
       let first: Anthropic.Message | undefined;
       let note: string | undefined;
       let retried = false;
       const signal = options?.signal ? { signal: options.signal } : undefined;
+      const tools = [...(noteTool !== undefined ? [NOTE_TOOL] : []), ...(memoryTool !== undefined ? [MEMORY_TOOL] : [])];
       // Images go before the text of their turn (#110).
       const messages: Anthropic.MessageParam[] = turns.map((turn) => ({
         role: turn.role === "model" ? "assistant" : "user",
@@ -110,11 +132,11 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
         model,
         // A triage decides in a few tokens, without thinking, and never writes a note.
         max_tokens: brief ? BRIEF_MAX_TOKENS : MAX_OUTPUT_TOKENS,
-        system: cached(system, stable),
+        system: cached(system, [stable, remembered]),
         messages,
         ...thinkingOf(brief ? "minimal" : thinkingLevel),
-        // Present whenever notes are on, so the cached prefix is the same; closed when the mode doesn't allow writing.
-        ...(noteTool !== undefined && !brief ? { tools: [NOTE_TOOL], ...(noteTool ? {} : { tool_choice: { type: "none" as const } }) } : {}),
+        // Present whenever notes or the community memory are on, so the cached prefix is the same; closed when neither may be written.
+        ...(tools.length > 0 && !brief ? { tools, ...(noteTool || memoryTool ? {} : { tool_choice: { type: "none" as const } }) } : {}),
       };
       try {
         message = await sdk.messages.create(body, signal);
@@ -123,18 +145,23 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
           retried = true;
           message = await sdk.messages.create(body, signal);
         }
-        // One round: the note is written, then the answer, with no more tools.
+        // One round: the note is written and the memory changed, then the answer, with no more tools.
         const calls = message.stop_reason === "tool_use" ? message.content.filter((block): block is Anthropic.ToolUseBlock => block.type === "tool_use") : [];
         if (calls.length > 0) {
           first = message;
-          const input = calls.find((call) => call.name === NOTE_TOOL.name)?.input;
+          const input = noteTool ? calls.find((call) => call.name === NOTE_TOOL.name)?.input : undefined;
           note = isRecord(input) && typeof input.note === "string" ? input.note : undefined;
-          const results: Anthropic.ToolResultBlockParam[] = calls.map((call) => ({
-            type: "tool_result",
-            tool_use_id: call.id,
-            content: call.name === NOTE_TOOL.name && note !== undefined ? NOTE_SAVED : "Alat ini tidak tersedia.",
-            ...(call.name === NOTE_TOOL.name && note !== undefined ? {} : { is_error: true }),
-          }));
+          let edits = 0;
+          const results: Anthropic.ToolResultBlockParam[] = calls.map((call) => {
+            const done = (content: string): Anthropic.ToolResultBlockParam => ({ type: "tool_result", tool_use_id: call.id, content });
+            const failed = (content: string): Anthropic.ToolResultBlockParam => ({ ...done(content), is_error: true });
+            if (call.name === NOTE_TOOL.name) return noteTool && note !== undefined ? done(NOTE_SAVED) : failed(CLOSED_TOOL);
+            const edit = call.name === MEMORY_TOOL.name && memoryTool ? memoryEditOf(call.input) : undefined;
+            const remember = options?.remember;
+            if (!edit || !remember) return failed(CLOSED_TOOL);
+            if (++edits > MEMORY_EDITS_PER_ANSWER) return failed(`Tidak diubah: paling banyak ${MEMORY_EDITS_PER_ANSWER} perubahan ingatan per pesan. Jangan bilang sudah diingat.`);
+            return done(remember(edit));
+          });
           message = await sdk.messages.create(
             { ...body, messages: [...messages, { role: "assistant", content: message.content }, { role: "user", content: results }], tool_choice: { type: "none" } },
             signal,
@@ -291,12 +318,20 @@ function addUsage(answer: ModelAnswer, first: Anthropic.Message): ModelAnswer {
 
 /**
  * The system prompt with a cache breakpoint after its stable start, the instructions and the
- * knowledge, so a request within five minutes of the last reads them from Anthropic's cache.
+ * knowledge, so a request within five minutes of the last reads them from Anthropic's cache;
+ * and one after the community memory (#118), so a changed fact leaves the first in the cache.
  */
-function cached(system: string, stable: number | undefined): string | Anthropic.TextBlockParam[] {
-  if (!stable || stable <= 0) return system;
-  const blocks: Anthropic.TextBlockParam[] = [{ type: "text", text: system.slice(0, stable), cache_control: { type: "ephemeral" } }];
-  const rest = system.slice(stable);
+function cached(system: string, breakpoints: readonly (number | undefined)[]): string | Anthropic.TextBlockParam[] {
+  const cuts = breakpoints.filter((at): at is number => at !== undefined && at > 0 && at <= system.length).sort((a, b) => a - b);
+  if (cuts.length === 0) return system;
+  const blocks: Anthropic.TextBlockParam[] = [];
+  let from = 0;
+  for (const at of cuts) {
+    if (at <= from) continue;
+    blocks.push({ type: "text", text: system.slice(from, at), cache_control: { type: "ephemeral" } });
+    from = at;
+  }
+  const rest = system.slice(from);
   if (rest.trim()) blocks.push({ type: "text", text: rest });
   return blocks;
 }

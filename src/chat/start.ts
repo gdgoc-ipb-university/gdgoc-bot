@@ -1,7 +1,8 @@
 import { DiscordAPIError, Events, RESTJSONErrorCodes, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
 import type { MemberNotes } from "../commands/memori.ts";
-import type { CommunityFacts } from "./facts.ts";
+import type { CommunityFacts, MemoryChange } from "./facts.ts";
+import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
 import { createAnthropic, type AnthropicWatch } from "./anthropic.ts";
@@ -36,6 +37,8 @@ export interface RunningChat {
   keepsNotes: boolean;
   /** The community facts, for staff's /ingatan (#118). */
   facts: CommunityFacts;
+  /** Posts a change to the memory log channel, when `MEMORY_LOG_CHANNEL_ID` is set; /ingatan's say which staff member. */
+  memoryLog: ((change: MemoryChange, staffId?: string) => void) | undefined;
   stop(): void;
 }
 
@@ -64,7 +67,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   const watch = alerting ? createAnthropicAlerts({ post: createIncidentPoster(options.incidentWebhookUrl, log, options.fetch), log }) : undefined;
   if (alerting && !options.incidentWebhookUrl) log.info("the chat's incident alerts are off: INCIDENT_WEBHOOK_URL isn't set");
   const model = options.model ?? createChatModel(config, watch);
-  const chat = createChat({ ...options, store, model, knowledge });
+  const factChanged = createMemoryLog(client, config.memoryLogChannelId, log);
+  const chat = createChat({ ...options, store, model, knowledge, factChanged });
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
   // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
@@ -99,6 +103,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     dms: config.dms,
     dailyLimit: config.dailyLimit,
     incidentAlerts: alerting && options.incidentWebhookUrl !== undefined,
+    communityMemory: config.provider === "anthropic",
+    memoryLog: config.memoryLogChannelId !== undefined,
   });
 
   return {
@@ -106,6 +112,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     notes: config.provider === "anthropic" || store.noteOwners().length > 0 ? chat.notes : undefined,
     keepsNotes: config.provider === "anthropic",
     facts: chat.facts,
+    memoryLog: factChanged,
     stop() {
       chat.stop();
       clearInterval(timer);
@@ -118,6 +125,29 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       client.off(Events.MessageBulkDelete, purged);
       store.close();
     },
+  };
+}
+
+/** What a change to the community memory reads as in the memory log channel (#118): the chat's never says who caused it; staff's says which staff member. */
+export function memoryLogLine({ action, fact }: MemoryChange, staffId?: string): string {
+  const verb = { save: "menyimpan", update: "memperbarui", forget: "menghapus", trust: "memercayai", pin: "menyematkan", unpin: "melepas sematan" }[action];
+  const from = fact.source === "staff" ? "pengurus" : "member";
+  return `${staffId ? `<@${staffId}>` : "Gogo"} ${verb} ingatan #${fact.id} [${fact.topic}] (dari ${from}): ${fact.text.replaceAll("`", "'")}`;
+}
+
+/** Posts each change to `MEMORY_LOG_CHANNEL_ID`, pinging no one; unset, nothing. A failure is only logged. */
+function createMemoryLog(client: Client, channelId: string | undefined, log: StartChatOptions["log"]) {
+  if (!channelId) return undefined;
+  return (change: MemoryChange, staffId?: string) => {
+    void (async () => {
+      try {
+        if (!client.isReady()) return;
+        const channel = await sendableChannel(client, channelId);
+        await channel.send({ content: memoryLogLine(change, staffId), allowedMentions: NO_PINGS });
+      } catch (error) {
+        log.error("could not post to the memory log channel", { channelId, error });
+      }
+    })();
   };
 }
 
