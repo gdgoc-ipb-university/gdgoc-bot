@@ -30,6 +30,16 @@ describe("the Gogo sync client (#129)", () => {
     expect(JSON.parse(init?.body as string)).toEqual({ changes: [{ op: "touch", id: "k1", lastUsedAt: 5 }] });
   });
 
+  it("refuses an answer without one result per change", async () => {
+    const { site } = sync(() => json({ results: [{ status: "touched", id: "k1" }], ...STAMP }));
+    const short = await site.pushFacts([{ op: "touch", id: "k1", lastUsedAt: 5 }, { op: "touch", id: "k2", lastUsedAt: 5 }]).catch((caught: unknown) => caught);
+    expect(short).toMatchObject({ kind: "invalid", endpoint: "/bot/v1/gogo/facts" });
+    const long = await sync(() => json({ results: [{ discordId: "300000000000000001", status: "unchanged", version: 1 }], ...STAMP }))
+      .site.pushTeachers([])
+      .catch((caught: unknown) => caught);
+    expect(long).toMatchObject({ kind: "invalid", endpoint: "/bot/v1/gogo/teachers" });
+  });
+
   it("reads an import done before from its 409", async () => {
     const { site } = sync(() => json({ error: "already_imported", facts: [{ ref: "r1", id: "k1" }] }, 409));
     expect(await site.import({ facts: [], teachers: [] })).toEqual({ already: true, facts: [{ ref: "r1", id: "k1" }] });
