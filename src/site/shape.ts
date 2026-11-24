@@ -22,6 +22,7 @@ const is =
 
 export const string = is<string>("a string", (value) => typeof value === "string");
 export const number = is<number>("a number", (value) => typeof value === "number" && Number.isFinite(value));
+export const boolean = is<boolean>("true or false", (value) => typeof value === "boolean");
 /** A WIB calendar day, as the site writes days. */
 export const day = is<string>("a YYYY-MM-DD day", (value) => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value));
 /** An absolute http(s) link, safe to put in an embed. */
@@ -38,6 +39,12 @@ export const nullable =
   <T>(check: Check<T>): Check<T | null> =>
   (value, path) =>
     value === null ? null : check(value, path);
+
+/** A field the response may leave out. */
+export const optional =
+  <T>(check: Check<T>): Check<T | undefined> =>
+  (value, path) =>
+    value === undefined ? undefined : check(value, path);
 
 export const array =
   <T>(check: Check<T>): Check<readonly T[]> =>

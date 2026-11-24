@@ -43,6 +43,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `SITE_URL` | Yes | The website's origin, for example `https://www.gdgocipb.com`. Only the origin is kept. |
 | `SITE_API_URL` | No | The site origin of the Convex deployment whose [bot API](#site-api) the bot reads: production's self-hosted `https://convex-site.gdgocipb.com`, or a Convex Cloud deployment's `.convex.site` origin. Set it with `SITE_API_KEY`; with neither, the features that read the site are off. |
 | `SITE_API_KEY` | No | That deployment's `BOT_READ_KEY`, sent as a bearer token. Set it with `SITE_API_URL`. |
+| `SITE_SYNC_KEY` | No | That deployment's `BOT_SYNC_KEY`, for the [website sync](#website-sync) of Gogo's memory, teachers, channel settings and counts (#129): at least 32 characters, not the read key. Needs `SITE_API_URL`. Unset, nothing is synced and the bot works as before. |
 | `HEALTH_PORT` | No | Port of the health endpoint on 127.0.0.1. Defaults to 3110. The updater and the heartbeat read it from the environment file too. |
 | `LOG_LEVEL` | No | `debug`, `info` (default), `warn` or `error`. |
 | `INCIDENT_WEBHOOK_URL` | No | The Discord webhook of the Core Team's private incident channel, the one the site posts its alerts to. With `CHAT_PROVIDER=anthropic`, the chat posts there when Anthropic's calls fail in a way a person must fix (see [Memory and limits](#memory-and-limits)). Unset, those failures are only logged. A secret: the bot never logs it, and refuses a value that isn't a `https://discord.com/api/webhooks/…` URL without repeating it. |

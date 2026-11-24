@@ -12,6 +12,8 @@ export interface Config {
   siteUrl: string;
   /** The site's read-only bot API (gdgoc-web#259); unset, the features that read it are off. */
   siteApi: SiteApiConfig | undefined;
+  /** The website sync of Gogo's memory, teachers and channel settings (#129); unset, the bot works as before. */
+  siteSync?: SiteApiConfig | undefined;
   healthPort: number;
   logLevel: LogLevel;
   /**
@@ -289,6 +291,12 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (siteApiUrl && !siteApiKey) problems.push("SITE_API_URL is set without SITE_API_KEY");
   if (siteApiKey && !siteApiUrl) problems.push("SITE_API_KEY is set without SITE_API_URL");
   if (siteApiKey && /\s/.test(siteApiKey)) problems.push("SITE_API_KEY contains a space");
+  // The site's BOT_SYNC_KEY: at least 32 characters and not the read key, or the site answers 503 (#129).
+  const siteSyncKey = optional("SITE_SYNC_KEY");
+  if (siteSyncKey && !siteApiUrl) problems.push("SITE_SYNC_KEY is set without SITE_API_URL");
+  if (siteSyncKey && /\s/.test(siteSyncKey)) problems.push("SITE_SYNC_KEY contains a space");
+  else if (siteSyncKey && siteSyncKey.length < 32) problems.push("SITE_SYNC_KEY is shorter than 32 characters");
+  if (siteSyncKey && siteSyncKey === siteApiKey) problems.push("SITE_SYNC_KEY is the same as SITE_API_KEY");
 
   // Without a channel or DMs the chat is off, also with a key; the key alone serves `pnpm eval:chat`.
   const provider = optional("CHAT_PROVIDER")?.toLowerCase() ?? DEFAULT_CHAT_PROVIDER;
@@ -365,6 +373,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     discordGuildId,
     siteUrl,
     siteApi: siteApiUrl && siteApiKey ? { url: siteApiUrl, key: siteApiKey } : undefined,
+    siteSync: siteApiUrl && siteSyncKey ? { url: siteApiUrl, key: siteSyncKey } : undefined,
     healthPort,
     logLevel: level as LogLevel,
     incidentWebhookUrl,
