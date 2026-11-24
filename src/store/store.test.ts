@@ -388,18 +388,38 @@ describe("community facts (#118)", () => {
     store.close();
   });
 
-  it("purges unpinned facts unused since the cutoff, and drops the stalest unpinned one for room", () => {
+  it("purges unpinned facts unused since the cutoff, and drops the stalest unpinned member's one for room", () => {
     const store = openStore(":memory:");
     const old = store.addFact({ text: "Lama.", topic: "a", source: "member" }, at);
     const kept = store.addFact({ text: "Disematkan.", topic: "a", source: "staff" }, at);
     store.pinFact(kept, true);
     const fresh = store.addFact({ text: "Baru.", topic: "a", source: "member" }, at + 10);
+    const staff = store.addFact({ text: "Dari pengurus.", topic: "a", source: "staff" }, at + 20);
     expect(store.purgeFacts(at + 5)).toBe(1);
     expect(store.fact(old)).toBeUndefined();
     expect(store.dropStalestFact()).toBe(true);
     expect(store.fact(fresh)).toBeUndefined();
     expect(store.dropStalestFact()).toBe(false);
-    expect(store.facts().map((fact) => fact.id)).toEqual([kept]);
+    expect(store.facts().map((fact) => fact.id)).toEqual([kept, staff]);
+    store.close();
+  });
+});
+
+describe("chat marks", () => {
+  it("counts, sets and forgets marks, which expire", () => {
+    const store = openStore(":memory:");
+    expect(store.mark("a", 0)).toBeUndefined();
+    expect(store.addMark("a", 1, 100, 0)).toBe(1);
+    expect(store.addMark("a", 2, 200, 50)).toBe(3);
+    expect(store.mark("a", 150)).toBe(3);
+    // Expired, a counter starts again.
+    expect(store.addMark("a", 1, 400, 300)).toBe(1);
+    store.setMark("b", 7, 100);
+    expect(store.mark("b", 99)).toBe(7);
+    expect(store.mark("b", 100)).toBeUndefined();
+    expect(store.purgeMarks(100)).toBe(1);
+    store.deleteMark("a");
+    expect(store.mark("a", 0)).toBeUndefined();
     store.close();
   });
 });

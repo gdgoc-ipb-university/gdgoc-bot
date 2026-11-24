@@ -34,10 +34,11 @@ function setup(options: { off?: boolean } = {}) {
           if (value === undefined && required) throw new Error(`missing ${name}`);
           return value === undefined ? null : String(value);
         },
-        getInteger: (name: string) => Number(values[name]),
+        getInteger: (name: string) => (values[name] === undefined ? null : Number(values[name])),
         getUser: (name: string) => ({ id: String(values[name]) }),
       },
       user: { id: "200000000000000009" },
+      client: {},
       reply,
     };
     await command.execute(interaction as unknown as ChatInputCommandInteraction, { log });
@@ -88,13 +89,28 @@ describe("/ingatan (#118)", () => {
     expect(store.facts()).toHaveLength(1);
   });
 
-  it("shows at most a dozen facts, saying how many there are", async () => {
+  it("lists as many as fit under Discord's 2,000 characters, and where to go on", async () => {
     const { store, ingatan } = setup();
-    for (let i = 0; i < 15; i++) store.addFact({ text: `Fakta ke-${i} tentang komunitas.`, topic: "a", source: "member" }, NOW);
-    const listed = await ingatan("lihat");
-    expect(listed).toContain("15 dari 300 ingatan, 12 ditampilkan");
-    expect(listed.split("\n")).toHaveLength(13);
-    expect(listed.length).toBeLessThan(2000);
+    for (let i = 0; i < 15; i++) store.addFact({ text: `Fakta ke-${i} ${"panjang ".repeat(24)}`.trim(), topic: "topik yang cukup panjang sekali", source: "member" }, NOW);
+    const first = await ingatan("lihat");
+    expect(first.length).toBeLessThan(2000);
+    const shown = first.split("\n").length - 1;
+    expect(shown).toBeGreaterThan(3);
+    expect(first).toContain(`15 dari 300 ingatan, ditampilkan ke-1 sampai ke-${shown}; lanjut dengan mulai:${shown + 1}:`);
+    const next = await ingatan("lihat", { mulai: shown + 1 });
+    expect(next).toContain(`ditampilkan ke-${shown + 1} sampai`);
+    expect(next.length).toBeLessThan(2000);
+    store.addFact({ text: "Pendek.", topic: "a", source: "member" }, NOW);
+    expect(await ingatan("lihat", { cari: "pendek" })).toBe("1 dari 300 ingatan:\n`#16` [a] Pendek. (member)");
+  });
+
+  it("lets staff mark a member's fact as theirs, trusted", async () => {
+    const { store, ingatan } = setup();
+    const id = store.addFact({ text: "Ngumpul tiap Jumat.", topic: "kebiasaan", source: "member" }, NOW);
+    expect(await ingatan("percaya", { nomor: id })).toBe(INGATAN_TEXT.trusted(id));
+    expect(store.fact(id)?.source).toBe("staff");
+    expect(await ingatan("percaya", { nomor: id })).toBe(INGATAN_TEXT.alreadyTrusted(id));
+    expect(await ingatan("percaya", { nomor: 99 })).toBe(INGATAN_TEXT.missing(99));
   });
 
   it("says so while the chat is off", async () => {
@@ -119,7 +135,7 @@ describe("/ingatan teachers (#127)", () => {
 
   it("shows who taught each rule, and staff can delete it", async () => {
     const { store, ingatan } = setup();
-    store.addFact({ text: "Ledek yang nyebut imphnen.", topic: "candaan", source: "staff", kind: "rule", keywords: ["imphnen"], taughtBy: TEACHER, taughtAs: "trusted" }, NOW);
+    store.addFact({ text: "Ledek yang nyebut imphnen.", topic: "candaan", source: "member", kind: "rule", keywords: ["imphnen"], taughtBy: TEACHER, taughtAs: "trusted" }, NOW);
     expect(await ingatan("lihat")).toContain(`\`#1\` [candaan] Ledek yang nyebut imphnen. (aturan, kata kunci: imphnen, diajarkan <@${TEACHER}> sebagai member tepercaya)`);
     expect(await ingatan("hapus", { nomor: 1 })).toBe(INGATAN_TEXT.removed(1));
   });

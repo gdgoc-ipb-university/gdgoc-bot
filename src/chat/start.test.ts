@@ -33,6 +33,7 @@ describe("memoryLogLine (#118)", () => {
     expect(memoryLogLine({ action: "save", fact: { id: 3, text: "Ngumpul tiap `Jumat`.", topic: "kebiasaan", source: "member" } })).toBe(
       "Gogo menyimpan ingatan #3 [kebiasaan] (dari member): Ngumpul tiap 'Jumat'.",
     );
-    expect(memoryLogLine({ action: "forget", fact: { id: 4, text: "Maskot bebek.", topic: "maskot", source: "staff" } })).toBe("Gogo melupakan ingatan #4 [maskot] (dari pengurus): Maskot bebek.");
+    // Staff's changes with /ingatan say which staff member.
+    expect(memoryLogLine({ action: "forget", fact: { id: 4, text: "Maskot bebek.", topic: "maskot", source: "staff" } }, "200000000000000009")).toBe("<@200000000000000009> menghapus ingatan #4 [maskot] (dari pengurus): Maskot bebek.");
   });
 });
