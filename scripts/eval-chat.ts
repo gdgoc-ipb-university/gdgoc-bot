@@ -11,6 +11,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { readKnowledge } from "../src/chat/knowledge.ts";
 import { freeRequestsLeft } from "../src/chat/openrouter.ts";
+import { HAIKU_USD_PER_MTOK } from "../src/chat/cost.ts";
 import { createChatModel } from "../src/chat/start.ts";
 import { EVAL_CASES, decisionTag, evalArgs, runEvalCase, selectCases, summarize, type EvalResult } from "../src/chat/test-eval.ts";
 import {
@@ -27,12 +28,6 @@ import {
 
 /** Under 10 requests a minute: Gemini's free tier, and OpenRouter's 20 for free models. */
 const SPACING_MS = 7_000;
-/**
- * Claude Haiku 5.5's price per million tokens for prompts up to 100,000 tokens, from
- * https://platform.claude.com/docs/en/about-claude/pricing on 22 November 2026. Thinking is
- * billed as output; a 5-minute cache write costs 1.25 times the input price, a cache read 0.1 times.
- */
-const HAIKU_USD_PER_MTOK = { input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5 };
 
 const fail = (message: string): never => {
   console.error(message);

@@ -16,18 +16,26 @@ jobs:
   check:
     # Keep this name: the guide and release checks refer to it, and it matches gdgoc-web's check.
     name: Lint, typecheck and test
-    runs-on: ubuntu-latest
+    # The repository variable CI_RUNNER picks the runner: "evergarden" for the self-hosted
+    # runner on the production host, or unset for GitHub's. See "Where CI runs" in docs/CONTRIBUTING.md.
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
 
-      # Version comes from "packageManager" in package.json.
+      # Version comes from "packageManager" in package.json. Installed into the job's temp
+      # directory, so two jobs on the same self-hosted host never share a copy.
       - uses: pnpm/action-setup@v4
+        with:
+          dest: ${{ runner.temp }}/setup-pnpm
 
+      # GitHub's runners restore the pnpm store from the Actions cache. A self-hosted runner
+      # keeps its store on disk between jobs, so it skips the upload and download.
       - uses: actions/setup-node@v5
         with:
           node-version-file: package.json
-          cache: pnpm
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          package-manager-cache: ${{ runner.environment == 'github-hosted' }}
 
       - run: pnpm install --frozen-lockfile
 

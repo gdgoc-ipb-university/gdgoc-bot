@@ -1,7 +1,9 @@
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { SYNC_MIGRATION, createSyncStore, type ChangeBy, type SiteFactFields, type SyncStore } from "./sync.ts";
 
 /** Next to posts.json and the updater's state on the VM: ~/.local/state/gdgoc-bot/store.db. */
 export function defaultStoreFile(env = process.env): string {
@@ -98,6 +100,8 @@ export const MIGRATIONS: readonly string[] = [
    ALTER TABLE community_facts ADD COLUMN keywords TEXT NOT NULL DEFAULT '';
    ALTER TABLE community_facts ADD COLUMN taught_by TEXT;
    ALTER TABLE community_facts ADD COLUMN taught_as TEXT CHECK (taught_as IN ('staff', 'trusted'));`,
+  // 8 (#129): the website sync's ids, versions, outbox, state and daily counts.
+  SYNC_MIGRATION,
 ];
 
 export type AnnouncementKind = "event" | "task";
@@ -215,6 +219,27 @@ export interface CommunityFact {
   /** Who taught a rule, and as staff or as a member an administrator allowed; never kept for a fact. */
   taughtBy: string | undefined;
   taughtAs: "staff" | "trusted" | undefined;
+  /** The bot's own name for the fact, made when it's first kept and never reused, which the site keeps beside its id (#129). */
+  ref: string | undefined;
+  /** The site's id and version once it has the fact. */
+  siteId: string | undefined;
+  siteVersion: number | undefined;
+}
+
+/** A fact in the site's shape (#129): a rule's trust is its `taught_as`, a fact's its `source`. */
+export function toSiteFact(fact: CommunityFact): SiteFactFields {
+  const rule = fact.kind === "rule";
+  return {
+    kind: fact.kind,
+    text: fact.text,
+    topic: fact.topic,
+    source: rule ? (fact.taughtAs ?? "staff") : fact.source,
+    teacherId: rule ? (fact.taughtBy ?? null) : null,
+    triggers: rule ? fact.keywords : [],
+    pinned: fact.pinned,
+    createdAt: fact.createdAt,
+    lastUsedAt: fact.lastUsedAt,
+  };
 }
 
 /** What a new or changed fact is made of. */
@@ -225,7 +250,12 @@ export interface MemoryTeacher {
   userId: string;
   addedBy: string;
   addedAt: number;
+  /** The site's version of the teacher, once synced (#129). */
+  siteVersion?: number | undefined;
 }
+
+/** A fact as the site sends it, mapped to the bot's store. */
+export type SiteFact = NewFact & { siteId: string; siteVersion: number; ref: string | null; pinned: boolean; createdAt: number; lastUsedAt: number };
 
 /** The store couldn't be opened; names the file and the reason, nothing from it. */
 export class StoreError extends Error {
@@ -289,12 +319,15 @@ export interface Store {
   /** Every community fact, pinned first, then by topic and age. */
   facts(): CommunityFact[];
   fact(id: number): CommunityFact | undefined;
-  /** Adds a fact and returns its id. */
-  addFact(fact: NewFact, now: number): number;
+  /**
+   * Adds a fact and returns its id. With `by`, while syncing, the change waits in the outbox
+   * for the site (#129), as with the other changes below.
+   */
+  addFact(fact: NewFact, now: number, by?: ChangeBy): number;
   /** Replaces a fact's text, topic and source (and a rule's keywords and teacher), and counts as a use; false when there's none. */
-  updateFact(id: number, fact: NewFact, now: number): boolean;
-  forgetFact(id: number): boolean;
-  pinFact(id: number, pinned: boolean): boolean;
+  updateFact(id: number, fact: NewFact, now: number, by?: ChangeBy): boolean;
+  forgetFact(id: number, by?: ChangeBy): boolean;
+  pinFact(id: number, pinned: boolean, by?: ChangeBy): boolean;
   touchFacts(ids: readonly number[], now: number): void;
   /** Deletes unpinned facts last used before `before`, and says how many. */
   purgeFacts(before: number): number;
@@ -303,9 +336,32 @@ export interface Store {
   /** The members allowed to teach Gogo, the earliest first (#127). */
   teachers(): MemoryTeacher[];
   isTeacher(userId: string): boolean;
-  /** False when they already were one. */
-  addTeacher(userId: string, addedBy: string, now: number): boolean;
-  removeTeacher(userId: string): boolean;
+  /** False when they already were one. While syncing, the allow waits in the outbox, with `name` for the site only. */
+  addTeacher(userId: string, addedBy: string, now: number, name?: string | null): boolean;
+  /** `by` is the Administrator, or null with `reason` "left" from the leaver sweep; given, the removal is queued while syncing. */
+  removeTeacher(userId: string, by?: string | null, reason?: "left"): boolean;
+  /** The fact the site or the bot knows by this ref or site id (#129). */
+  factByRef(ref: string): CommunityFact | undefined;
+  factBySiteId(siteId: string): CommunityFact | undefined;
+  /** Stores the site's id and version beside a fact. */
+  setFactSite(id: number, siteId: string, siteVersion: number): void;
+  /** Keeps the site's fact as it is, matched by site id or ref, without queuing anything; returns its local id. */
+  putSiteFact(fact: SiteFact): number;
+  /** Deletes a fact the site deleted, without queuing anything. */
+  removeSiteFact(match: { siteId?: string | null; ref?: string | null }): boolean;
+  /** After a reset: deletes every fact with a site id not in `siteIds`; facts not pushed yet stay. */
+  keepSiteFacts(siteIds: ReadonlySet<string>): number;
+  /** Keeps a teacher the site allowed, or one the push confirmed, without queuing anything. */
+  putSiteTeacher(userId: string, addedBy: string | null, addedAt: number, siteVersion: number): void;
+  /** Deletes a teacher the site removed; with its version, kept for the next allow. */
+  removeSiteTeacher(userId: string, siteVersion?: number): boolean;
+  /** After a reset: deletes every synced teacher not in `userIds`; ones not pushed yet stay. */
+  keepSiteTeachers(userIds: ReadonlySet<string>): number;
+  /**
+   * For another store on the site: forgets the site's ids and versions and what waits for it, keeping every fact and
+   * teacher and the facts' refs, to import them again.
+   */
+  forgetSite(): void;
   /** A counter or mark the chat keeps across restarts, until it expires; undefined when there's none or it expired. */
   mark(key: string, now: number): number | undefined;
   setMark(key: string, value: number, expiresAt: number): void;
@@ -314,6 +370,8 @@ export interface Store {
   deleteMark(key: string): void;
   /** Deletes expired marks, and says how many. */
   purgeMarks(now: number): number;
+  /** The website sync's outbox, state and counts (#129). */
+  sync: SyncStore;
   close(): void;
 }
 
@@ -380,16 +438,37 @@ function statements(db: DatabaseSync): Store {
   const deleteNote = db.prepare("DELETE FROM member_notes WHERE user_id = ?");
   const purgeNotes = db.prepare("DELETE FROM member_notes WHERE last_chat_at < ?");
   const selectOwners = db.prepare("SELECT user_id AS userId FROM member_notes ORDER BY user_id");
-  const factColumns = "id, text, topic, source, created_at AS createdAt, last_used_at AS lastUsedAt, pinned, kind, keywords, taught_by AS taughtBy, taught_as AS taughtAs";
+  const factColumns =
+    "id, text, topic, source, created_at AS createdAt, last_used_at AS lastUsedAt, pinned, kind, keywords, taught_by AS taughtBy, taught_as AS taughtAs, ref, site_id AS siteId, site_version AS siteVersion";
   const selectFacts = db.prepare(`SELECT ${factColumns} FROM community_facts ORDER BY pinned DESC, topic, id`);
   const selectFact = db.prepare(`SELECT ${factColumns} FROM community_facts WHERE id = ?`);
   const insertFact = db.prepare(
-    "INSERT INTO community_facts (text, topic, source, created_at, last_used_at, kind, keywords, taught_by, taught_as) VALUES ($text, $topic, $source, $now, $now, $kind, $keywords, $taughtBy, $taughtAs)",
+    "INSERT INTO community_facts (text, topic, source, created_at, last_used_at, kind, keywords, taught_by, taught_as, ref) VALUES ($text, $topic, $source, $now, $now, $kind, $keywords, $taughtBy, $taughtAs, $ref)",
   );
+  const selectFactByRef = db.prepare(`SELECT ${factColumns} FROM community_facts WHERE ref = ?`);
+  const selectFactBySite = db.prepare(`SELECT ${factColumns} FROM community_facts WHERE site_id = ?`);
+  const setSite = db.prepare("UPDATE community_facts SET site_id = $siteId, site_version = $siteVersion WHERE id = $id");
+  const insertSiteFact = db.prepare(
+    `INSERT INTO community_facts (text, topic, source, created_at, last_used_at, pinned, kind, keywords, taught_by, taught_as, ref, site_id, site_version)
+     VALUES ($text, $topic, $source, $createdAt, $lastUsedAt, $pinned, $kind, $keywords, $taughtBy, $taughtAs, $ref, $siteId, $siteVersion)`,
+  );
+  const updateSiteFact = db.prepare(
+    `UPDATE community_facts SET text = $text, topic = $topic, source = $source, created_at = $createdAt, last_used_at = $lastUsedAt, pinned = $pinned,
+       kind = $kind, keywords = $keywords, taught_by = $taughtBy, taught_as = $taughtAs, site_id = $siteId, site_version = $siteVersion WHERE id = $id`,
+  );
+  const selectSiteIds = db.prepare("SELECT id, site_id AS siteId FROM community_facts WHERE site_id IS NOT NULL");
+  const selectPurgeable = db.prepare(`SELECT ${factColumns} FROM community_facts WHERE pinned = 0 AND last_used_at < ?`);
+  const selectStalest = db.prepare(`SELECT ${factColumns} FROM community_facts WHERE pinned = 0 AND source = 'member' AND kind = 'fact' ORDER BY last_used_at, id LIMIT 1`);
+  const upsertSiteTeacher = db.prepare(
+    "INSERT INTO memory_teachers (user_id, added_by, added_at, site_version) VALUES ($userId, $addedBy, $addedAt, $siteVersion) ON CONFLICT (user_id) DO UPDATE SET site_version = excluded.site_version",
+  );
+  const forgetFactSites = db.prepare("UPDATE community_facts SET site_id = NULL, site_version = NULL");
+  const forgetTeacherSites = db.prepare("UPDATE memory_teachers SET site_version = NULL");
+  const selectSyncedTeachers = db.prepare("SELECT user_id AS userId FROM memory_teachers WHERE site_version IS NOT NULL");
   const updateFact = db.prepare(
     "UPDATE community_facts SET text = $text, topic = $topic, source = $source, last_used_at = $now, kind = $kind, keywords = $keywords, taught_by = $taughtBy, taught_as = $taughtAs WHERE id = $id",
   );
-  const selectTeachers = db.prepare("SELECT user_id AS userId, added_by AS addedBy, added_at AS addedAt FROM memory_teachers ORDER BY added_at, user_id");
+  const selectTeachers = db.prepare("SELECT user_id AS userId, added_by AS addedBy, added_at AS addedAt, site_version AS siteVersion FROM memory_teachers ORDER BY added_at, user_id");
   const selectTeacher = db.prepare("SELECT 1 FROM memory_teachers WHERE user_id = ?");
   const insertTeacher = db.prepare("INSERT OR IGNORE INTO memory_teachers (user_id, added_by, added_at) VALUES (?, ?, ?)");
   const deleteTeacher = db.prepare("DELETE FROM memory_teachers WHERE user_id = ?");
@@ -415,15 +494,37 @@ function statements(db: DatabaseSync): Store {
   const deleteMark = db.prepare("DELETE FROM chat_marks WHERE key = ?");
   const purgeMarks = db.prepare("DELETE FROM chat_marks WHERE expires_at <= ?");
   // Only a member's plain fact makes room: never staff's, a pinned one, or a rule (#127).
-  const dropStalest = db.prepare("DELETE FROM community_facts WHERE id = (SELECT id FROM community_facts WHERE pinned = 0 AND source = 'member' AND kind = 'fact' ORDER BY last_used_at, id LIMIT 1)");
-  type FactRow = Omit<CommunityFact, "pinned" | "keywords" | "taughtBy" | "taughtAs"> & { pinned: number; keywords: string; taughtBy: string | null; taughtAs: "staff" | "trusted" | null };
+  type FactRow = Omit<CommunityFact, "pinned" | "keywords" | "taughtBy" | "taughtAs" | "ref" | "siteId" | "siteVersion"> & {
+    pinned: number;
+    keywords: string;
+    taughtBy: string | null;
+    taughtAs: "staff" | "trusted" | null;
+    ref: string | null;
+    siteId: string | null;
+    siteVersion: number | null;
+  };
   const asFact = (row: FactRow): CommunityFact => ({
     ...row,
     pinned: row.pinned === 1,
     keywords: row.keywords ? row.keywords.split("\n") : [],
     taughtBy: row.taughtBy ?? undefined,
     taughtAs: row.taughtAs ?? undefined,
+    ref: row.ref ?? undefined,
+    siteId: row.siteId ?? undefined,
+    siteVersion: row.siteVersion ?? undefined,
   });
+  const factOf = (row: unknown) => (row ? asFact(row as FactRow) : undefined);
+  const sync = createSyncStore(db);
+  /** Queues a change to a fact as it is now, when a caller said who made it. */
+  const queueFact = (op: "create" | "update", fact: CommunityFact | undefined, by: ChangeBy | undefined) => {
+    if (!fact || !by) return;
+    const name = { ref: fact.ref ?? null, siteId: fact.siteId ?? null };
+    // The version this change was made on, now: a newer edit on the page before the push wins.
+    sync.queueFact(op === "create" ? { op, ...name, fact: toSiteFact(fact), by } : { op, ...name, baseVersion: fact.siteVersion ?? null, fact: toSiteFact(fact), by });
+  };
+  const queueDelete = (fact: CommunityFact, reason: "removed" | "expired" | "full", by: ChangeBy) =>
+    sync.queueFact({ op: "delete", ref: fact.ref ?? null, siteId: fact.siteId ?? null, baseVersion: fact.siteVersion ?? null, reason, by });
+  const GOGO: ChangeBy = { kind: "gogo", discordId: null };
 
   // Migration 3's `conversation` column holds `<conversation>:<speaker>`, so telling the speakers
   // apart needed no migration: a release that knows fewer refuses the store, which would take
@@ -514,19 +615,109 @@ function statements(db: DatabaseSync): Store {
       const row = selectFact.get(id) as Parameters<typeof asFact>[0] | undefined;
       return row && asFact(row);
     },
-    addFact: (fact, now) => Number(insertFact.run({ ...factParams(fact), now }).lastInsertRowid),
-    updateFact: (id, fact, now) => updateFact.run({ id, ...factParams(fact), now }).changes > 0,
-    forgetFact: (id) => deleteFact.run(id).changes > 0,
-    pinFact: (id, pinned) => pinFact.run({ id, pinned: pinned ? 1 : 0 }).changes > 0,
-    touchFacts: (ids, now) => {
-      for (const id of ids) touchFact.run({ id, now });
+    addFact: (fact, now, by) => {
+      const id = Number(insertFact.run({ ...factParams(fact), now, ref: randomUUID() }).lastInsertRowid);
+      queueFact("create", factOf(selectFact.get(id)), by);
+      return id;
     },
-    purgeFacts: (before) => Number(purgeFacts.run(before).changes),
-    dropStalestFact: () => dropStalest.run().changes > 0,
-    teachers: () => selectTeachers.all() as unknown as MemoryTeacher[],
+    updateFact: (id, fact, now, by) => {
+      const changed = updateFact.run({ id, ...factParams(fact), now }).changes > 0;
+      if (changed) queueFact("update", factOf(selectFact.get(id)), by);
+      return changed;
+    },
+    forgetFact: (id, by) => {
+      const fact = factOf(selectFact.get(id));
+      const gone = deleteFact.run(id).changes > 0;
+      if (gone && fact && by) queueDelete(fact, "removed", by);
+      return gone;
+    },
+    pinFact: (id, pinned, by) => {
+      const changed = pinFact.run({ id, pinned: pinned ? 1 : 0 }).changes > 0;
+      if (changed) queueFact("update", factOf(selectFact.get(id)), by);
+      return changed;
+    },
+    touchFacts: (ids, now) => {
+      for (const id of ids) {
+        touchFact.run({ id, now });
+        const fact = factOf(selectFact.get(id));
+        if (fact) sync.queueFact({ op: "touch", ref: fact.ref ?? null, siteId: fact.siteId ?? null, lastUsedAt: now });
+      }
+    },
+    purgeFacts: (before) => {
+      const expired = (selectPurgeable.all(before) as unknown as FactRow[]).map(asFact);
+      purgeFacts.run(before);
+      for (const fact of expired) queueDelete(fact, "expired", GOGO);
+      return expired.length;
+    },
+    dropStalestFact: () => {
+      const stalest = factOf(selectStalest.get());
+      if (!stalest || deleteFact.run(stalest.id).changes === 0) return false;
+      queueDelete(stalest, "full", GOGO);
+      return true;
+    },
+    teachers: () =>
+      (selectTeachers.all() as unknown as (Omit<MemoryTeacher, "siteVersion"> & { siteVersion: number | null })[]).map(({ siteVersion, ...teacher }) => ({
+        ...teacher,
+        ...(siteVersion === null ? {} : { siteVersion }),
+      })),
     isTeacher: (userId) => selectTeacher.get(userId) !== undefined,
-    addTeacher: (userId, addedBy, now) => insertTeacher.run(userId, addedBy, now).changes > 0,
-    removeTeacher: (userId) => deleteTeacher.run(userId).changes > 0,
+    addTeacher: (userId, addedBy, now, name = null) => {
+      const added = insertTeacher.run(userId, addedBy, now).changes > 0;
+      if (added) sync.queueTeacher({ op: "allow", discordId: userId, name, by: addedBy, baseVersion: sync.teacherVersion(userId) });
+      return added;
+    },
+    removeTeacher: (userId, by, reason) => {
+      const removed = deleteTeacher.run(userId).changes > 0;
+      if (removed && by !== undefined) sync.queueTeacher({ op: "remove", discordId: userId, by, ...(reason ? { reason } : {}), baseVersion: sync.teacherVersion(userId) });
+      return removed;
+    },
+    factByRef: (ref) => factOf(selectFactByRef.get(ref)),
+    factBySiteId: (siteId) => factOf(selectFactBySite.get(siteId)),
+    setFactSite: (id, siteId, siteVersion) => void setSite.run({ id, siteId, siteVersion }),
+    putSiteFact: (fact) => {
+      const known = factOf(selectFactBySite.get(fact.siteId)) ?? (fact.ref ? factOf(selectFactByRef.get(fact.ref)) : undefined);
+      const row = {
+        ...factParams(fact),
+        createdAt: fact.createdAt,
+        lastUsedAt: fact.lastUsedAt,
+        pinned: fact.pinned ? 1 : 0,
+        siteId: fact.siteId,
+        siteVersion: fact.siteVersion,
+      };
+      if (known) {
+        updateSiteFact.run({ ...row, id: known.id });
+        return known.id;
+      }
+      return Number(insertSiteFact.run({ ...row, ref: fact.ref ?? randomUUID() }).lastInsertRowid);
+    },
+    removeSiteFact: ({ siteId, ref }) => {
+      const known = (siteId ? factOf(selectFactBySite.get(siteId)) : undefined) ?? (ref ? factOf(selectFactByRef.get(ref)) : undefined);
+      return known ? deleteFact.run(known.id).changes > 0 : false;
+    },
+    keepSiteFacts: (siteIds) => {
+      let dropped = 0;
+      for (const { id, siteId } of selectSiteIds.all() as { id: number; siteId: string }[]) if (!siteIds.has(siteId)) dropped += Number(deleteFact.run(id).changes);
+      return dropped;
+    },
+    putSiteTeacher: (userId, addedBy, addedAt, siteVersion) => {
+      upsertSiteTeacher.run({ userId, addedBy: addedBy ?? "site", addedAt, siteVersion });
+      sync.setTeacherVersion(userId, siteVersion);
+    },
+    removeSiteTeacher: (userId, siteVersion) => {
+      if (siteVersion !== undefined) sync.setTeacherVersion(userId, siteVersion);
+      return deleteTeacher.run(userId).changes > 0;
+    },
+    keepSiteTeachers: (userIds) => {
+      let dropped = 0;
+      for (const { userId } of selectSyncedTeachers.all() as { userId: string }[]) if (!userIds.has(userId)) dropped += Number(deleteTeacher.run(userId).changes);
+      return dropped;
+    },
+    forgetSite: () => {
+      forgetFactSites.run();
+      forgetTeacherSites.run();
+      sync.clear();
+    },
+    sync,
     mark: (key, now) => (selectMark.get(key, now) as { value: number } | undefined)?.value,
     setMark: (key, value, expiresAt) => void upsertMark.run({ key, value, expiresAt }),
     addMark: (key, by, expiresAt, now) => (addToMark.get({ key, by, expiresAt, now }) as { value: number }).value,

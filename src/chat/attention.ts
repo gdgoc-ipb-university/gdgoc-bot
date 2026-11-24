@@ -103,6 +103,8 @@ export function createTriageBudget(dailyLimit: number, zone: QuotaZone = PACIFIC
   const byPerson = new Map<string, number>();
 
   return {
+    /** The day's triage requests so far (#129). */
+    used: (now: number) => (quotaDay(now, zone) === day ? used : 0),
     take(personId: string, channelId: string, now: number): boolean {
       if (quotaDay(now, zone) !== day) {
         day = quotaDay(now, zone);
@@ -124,7 +126,7 @@ export function createTriageBudget(dailyLimit: number, zone: QuotaZone = PACIFIC
 export type Decision =
   | { kind: "reply"; text: string; untagged?: true }
   | { kind: "react"; emoji: string }
-  | { kind: "silent"; why: "chosen" | "untagged" | "empty" | "emoji" };
+  | { kind: "silent"; why: "chosen" | "untagged" | "empty" | "emoji" | "quiet" };
 
 const TAGS = /\[(?:balas|reaksi|diam|ikut)\]/gi;
 

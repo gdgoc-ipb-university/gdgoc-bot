@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { openStore } from "../store/store.ts";
 import { FACT_LIMIT, FACT_TEXT_LIMIT, KEYWORD_LIMIT, applyEdit, checkFact, cleanKeywords, cleanTopic, likeness, memoryEditOf, rememberFact, ruleFor, usedFacts } from "./facts.ts";
@@ -130,8 +131,8 @@ describe("rememberFact (#118)", () => {
 describe("usedFacts (#118)", () => {
   it("names the facts sharing at least two words with the answer", () => {
     const facts = [
-      { id: 1, text: "Ngumpul tiap Jumat malam di voice.", topic: "a", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "fact" as const, keywords: [], taughtBy: undefined, taughtAs: undefined },
-      { id: 2, text: "Lomba internal ramai di bulan Oktober.", topic: "a", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "fact" as const, keywords: [], taughtBy: undefined, taughtAs: undefined },
+      { id: 1, text: "Ngumpul tiap Jumat malam di voice.", topic: "a", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "fact" as const, keywords: [], taughtBy: undefined, taughtAs: undefined, ref: undefined, siteId: undefined, siteVersion: undefined },
+      { id: 2, text: "Lomba internal ramai di bulan Oktober.", topic: "a", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "fact" as const, keywords: [], taughtBy: undefined, taughtAs: undefined, ref: undefined, siteId: undefined, siteVersion: undefined },
     ];
     expect(usedFacts(facts, "Biasanya ngumpul Jumat malam kok")).toEqual([1]);
     expect(usedFacts(facts, "Oktober aja")).toEqual([]);
@@ -224,7 +225,7 @@ describe("rules a teacher taught (#127)", () => {
   it("keeps keywords of four letters or more that aren't common words or members' names", () => {
     expect(cleanKeywords([" IMPHNEN ", "a", "yang", "gimana", "the", "Rina", "malas ngoding", "<@1>", "x".repeat(40), "imphnen", "anak"], BOT, ["Rina"])).toEqual(["imphnen", "malas ngoding", "anak"]);
     expect(cleanKeywords(["satu", "duaa", "tiga", "empat", "lima", "enam"], BOT)).toHaveLength(KEYWORD_LIMIT);
-    const rule = { id: 3, text: RULE, topic: "candaan", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "rule" as const, keywords: ["imphnen"], taughtBy: undefined, taughtAs: undefined };
+    const rule = { id: 3, text: RULE, topic: "candaan", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "rule" as const, keywords: ["imphnen"], taughtBy: undefined, taughtAs: undefined, ref: undefined, siteId: undefined, siteVersion: undefined };
     expect(ruleFor([rule], "duh aku buka IMPHNEN lagi")?.id).toBe(3);
     expect(ruleFor([rule], "imphnenisme")).toBeUndefined();
     expect(ruleFor([{ ...rule, kind: "fact" as const }], "imphnen")).toBeUndefined();
@@ -241,4 +242,31 @@ describe("rules a teacher taught (#127)", () => {
     expect(memoryEditOf({ action: "save", kind: "rule", keywords: ["imphnen", 3] })).toEqual({ action: "save", kind: "rule", keywords: ["imphnen"] });
     expect(memoryEditOf({ action: "save", kind: "law" })).toEqual({ action: "save" });
   });
+});
+
+/**
+ * The cases the website's port of these checks runs too (#134): `fact-vectors.json` is a copy
+ * of gdgoc-web `src/lib/gogo-fact-vectors.json`, and the two change together.
+ */
+describe("the website's shared fact cases (#134)", () => {
+  interface Vectors {
+    facts: { text: string; kind: "fact" | "rule"; member: boolean; names: string[]; expect: string; siteOnly?: boolean }[];
+    keywords: { in: string[]; names: string[]; kept: string[]; siteOnly?: boolean }[];
+    topics: { in: string; kept: string | null; siteOnly?: boolean }[];
+  }
+  const vectors = JSON.parse(readFileSync(new URL("./fact-vectors.json", import.meta.url), "utf8")) as Vectors;
+
+  it.each(vectors.facts.filter((each) => !each.siteOnly).map((each) => [each.text, each] as const))("checks %j", (_, each) => {
+    const checked = checkFact(each.text, BOT, { rule: each.kind === "rule", member: each.member, names: each.names });
+    expect(checked.ok ? "ok" : checked.why).toBe(each.expect);
+  });
+
+  it.each(vectors.keywords.filter((each) => !each.siteOnly).map((each) => [each.in.join(", "), each] as const))("keeps keywords of %j", (_, each) => {
+    expect(cleanKeywords(each.in, BOT, each.names)).toEqual(each.kept);
+  });
+
+  it.each(vectors.topics.filter((each) => !each.siteOnly).map((each) => [each.in, each] as const))("keeps topic %j", (_, each) => {
+    expect(cleanTopic(each.in, BOT)).toBe(each.kept ?? "umum");
+  });
+
 });

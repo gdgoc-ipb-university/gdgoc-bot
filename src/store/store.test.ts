@@ -378,7 +378,10 @@ describe("community facts (#118)", () => {
   it("adds, updates, pins, touches and forgets a fact, with no author", () => {
     const store = openStore(":memory:");
     const id = store.addFact({ text: "Ngumpul tiap Jumat malam di #general.", topic: "kebiasaan", source: "member" }, at);
-    expect(store.fact(id)).toEqual({ id, text: "Ngumpul tiap Jumat malam di #general.", topic: "kebiasaan", source: "member", createdAt: at, lastUsedAt: at, pinned: false, kind: "fact", keywords: [], taughtBy: undefined, taughtAs: undefined });
+    const kept = store.fact(id);
+    expect(kept).toMatchObject({ id, text: "Ngumpul tiap Jumat malam di #general.", topic: "kebiasaan", source: "member", createdAt: at, lastUsedAt: at, pinned: false, kind: "fact", keywords: [], siteId: undefined });
+    // A ref of its own from the start, for the site (#129).
+    expect(kept?.ref).toMatch(/^[0-9a-f-]{36}$/);
     expect(store.updateFact(id, { text: "Ngumpul tiap Jumat malam.", topic: "kebiasaan", source: "staff" }, at + 1)).toBe(true);
     expect(store.pinFact(id, true)).toBe(true);
     store.touchFacts([id], at + 2);
