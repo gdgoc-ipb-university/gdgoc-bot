@@ -35,7 +35,8 @@ function setup(options: { off?: boolean } = {}) {
           return value === undefined ? null : String(value);
         },
         getInteger: (name: string) => (values[name] === undefined ? null : Number(values[name])),
-        getUser: (name: string) => ({ id: String(values[name]) }),
+        getUser: (name: string) => ({ id: String(values[name]), username: "raka.dev", globalName: "Raka" }),
+        getMember: (name: string) => (values[`${name}.displayName`] === undefined ? null : { displayName: String(values[`${name}.displayName`]) }),
       },
       user: { id: "200000000000000009" },
       client: {},
@@ -131,6 +132,17 @@ describe("/ingatan teachers (#127)", () => {
     expect(await ingatan("siapa", {}, ADMIN)).toBe(`Boleh mengajari Gogo, selain pengurus:\n- <@${TEACHER}>, diizinkan <@200000000000000009>`);
     expect(await ingatan("cabut", { member: TEACHER }, ADMIN)).toBe(INGATAN_TEXT.revoked(TEACHER, true));
     expect(store.isTeacher(TEACHER)).toBe(false);
+  });
+
+  it("sends the site the member's name in this server, or their own name when not in it (#129)", async () => {
+    const { store, ingatan } = setup();
+    store.sync.startSyncing();
+    await ingatan("izinkan", { member: TEACHER, "member.displayName": "Raka GDGoC" }, ADMIN);
+    await ingatan("izinkan", { member: "200000000000000006" }, ADMIN);
+    expect(store.sync.outbox("teacher", 10).map(({ change }) => change)).toEqual([
+      expect.objectContaining({ op: "allow", discordId: TEACHER, name: "Raka GDGoC" }),
+      expect.objectContaining({ op: "allow", discordId: "200000000000000006", name: "Raka" }),
+    ]);
   });
 
   it("shows who taught each rule, and staff can delete it", async () => {

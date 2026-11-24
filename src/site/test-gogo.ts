@@ -4,7 +4,7 @@ import type { SiteFactFields } from "../store/sync.ts";
 
 /**
  * An in-memory site for the sync's tests, following gdgoc-web `docs/GOGO.md`: versions from one
- * counter, refs, tombstones, conflicts on a stale `baseVersion`, and `by` checks for `chat`.
+ * counter, refs, tombstones, conflicts on a stale `baseVersion`, and the site's `by` checks for the chat and teachers.
  */
 type SiteFact = { -readonly [K in keyof CheckedFact]: CheckedFact[K] };
 
@@ -23,6 +23,16 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
   const reported = { channels: [] as ChannelReport[][], activity: [] as unknown[] };
   /** Versions the current push wrote, which count as the bot's own. */
   let ownVersions = new Set<number>();
+  /** Runs once before the next call to an endpoint, as if something happened meanwhile. */
+  const hooks = new Map<string, () => void>();
+  /** Endpoints whose next answer is lost after the site applied the call, or comes back malformed. */
+  const lose = new Set<string>();
+  const malform = new Set<string>();
+  const done = <T>(endpoint: string, answer: T): T => {
+    if (lose.delete(endpoint)) throw new SiteApiError("timeout", `/bot/v1/gogo/${endpoint}`, "did not answer within 10000 ms");
+    if (malform.delete(endpoint)) throw new SiteApiError("invalid", `/bot/v1/gogo/${endpoint}`, "answered with a malformed response");
+    return answer;
+  };
   const stamp = () => ({ storeId, serverTime: 0 });
   const next = () => ++counter;
 
@@ -32,13 +42,25 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
     return made;
   };
   const find = (name: { id?: string; ref?: string }) => (name.id ? facts.get(name.id) : [...facts.values()].find((each) => each.ref === name.ref));
-  const fail = () => {
+  const fail = (endpoint: string) => {
     if (down) throw down;
+    const hook = hooks.get(endpoint);
+    hooks.delete(endpoint);
+    hook?.();
+  };
+  type Shape = Pick<SiteFactFields, "kind" | "source" | "teacherId" | "pinned"> & { triggers: readonly string[] };
+  const memberFact = (fact: Shape) => fact.kind === "fact" && fact.source === "member" && !fact.pinned && !fact.teacherId && fact.triggers.length === 0;
+  /** As the site's `permitted`: the chat only members' facts, a teacher only their own trusted rules while allowed. */
+  const permitted = (by: { kind: string; discordId: string | null }, before: Shape | null, after: Shape | null) => {
+    if (by.kind === "chat") return (!before || memberFact(before)) && (!after || memberFact(after));
+    if (by.kind !== "teacher") return true;
+    const own = (fact: Shape) => fact.kind === "rule" && fact.source === "trusted" && fact.teacherId === by.discordId;
+    return teachers.has(by.discordId ?? "") && (!before || own(before)) && (!after || own(after));
   };
 
   const site: GogoSync = {
     async changes(since) {
-      fail();
+      fail("changes");
       calls.push({ endpoint: "changes", body: since });
       const reset = since > counter;
       const from = reset ? 0 : since;
@@ -57,14 +79,14 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
       };
     },
     async pushFacts(changes: readonly FactPush[]) {
-      fail();
+      fail("facts");
       calls.push({ endpoint: "facts", body: changes });
       ownVersions = new Set();
       const results = changes.map((change) => {
         if (change.op === "create") {
           const known = change.ref ? [...facts.values()].find((each) => each.ref === change.ref) : undefined;
           if (known) return { status: "created" as const, ref: change.ref, id: known.id, version: known.version };
-          if (change.by.kind === "chat" && (change.fact.source !== "member" || change.fact.pinned)) return { status: "rejected" as const, ref: change.ref, reason: "not_allowed" };
+          if (!permitted(change.by, null, change.fact)) return { status: "rejected" as const, ref: change.ref, reason: "not_allowed" };
           const made = add(change.ref, change.fact);
           ownVersions.add(made.version);
           return { status: "created" as const, ref: change.ref, id: made.id, version: made.version };
@@ -77,7 +99,7 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
           return { status: "touched" as const, id: fact.id };
         }
         if (fact.version > change.baseVersion && !ownVersions.has(fact.version)) return { status: "conflict" as const, id: fact.id, fact: { ...fact } };
-        if (change.by.kind === "chat" && (fact.source !== "member" || fact.pinned)) return { status: "rejected" as const, id: fact.id, reason: "not_allowed", fact: { ...fact } };
+        if (!permitted(change.by, fact, change.op === "update" ? change.fact : null)) return { status: "rejected" as const, id: fact.id, reason: "not_allowed", fact: { ...fact } };
         if (change.op === "delete") {
           facts.delete(fact.id);
           const version = next();
@@ -89,10 +111,10 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
         ownVersions.add(fact.version);
         return { status: "updated" as const, id: fact.id, version: fact.version };
       });
-      return { results: results as unknown as FactResult[], ...stamp() };
+      return done("facts", { results: results as unknown as FactResult[], ...stamp() });
     },
     async pushTeachers(changes: readonly TeacherPush[]) {
-      fail();
+      fail("teachers");
       calls.push({ endpoint: "teachers", body: changes });
       const results = changes.map((change) => {
         const known = teachers.get(change.discordId);
@@ -110,22 +132,22 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
         removed.push({ discordId: change.discordId, version });
         return { discordId: change.discordId, status: "removed" as const, version };
       });
-      return { results: results as unknown as TeacherResult[], ...stamp() };
+      return done("teachers", { results: results as unknown as TeacherResult[], ...stamp() });
     },
     async channels(list) {
-      fail();
+      fail("channels");
       calls.push({ endpoint: "channels", body: list });
       reported.channels.push([...list]);
       return { known: list.length, ...stamp() };
     },
     async activity(days) {
-      fail();
+      fail("activity");
       calls.push({ endpoint: "activity", body: days });
       reported.activity.push(days);
       return { days: days.length, skipped: [], ...stamp() };
     },
     async import(body: ImportBody): Promise<ImportAnswer> {
-      fail();
+      fail("import");
       calls.push({ endpoint: "import", body });
       if (imported) return { already: true, facts: body.facts.flatMap(({ ref }) => [...facts.values()].filter((each) => each.ref === ref).map((each) => ({ ref, id: each.id }))) };
       imported = true;
@@ -133,7 +155,8 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
       return {
         already: false,
         answer: {
-          facts: body.facts.map(({ ref, fact }) => ({ ref, status: "created" as const, ...pick(add(ref, fact)), reason: undefined })),
+          // As createFromBot: a ref the site has gets its fact back.
+          facts: body.facts.map(({ ref, fact }) => ({ ref, status: "created" as const, ...pick(find({ ref }) ?? add(ref, fact)), reason: undefined })),
           teachers: body.teachers.length,
           ...stamp(),
         },
@@ -177,7 +200,24 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
     },
     goDown: (error: Error = new SiteApiError("network", "/bot/v1/gogo/x", "could not be reached")) => void (down = error),
     comeBack: () => void (down = undefined),
-    /** As if the bot now talks to a restored backup. */
-    restore: () => void (storeId = "store-2"),
+    /** Runs `then` once before the next call to `endpoint`. */
+    before: (endpoint: string, then: () => void) => void hooks.set(endpoint, then),
+    /** The next call to `endpoint` is applied, and its answer lost. */
+    loseAnswer: (endpoint: string) => void lose.add(endpoint),
+    /** The next call to `endpoint` is applied, and its answer malformed, as one result short. */
+    malformAnswer: (endpoint: string) => void malform.add(endpoint),
+    /**
+     * As if the bot now talks to another store: a restored backup, which keeps what it had, or a new deployment,
+     * empty and not imported yet.
+     */
+    restore(options: { empty?: boolean } = {}) {
+      storeId = storeId === "store-1" ? "store-2" : "store-3";
+      if (!options.empty) return;
+      facts.clear();
+      deleted.length = 0;
+      teachers.clear();
+      removed.length = 0;
+      imported = false;
+    },
   };
 }

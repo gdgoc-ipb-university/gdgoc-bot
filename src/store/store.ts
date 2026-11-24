@@ -353,9 +353,15 @@ export interface Store {
   keepSiteFacts(siteIds: ReadonlySet<string>): number;
   /** Keeps a teacher the site allowed, or one the push confirmed, without queuing anything. */
   putSiteTeacher(userId: string, addedBy: string | null, addedAt: number, siteVersion: number): void;
-  removeSiteTeacher(userId: string): boolean;
+  /** Deletes a teacher the site removed; with its version, kept for the next allow. */
+  removeSiteTeacher(userId: string, siteVersion?: number): boolean;
   /** After a reset: deletes every synced teacher not in `userIds`; ones not pushed yet stay. */
   keepSiteTeachers(userIds: ReadonlySet<string>): number;
+  /**
+   * For another store on the site: forgets the site's ids and versions and what waits for it, keeping every fact and
+   * teacher and the facts' refs, to import them again.
+   */
+  forgetSite(): void;
   /** A counter or mark the chat keeps across restarts, until it expires; undefined when there's none or it expired. */
   mark(key: string, now: number): number | undefined;
   setMark(key: string, value: number, expiresAt: number): void;
@@ -456,7 +462,8 @@ function statements(db: DatabaseSync): Store {
   const upsertSiteTeacher = db.prepare(
     "INSERT INTO memory_teachers (user_id, added_by, added_at, site_version) VALUES ($userId, $addedBy, $addedAt, $siteVersion) ON CONFLICT (user_id) DO UPDATE SET site_version = excluded.site_version",
   );
-  const selectTeacherVersion = db.prepare("SELECT site_version AS siteVersion FROM memory_teachers WHERE user_id = ?");
+  const forgetFactSites = db.prepare("UPDATE community_facts SET site_id = NULL, site_version = NULL");
+  const forgetTeacherSites = db.prepare("UPDATE memory_teachers SET site_version = NULL");
   const selectSyncedTeachers = db.prepare("SELECT user_id AS userId FROM memory_teachers WHERE site_version IS NOT NULL");
   const updateFact = db.prepare(
     "UPDATE community_facts SET text = $text, topic = $topic, source = $source, last_used_at = $now, kind = $kind, keywords = $keywords, taught_by = $taughtBy, taught_as = $taughtAs WHERE id = $id",
@@ -510,10 +517,13 @@ function statements(db: DatabaseSync): Store {
   const sync = createSyncStore(db);
   /** Queues a change to a fact as it is now, when a caller said who made it. */
   const queueFact = (op: "create" | "update", fact: CommunityFact | undefined, by: ChangeBy | undefined) => {
-    if (fact && by) sync.queueFact({ op, ref: fact.ref ?? null, siteId: fact.siteId ?? null, fact: toSiteFact(fact), by });
+    if (!fact || !by) return;
+    const name = { ref: fact.ref ?? null, siteId: fact.siteId ?? null };
+    // The version this change was made on, now: a newer edit on the page before the push wins.
+    sync.queueFact(op === "create" ? { op, ...name, fact: toSiteFact(fact), by } : { op, ...name, baseVersion: fact.siteVersion ?? null, fact: toSiteFact(fact), by });
   };
   const queueDelete = (fact: CommunityFact, reason: "removed" | "expired" | "full", by: ChangeBy) =>
-    sync.queueFact({ op: "delete", ref: fact.ref ?? null, siteId: fact.siteId ?? null, baseVersion: fact.siteVersion ?? 0, reason, by });
+    sync.queueFact({ op: "delete", ref: fact.ref ?? null, siteId: fact.siteId ?? null, baseVersion: fact.siteVersion ?? null, reason, by });
   const GOGO: ChangeBy = { kind: "gogo", discordId: null };
 
   // Migration 3's `conversation` column holds `<conversation>:<speaker>`, so telling the speakers
@@ -653,13 +663,12 @@ function statements(db: DatabaseSync): Store {
     isTeacher: (userId) => selectTeacher.get(userId) !== undefined,
     addTeacher: (userId, addedBy, now, name = null) => {
       const added = insertTeacher.run(userId, addedBy, now).changes > 0;
-      if (added) sync.queueTeacher({ op: "allow", discordId: userId, name, by: addedBy });
+      if (added) sync.queueTeacher({ op: "allow", discordId: userId, name, by: addedBy, baseVersion: sync.teacherVersion(userId) });
       return added;
     },
     removeTeacher: (userId, by, reason) => {
-      const before = selectTeacherVersion.get(userId) as { siteVersion: number | null } | undefined;
       const removed = deleteTeacher.run(userId).changes > 0;
-      if (removed && by !== undefined) sync.queueTeacher({ op: "remove", discordId: userId, by, ...(reason ? { reason } : {}), baseVersion: before?.siteVersion ?? 0 });
+      if (removed && by !== undefined) sync.queueTeacher({ op: "remove", discordId: userId, by, ...(reason ? { reason } : {}), baseVersion: sync.teacherVersion(userId) });
       return removed;
     },
     factByRef: (ref) => factOf(selectFactByRef.get(ref)),
@@ -690,12 +699,23 @@ function statements(db: DatabaseSync): Store {
       for (const { id, siteId } of selectSiteIds.all() as { id: number; siteId: string }[]) if (!siteIds.has(siteId)) dropped += Number(deleteFact.run(id).changes);
       return dropped;
     },
-    putSiteTeacher: (userId, addedBy, addedAt, siteVersion) => void upsertSiteTeacher.run({ userId, addedBy: addedBy ?? "site", addedAt, siteVersion }),
-    removeSiteTeacher: (userId) => deleteTeacher.run(userId).changes > 0,
+    putSiteTeacher: (userId, addedBy, addedAt, siteVersion) => {
+      upsertSiteTeacher.run({ userId, addedBy: addedBy ?? "site", addedAt, siteVersion });
+      sync.setTeacherVersion(userId, siteVersion);
+    },
+    removeSiteTeacher: (userId, siteVersion) => {
+      if (siteVersion !== undefined) sync.setTeacherVersion(userId, siteVersion);
+      return deleteTeacher.run(userId).changes > 0;
+    },
     keepSiteTeachers: (userIds) => {
       let dropped = 0;
       for (const { userId } of selectSyncedTeachers.all() as { userId: string }[]) if (!userIds.has(userId)) dropped += Number(deleteTeacher.run(userId).changes);
       return dropped;
+    },
+    forgetSite: () => {
+      forgetFactSites.run();
+      forgetTeacherSites.run();
+      sync.clear();
     },
     sync,
     mark: (key, now) => (selectMark.get(key, now) as { value: number } | undefined)?.value,
