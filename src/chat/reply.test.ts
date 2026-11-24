@@ -139,5 +139,8 @@ describe("channel mentions (#128)", () => {
     expect(cleanAnswer("Kenalan di <#1570045531567300643> ya!", allowed)).toBe("Kenalan di <#1570045531567300643> ya!");
     expect(cleanAnswer("Coba <#999999999999999999> atau <@123456789012345678> dan <@&123456789012345678>.", allowed)).toBe("Coba atau dan.");
     expect(cleanAnswer("Kenalan di <#1570045531567300643>.", { ...allowed, channels: undefined })).toBe("Kenalan di.");
+    // Nested mentions can't rebuild one after a pass.
+    expect(cleanAnswer("Coba <#<#222>999999999999999999> dan <@<@123456789012345678>987654321098765432>.", allowed)).toBe("Coba dan.");
+    expect(cleanAnswer("Coba <#<#222>1570045531567300643>.", allowed)).toBe("Coba <#1570045531567300643>.");
   });
 });

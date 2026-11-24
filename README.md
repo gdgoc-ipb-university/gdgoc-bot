@@ -283,12 +283,12 @@ While it reads its channels, the chat also decides on every other message there 
 
 ### Channels it knows
 
-The chat knows the chapter server's public channels (#128, [`src/chat/channels.ts`](src/chat/channels.ts)), to point people to where to introduce themselves, ask or find announcements. Once connected it reads them from Discord's cache, and reads them again on every channel create, update or delete event (the Guilds intent covers these). A channel is listed only when @everyone can view it, its own and its category's overwrites included, so a staff or private channel is never named. Each has its name, type, category, and its topic or, when that's empty, its description from [`content/channels.md`](content/channels.md), written from the bot's synced posts. The list goes into the stable, cached part of the instructions, fenced as data, with each channel's id; the model writes `<#id>`, and cleaning keeps only listed ids.
+The chat knows the chapter server's public channels (#128, [`src/chat/channels.ts`](src/chat/channels.ts)), to point people to where to introduce themselves, ask or find announcements. Once connected it reads them from Discord's cache, and reads them again on every channel create, update or delete event and on a change to the @everyone role's permissions (the Guilds intent covers these). A channel is listed only when @everyone can view it, its own and its category's overwrites included, so a staff or private channel is never named. Each has its name, type, category, and its topic or, when that's empty, its description from [`content/channels.md`](content/channels.md), written from the bot's synced posts. The list goes into the stable, cached part of the instructions, fenced as data, with each channel's id; the model writes `<#id>`, and cleaning keeps only listed ids.
 
 ### What it posts
 
 - **A reply** to the message that notifies no one (`allowedMentions` empty, and `@everyone` and `@here` written without the `@`), without link previews, of at most 1,500 characters.
-- **Channel mentions** (#128) only as `<#id>` for a channel in the public list below; any other channel mention, and every user or role mention, is removed.
+- **Channel mentions** (#128) only as `<#id>` for a channel in the public list below; any other channel mention, and every user or role mention, is removed, again until nothing changes, so a nested one can't rebuild itself.
 - **Links** only to pages on the site's hosts (`SITE_URL`'s and the knowledge's sources'), and exactly the other links in the knowledge and the site's data. Others are removed.
 - **Flags and codes.** An answer that looks like a flag or a Tech League code is replaced by a refusal as a whole.
 - **No em dashes**, as in the chapter's writing: the instructions ask for commas, and any left becomes a comma, or a list mark at a line's start. En dashes in ranges stay.

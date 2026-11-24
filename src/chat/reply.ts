@@ -48,7 +48,7 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
   // Code blocks keep their spacing and characters; only the text around them is tidied (#107).
   const text = answer
     .split(/(```[\s\S]*?(?:```|$))/)
-    .map((part, index) => (index % 2 === 1 ? part.replace(/<@[!&]?\d+>|<#\d+>/g, "").replace(/@(everyone|here)\b/gi, "$1") : tidy(part, allowed)))
+    .map((part, index) => (index % 2 === 1 ? stripMentions(part, () => "").replace(/@(everyone|here)\b/gi, "$1") : tidy(part, allowed)))
     .join("")
     .replace(/\n{3,}/g, "\n\n")
     .trim()
@@ -61,10 +61,9 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
 
 /** Text outside code: no mentions or pings, only allowed links, no em dashes, tidy spacing. */
 function tidy(part: string, allowed: AllowedLinks): string {
-  return part
+  return stripMentions(part, (match, id) => (allowed.channels?.has(id) ? match : ""))
     // People and roles never; a channel only from the public list (#128).
-    .replace(/<@[!&]?\d+>/g, "")
-    .replace(/<#(\d+)>/g, (match, id: string) => (allowed.channels?.has(id) ? match : ""))
+
     .replace(/@(everyone|here)\b/gi, "$1")
     // A masked link keeps its label, and its link only when allowed.
     .replace(/\[([^\]\n]+)\]\((\S+?)\)/g, (_, label: string, link: string) => (isAllowed(link, allowed) ? `[${label}](${link})` : label))
@@ -87,4 +86,19 @@ function cut(text: string): string {
   const end = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(". "));
   const kept = `${(end > ANSWER_LIMIT / 2 ? head.slice(0, end + 1) : head).trimEnd()}…`;
   return (kept.match(/```/g) ?? []).length % 2 === 1 ? `${kept}\n\`\`\`` : kept;
+}
+
+/**
+ * Text without user and role mentions, and with only the channel mentions `keep` keeps, removed
+ * again until nothing changes: removing one can join what's around it into another, as
+ * `<#<#222>999>` becomes `<#999>`, which the next pass removes too.
+ */
+function stripMentions(text: string, keep: (match: string, id: string) => string): string {
+  let before: string;
+  let after = text;
+  do {
+    before = after;
+    after = before.replace(/<@[!&]?\d+>/g, "").replace(/<#(\d+)>/g, keep);
+  } while (after !== before);
+  return after;
 }

@@ -88,10 +88,15 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     if (!channel.isDMBased() && channel.guildId === options.guildId) readChannels();
   };
   const channelUpdated = (...[, channel]: ClientEvents[Events.ChannelUpdate]) => channelChanged(channel);
+  // What @everyone may view changes with its role's permissions too.
+  const roleUpdated = (...[, role]: ClientEvents[Events.GuildRoleUpdate]) => {
+    if (role.guild.id === options.guildId && role.id === role.guild.roles.everyone.id) readChannels();
+  };
   client.once(Events.ClientReady, readChannels);
   client.on(Events.ChannelCreate, channelChanged);
   client.on(Events.ChannelUpdate, channelUpdated);
   client.on(Events.ChannelDelete, channelChanged);
+  client.on(Events.GuildRoleUpdate, roleUpdated);
   const chat = createChat({ ...options, store, model, knowledge, factChanged, channels: () => channels });
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
@@ -155,6 +160,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       client.off(Events.ChannelCreate, channelChanged);
       client.off(Events.ChannelUpdate, channelUpdated);
       client.off(Events.ChannelDelete, channelChanged);
+      client.off(Events.GuildRoleUpdate, roleUpdated);
       client.off(Events.MessageCreate, listener);
       client.off(Events.TypingStart, typing);
       client.off(Events.MessageUpdate, edited);
