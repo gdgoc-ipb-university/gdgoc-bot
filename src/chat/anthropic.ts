@@ -30,18 +30,20 @@ export const NOTE_TOOL: Anthropic.Tool = {
 export const MEMORY_TOOL: Anthropic.Tool = {
   name: "update_memory",
   description:
-    "Simpan, perbarui, atau lupakan satu fakta tentang komunitas server ini di ingatan komunitas. Pakai hanya seperti yang diizinkan bagian Ingatan komunitas; jangan untuk hal tentang orang tertentu atau info resmi GDGoC IPB.",
+    "Simpan satu fakta baru tentang komunitas server ini, atau perbarui fakta dari member, di ingatan komunitas. Pakai hanya seperti yang diizinkan bagian Ingatan komunitas; jangan untuk hal tentang orang tertentu atau info resmi GDGoC IPB.",
   input_schema: {
     type: "object",
     properties: {
-      action: { type: "string", enum: ["save", "update", "forget"], description: "save untuk fakta baru, update atau forget untuk fakta yang ada." },
-      id: { type: "integer", description: "Nomor fakta yang diperbarui atau dilupakan." },
+      action: { type: "string", enum: ["save", "update"], description: "save untuk fakta baru, update untuk fakta dari member yang sudah ada." },
+      id: { type: "integer", description: "Nomor fakta yang diperbarui." },
       text: { type: "string", description: "Faktanya, satu kalimat, paling panjang 200 karakter. Untuk save dan update." },
       topic: { type: "string", description: "Topiknya, satu atau dua kata, misalnya kebiasaan, istilah, channel, atau acara komunitas." },
     },
     required: ["action"],
   },
 };
+/** Changes to the community memory one answer may make (#118 review); calls past it are refused. */
+export const MEMORY_EDITS_PER_ANSWER = 2;
 /** What the model reads back from a tool it may not use on this message. */
 const CLOSED_TOOL = "Alat ini tidak tersedia di pesan ini.";
 /** What the model reads back after writing the note. */
@@ -149,6 +151,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
           first = message;
           const input = noteTool ? calls.find((call) => call.name === NOTE_TOOL.name)?.input : undefined;
           note = isRecord(input) && typeof input.note === "string" ? input.note : undefined;
+          let edits = 0;
           const results: Anthropic.ToolResultBlockParam[] = calls.map((call) => {
             const done = (content: string): Anthropic.ToolResultBlockParam => ({ type: "tool_result", tool_use_id: call.id, content });
             const failed = (content: string): Anthropic.ToolResultBlockParam => ({ ...done(content), is_error: true });
@@ -156,6 +159,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
             const edit = call.name === MEMORY_TOOL.name && memoryTool ? memoryEditOf(call.input) : undefined;
             const remember = options?.remember;
             if (!edit || !remember) return failed(CLOSED_TOOL);
+            if (++edits > MEMORY_EDITS_PER_ANSWER) return failed(`Tidak diubah: paling banyak ${MEMORY_EDITS_PER_ANSWER} perubahan ingatan per pesan. Jangan bilang sudah diingat.`);
             return done(remember(edit));
           });
           message = await sdk.messages.create(

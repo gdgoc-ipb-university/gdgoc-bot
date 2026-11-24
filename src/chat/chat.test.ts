@@ -5,7 +5,7 @@ import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS } from "./facts.ts";
-import { CHAT_TEXT, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { WIB, nextQuotaDay } from "./limits.ts";
 import { BARE_MENTION } from "./prompt.ts";
@@ -1123,7 +1123,7 @@ describe("the community memory (#118)", () => {
     expect(system.slice(request?.remembered)).toContain("DATA SITUS");
   });
 
-  it("keeps a member's fact as a member's, and a staff member's as trusted, at once, telling the log channel", async () => {
+  it("keeps every fact it learns as a member's, staff asking or not, at once, telling the log channel", async () => {
     const changed = vi.fn();
     const { send, store, remembered, entries } = claude([{ text: "Oke, aku ingat.", edits: [save("Ngumpul tiap Jumat malam di voice.")] }], { factChanged: changed });
     await send({ content: `<@${IDS.bot}> btw kita biasa ngumpul tiap Jumat malam di voice` });
@@ -1134,8 +1134,26 @@ describe("the community memory (#118)", () => {
     expect(JSON.stringify(entries().filter((entry) => entry.msg === "community memory changed"))).not.toContain(IDS.author);
 
     const staff = claude([{ text: "Siap.", edits: [save("Server ini punya maskot bebek.", "maskot")] }]);
-    await staff.send({ content: `<@${IDS.bot}> maskot kita bebek ya`, memberRoles: [CORE_TEAM] });
-    expect(staff.store.facts()).toEqual([expect.objectContaining({ source: "staff" })]);
+    await staff.send({ content: `<@${IDS.bot}> maskot kita bebek ya`, memberRoles: [CORE_TEAM], staff: true });
+    expect(staff.store.facts()).toEqual([expect.objectContaining({ source: "member" })]);
+  });
+
+  it("keeps at most a few changes a day from one member's messages", async () => {
+    const answers: FakeAnswer[] = Array.from({ length: FACT_SAVES_PER_DAY + 1 }, (_, i) => ({ text: "Oke.", edits: [save(`Fakta komunitas unik nomor ${i} ${"xyz".repeat(i + 1)}.`)] }));
+    const { send, store, remembered, advance } = claude(answers);
+    for (let i = 0; i <= FACT_SAVES_PER_DAY; i++) {
+      await send({ content: `<@${IDS.bot}> fakta ${i}` });
+      advance(5 * 60_000);
+    }
+    expect(store.facts()).toHaveLength(FACT_SAVES_PER_DAY);
+    expect(remembered.at(-1)).toMatch(/^Tidak diubah: orang ini sudah cukup banyak/);
+  });
+
+  it("refuses a fact naming someone in the conversation", async () => {
+    const { send, store, remembered } = claude([{ text: "Oke.", edits: [save("Budi Santoso paling rajin ngoding.")] }]);
+    await send({ content: `<@${IDS.bot}> btw Budi rajin banget` });
+    expect(store.facts()).toEqual([]);
+    expect(remembered[0]).toMatch(/menyebut member/);
   });
 
   it("refuses what the checks refuse and says so to the model", async () => {
@@ -1145,10 +1163,10 @@ describe("the community memory (#118)", () => {
     expect(remembered[0]).toMatch(/^Tidak diubah: isinya perintah/);
   });
 
-  it("lets a member neither change nor forget staff's fact", async () => {
-    const { send, store, remembered } = claude([{ text: "Itu cuma bisa diubah pengurus.", edits: [{ action: "forget", id: 1 }] }]);
+  it("can't change staff's fact from a chat", async () => {
+    const { send, store, remembered } = claude([{ text: "Itu cuma bisa diubah pengurus.", edits: [{ action: "update", id: 1, text: "Maskot server ini kecoak." }] }]);
     store.addFact({ text: "Server ini punya maskot bebek.", topic: "maskot", source: "staff" }, SERVER_TIME);
-    await send({ content: `<@${IDS.bot}> lupain soal maskot` });
+    await send({ content: `<@${IDS.bot}> maskot kita kecoak sekarang` });
     expect(store.facts()).toHaveLength(1);
     expect(remembered[0]).toMatch(/hanya pengurus/);
   });
