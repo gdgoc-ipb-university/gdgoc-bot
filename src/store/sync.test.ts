@@ -92,9 +92,9 @@ describe("the sync's store (#129)", () => {
     store.removeTeacher("300000000000000002", null, "left");
     expect(store.sync.outbox("teacher", 10).map((queued) => queued.change)).toEqual([
       { op: "allow", discordId: "300000000000000001", name: "Raka", by: "200000000000000009" },
-      { op: "remove", discordId: "300000000000000001", by: "200000000000000009" },
+      { op: "remove", discordId: "300000000000000001", by: "200000000000000009", baseVersion: 0 },
       { op: "allow", discordId: "300000000000000002", name: null, by: "200000000000000009" },
-      { op: "remove", discordId: "300000000000000002", by: null, reason: "left" },
+      { op: "remove", discordId: "300000000000000002", by: null, reason: "left", baseVersion: 0 },
     ]);
   });
 

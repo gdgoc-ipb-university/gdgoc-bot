@@ -33,7 +33,9 @@ export type FactChange =
   | { op: "touch"; ref: string | null; siteId: string | null; lastUsedAt: number };
 
 /** A change to the trusted teachers, queued likewise. `name` is sent, never kept past the push. */
-export type TeacherChange = { op: "allow"; discordId: string; name: string | null; by: string } | { op: "remove"; discordId: string; by: string | null; reason?: "left" };
+export type TeacherChange =
+  | { op: "allow"; discordId: string; name: string | null; by: string }
+  | { op: "remove"; discordId: string; by: string | null; reason?: "left"; baseVersion: number };
 
 export interface Queued<T> {
   id: number;

@@ -456,6 +456,7 @@ function statements(db: DatabaseSync): Store {
   const upsertSiteTeacher = db.prepare(
     "INSERT INTO memory_teachers (user_id, added_by, added_at, site_version) VALUES ($userId, $addedBy, $addedAt, $siteVersion) ON CONFLICT (user_id) DO UPDATE SET site_version = excluded.site_version",
   );
+  const selectTeacherVersion = db.prepare("SELECT site_version AS siteVersion FROM memory_teachers WHERE user_id = ?");
   const selectSyncedTeachers = db.prepare("SELECT user_id AS userId FROM memory_teachers WHERE site_version IS NOT NULL");
   const updateFact = db.prepare(
     "UPDATE community_facts SET text = $text, topic = $topic, source = $source, last_used_at = $now, kind = $kind, keywords = $keywords, taught_by = $taughtBy, taught_as = $taughtAs WHERE id = $id",
@@ -656,8 +657,9 @@ function statements(db: DatabaseSync): Store {
       return added;
     },
     removeTeacher: (userId, by, reason) => {
+      const before = selectTeacherVersion.get(userId) as { siteVersion: number | null } | undefined;
       const removed = deleteTeacher.run(userId).changes > 0;
-      if (removed && by !== undefined) sync.queueTeacher({ op: "remove", discordId: userId, by, ...(reason ? { reason } : {}) });
+      if (removed && by !== undefined) sync.queueTeacher({ op: "remove", discordId: userId, by, ...(reason ? { reason } : {}), baseVersion: before?.siteVersion ?? 0 });
       return removed;
     },
     factByRef: (ref) => factOf(selectFactByRef.get(ref)),

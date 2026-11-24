@@ -241,6 +241,19 @@ describe("loadConfig", () => {
     expect(problems.join(" ")).not.toMatch(/secret.looking|test-token-value/);
   });
 
+  it("reads the site sync key, only with the site's URL, long enough and not the read key (#129)", () => {
+    const site = { ...valid, SITE_API_URL: "https://example-deployment.convex.site", SITE_API_KEY: "read-key" };
+    const key = "s".repeat(32);
+    expect(loadConfig({ ...site, SITE_SYNC_KEY: key }).siteSync).toEqual({ url: "https://example-deployment.convex.site", key });
+    expect(loadConfig(site).siteSync).toBeUndefined();
+    expect(problemsOf({ ...valid, SITE_SYNC_KEY: key })).toEqual(["SITE_SYNC_KEY is set without SITE_API_URL"]);
+    expect(problemsOf({ ...site, SITE_SYNC_KEY: "short" })).toEqual(["SITE_SYNC_KEY is shorter than 32 characters"]);
+    expect(problemsOf({ ...site, SITE_SYNC_KEY: `${key} x` })).toEqual(["SITE_SYNC_KEY contains a space"]);
+    expect(problemsOf({ ...site, SITE_API_KEY: key, SITE_SYNC_KEY: key })).toEqual(["SITE_SYNC_KEY is the same as SITE_API_KEY"]);
+    // A problem names the variable, never its value.
+    expect(problemsOf({ ...site, SITE_SYNC_KEY: "secret-looking-sync" }).join(" ")).not.toContain("secret-looking-sync");
+  });
+
   it("reads the incident webhook, a Discord webhook URL only", () => {
     const webhook = "https://discord.com/api/webhooks/123456789012345678/abc-DEF_123";
     expect(loadConfig({ ...valid, INCIDENT_WEBHOOK_URL: webhook }).incidentWebhookUrl).toBe(webhook);
