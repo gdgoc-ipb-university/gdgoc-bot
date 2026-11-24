@@ -6,7 +6,7 @@ const channel = (kind: "dm" | "channel" | "thread", id = CHANNEL, parentId: stri
 
 describe("typingCounts (#92)", () => {
   it("counts the chat's channels and their threads, never other places", () => {
-    const config = { dms: false, channelIds: [CHANNEL] };
+    const config = { dms: false, reads: (id: string) => id === CHANNEL };
     expect(typingCounts(channel("channel"), config)).toBe(true);
     expect(typingCounts(channel("thread", "444444444444444444", CHANNEL), config)).toBe(true);
     expect(typingCounts(channel("channel", "555555555555555555"), config)).toBe(false);
@@ -14,7 +14,7 @@ describe("typingCounts (#92)", () => {
   });
 
   it("ignores DM typing while DMs are off", () => {
-    expect(typingCounts(channel("dm", "666666666666666666"), { dms: false, channelIds: [CHANNEL] })).toBe(false);
-    expect(typingCounts(channel("dm", "666666666666666666"), { dms: true, channelIds: [CHANNEL] })).toBe(true);
+    expect(typingCounts(channel("dm", "666666666666666666"), { dms: false, reads: (id: string) => id === CHANNEL })).toBe(false);
+    expect(typingCounts(channel("dm", "666666666666666666"), { dms: true, reads: (id: string) => id === CHANNEL })).toBe(true);
   });
 });

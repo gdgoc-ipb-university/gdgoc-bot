@@ -21,7 +21,7 @@ export const ANNOUNCEMENT_LENGTH = 200;
 
 export type ChimeMarks = Pick<Store, "mark" | "setMark" | "addMark" | "deleteMark">;
 
-export function createChime(dailyLimit: number, zone: QuotaZone, marks: ChimeMarks) {
+export function createChime(dailyLimit: number, zone: QuotaZone, marks: ChimeMarks, cooldownOf: (channelId: string) => number = () => CHIME_COOLDOWN_MS) {
   /** Per channel, when the last attempt started, and whether one is still in flight. */
   const attempts = new Map<string, { at: number; open: boolean }>();
   const counted = (now: number) => `chime:count:${quotaDay(now, zone)}`;
@@ -40,7 +40,7 @@ export function createChime(dailyLimit: number, zone: QuotaZone, marks: ChimeMar
       if (attempt && (attempt.open || now - attempt.at < CHIME_ATTEMPT_MS)) return false;
       const lastAt = marks.mark(key.last, now);
       if (lastAt === undefined) return true;
-      if (now - lastAt < CHIME_COOLDOWN_MS) return false;
+      if (now - lastAt < cooldownOf(channelId)) return false;
       return marks.mark(key.unheard, now) === undefined;
     },
     /** Triage chose to join in: no other attempt in the channel until this one ends and `CHIME_ATTEMPT_MS` passed. */
@@ -61,7 +61,7 @@ export function createChime(dailyLimit: number, zone: QuotaZone, marks: ChimeMar
       const key = keys(channelId);
       if (marks.mark(key.paused, now) !== undefined) return undefined;
       const before = { last: marks.mark(key.last, now), unheard: marks.mark(key.unheard, now) };
-      if (before.last !== undefined && (now - before.last < CHIME_COOLDOWN_MS || before.unheard !== undefined)) return undefined;
+      if (before.last !== undefined && (now - before.last < cooldownOf(channelId) || before.unheard !== undefined)) return undefined;
       marks.addMark(counted(now), 1, nextQuotaDay(now, zone), now);
       marks.setMark(key.last, now, now + CHIME_UNHEARD_MS);
       marks.setMark(key.unheard, 1, now + CHIME_UNHEARD_MS);
@@ -72,6 +72,8 @@ export function createChime(dailyLimit: number, zone: QuotaZone, marks: ChimeMar
         if (before.unheard === undefined) marks.deleteMark(key.unheard);
       };
     },
+    /** The day's chime-ins so far, for the website's limit use (#129). */
+    count: (now: number) => marks.mark(counted(now), now) ?? 0,
     /** Someone talked to Gogo in the channel: it may chime in again after the cooldown. */
     heard(channelId: string): void {
       marks.deleteMark(keys(channelId).unheard);
