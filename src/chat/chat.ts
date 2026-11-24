@@ -9,6 +9,7 @@ import { fetchImages, mediaOf, withPlaceholders, type Media } from "./media.ts";
 import { TRIAGE_CONTEXT, createFollowBudget, createTriageBudget, decide, elsewhere, triaged, type Decision, type Triaged } from "./attention.ts";
 import { ANNOUNCEMENT_LENGTH, asksForQuiet, createChime } from "./chime.ts";
 import { isEnglish } from "./language.ts";
+import { ROAST_OPT_OUT_MS, roastWish } from "./roast.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
@@ -246,24 +247,33 @@ export function createChat(options: ChatOptions) {
     }
   }
 
-  /** Per taught rule and person, the WIB day a keyword of it last brought the bot in: once a day each (#127). */
-  const ruleHits = new Map<string, string>();
+  /**
+   * Whether a taught rule was already used on this person today; marks it used when it wasn't.
+   * Once a day per person and rule, whether a keyword brought the bot in or they asked it, kept
+   * in the store so a restart doesn't hand out the jab again (#127 review).
+   */
+  function ruleUsed(ruleId: number, userId: string, at: number): boolean {
+    const key = `rule:${ruleId}:${userId}:${quotaDay(at, WIB)}`;
+    if (store.mark(key, at) !== undefined) return true;
+    store.setMark(key, 1, nextQuotaDay(at, WIB));
+    return false;
+  }
+
+  /** Whether this person asked Gogo not to tease them. */
+  const noRoast = (userId: string, at: number) => keepsFacts && store.mark(`roast-off:${userId}`, at) !== undefined;
 
   /**
    * The taught rule whose keyword a message holds, when it may bring the bot in now: a chime-in
-   * is allowed in the channel, the message isn't a staff announcement, and the rule hasn't
-   * already brought it in for this person today. Taken once found.
+   * is allowed in the channel, the message isn't a staff announcement, the writer didn't ask not
+   * to be teased, and the rule wasn't used on them today. Taken once found.
    */
   function keywordRule(message: Message, startedAt: number, question: string): number | undefined {
-    if (!keepsFacts || (config.chimeDailyLimit ?? 0) === 0) return undefined;
+    if (!keepsFacts || (config.chimeDailyLimit ?? 0) === 0 || noRoast(message.author.id, startedAt)) return undefined;
     const facts = readFacts();
     const rule = facts && ruleFor(facts, question);
     if (!rule) return undefined;
-    const hit = `${rule.id}:${message.author.id}`;
-    const today = quotaDay(startedAt, WIB);
-    if (ruleHits.get(hit) === today) return undefined;
     if (!chime.allowed(message.channelId, startedAt) || (question.length > ANNOUNCEMENT_LENGTH && isStaff(message))) return undefined;
-    ruleHits.set(hit, today);
+    if (ruleUsed(rule.id, message.author.id, startedAt)) return undefined;
     log.info("chat heard a rule's keyword", { channelId: message.channelId, factId: rule.id });
     return rule.id;
   }
@@ -666,6 +676,10 @@ export function createChat(options: ChatOptions) {
     const images = config.provider === "anthropic" ? await fetchImages([...burst.media, ...(repliedTo?.media ?? [])], fetchImage) : [];
     const facts = keepsFacts ? readFacts() : undefined;
     const teacher = teacherOf(message, where);
+    // A taught rule this message calls up: once a day per person, never for someone who asked not to be teased (#127 review).
+    const optedOut = noRoast(message.author.id, startedAt);
+    const called = facts && where !== "dm" ? ruleFor(facts, question) : undefined;
+    const usedRule = called && called.id !== burst.keywordRule && (optedOut || ruleUsed(called.id, message.author.id, startedAt)) ? called.id : undefined;
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
     const context = seen.map((other) => sayIt(other, seen, named));
     const request = buildRequest({
@@ -690,7 +704,9 @@ export function createChat(options: ChatOptions) {
       memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
       // Learned only from the channels, never from a DM (#118).
       community: facts && { facts, tool: where !== "dm", teacher: teacher !== undefined },
-      keywordRule: deciding === "chime" ? burst.keywordRule : undefined,
+      keywordRule: deciding === "chime" && !optedOut ? burst.keywordRule : undefined,
+      noRoast: optedOut,
+      ruleUsed: usedRule,
     });
     // A teacher may teach rules; their facts are a member's like anyone's (#127 review).
     // Names a fact may not hold: everyone the chat sees here, and the members Discord has cached.
@@ -898,6 +914,11 @@ export function createChat(options: ChatOptions) {
       // A message with only an image, a sticker or a GIF is a message too (#110).
       if (!where || (!message.content && mediaOf(message).length === 0)) return;
       const forBot = isForBot(message, where);
+      // "Jangan ledek aku": no teasing for them, kept in the store, until they take it back (#127 review).
+      const wish = keepsFacts ? roastWish(message.content) : undefined;
+      if (wish === "off") store.setMark(`roast-off:${message.author.id}`, 1, now() + ROAST_OPT_OUT_MS);
+      if (wish === "on") store.deleteMark(`roast-off:${message.author.id}`);
+      if (wish) log.info("chat noted a teasing wish", { where, wish });
       if (forBot && where !== "dm") chime.heard(message.channelId);
       // Reading its channels, the chat decides on every other message there, unless it's plainly for someone else.
       if (!forBot && (!reads || where === "dm" || config.triageDailyLimit === 0)) return;
@@ -973,7 +994,6 @@ export function createChat(options: ChatOptions) {
       follows.sweep(at);
       triages.sweep(at);
       chime.sweep(at);
-      for (const [hit, day] of ruleHits) if (day !== quotaDay(at, WIB)) ruleHits.delete(hit);
       for (const [key, typedAt] of typed) if (typedAt < at - TYPING_KEPT_MS) typed.delete(key);
       buffer.purge(at - MEMORY_MS);
       try {

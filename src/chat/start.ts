@@ -182,20 +182,38 @@ export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" |
 }
 
 /** Deletes the notes of members no longer in the server, asking Discord, not the cache; a failure to ask leaves the note for the next day. */
-export async function sweepLeavers(client: Pick<Client, "guilds">, guildId: string, store: Pick<Store, "noteOwners" | "deleteMemberNote">, log: StartChatOptions["log"]): Promise<number> {
+export async function sweepLeavers(
+  client: Pick<Client, "guilds">,
+  guildId: string,
+  store: Pick<Store, "noteOwners" | "deleteMemberNote" | "teachers" | "removeTeacher">,
+  log: StartChatOptions["log"],
+): Promise<number> {
   const guild = client.guilds.cache.get(guildId);
   if (!guild) return 0;
-  let deleted = 0;
-  for (const userId of store.noteOwners()) {
+  /** Whether Discord says they left; a failure to ask leaves them for the next day. */
+  const left = async (userId: string) => {
     try {
       // Forced, so a member who left isn't found in the cache.
       await guild.members.fetch({ user: userId, force: true });
+      return false;
     } catch (error) {
-      if (!(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember)) continue;
-      store.deleteMemberNote(userId);
-      deleted++;
+      return error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember;
     }
+  };
+  let deleted = 0;
+  for (const userId of store.noteOwners()) {
+    if (!(await left(userId))) continue;
+    store.deleteMemberNote(userId);
+    deleted++;
+  }
+  // A teacher who left stops being one (#127); the rules they taught stay until staff delete them.
+  let teachers = 0;
+  for (const { userId } of store.teachers()) {
+    if (!(await left(userId))) continue;
+    store.removeTeacher(userId);
+    teachers++;
   }
   if (deleted > 0) log.info("member notes deleted for members who left", { deleted });
-  return deleted;
+  if (teachers > 0) log.info("memory teachers removed for members who left", { teachers });
+  return deleted + teachers;
 }

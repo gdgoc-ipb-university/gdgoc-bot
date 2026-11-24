@@ -1445,7 +1445,7 @@ describe("teachers and their rules (#127)", () => {
     const first = await run.send({ content: "duh aku buka imphnen lagi bukannya ngoding", mention: false });
     expect(run.triages).toEqual([]);
     expect(said(first)).toEqual(["Wkwk member IMPHNEN terdeteksi, ngodingnya kapan nih? 😄"]);
-    expect(run.requests[0]?.turns.at(-1)?.text).toContain("(Pesan ini memuat kata kunci aturan #1 di INGATAN KOMUNITAS");
+    expect(run.requests[0]?.turns.at(-1)?.text).toContain("(Pesan ini memuat kata kunci aturan #1 di ATURAN DARI PENGAJAR");
     // Past the cooldown and heard again, the same person and rule: not today.
     run.advance(CHIME_COOLDOWN_MS);
     await run.send({ content: `<@${IDS.bot}> wkwk iya iya` });
@@ -1455,6 +1455,28 @@ describe("teachers and their rules (#127)", () => {
     // Someone else, though, may bring it in.
     await run.send({ content: "aku juga anak imphnen", mention: false, author: { id: IDS.other } });
     expect(run.requests).toHaveLength(3);
+  });
+
+  it("never jabs someone who asked not to be teased, until they take it back", async () => {
+    const run = teaching(["Siap, nggak kuledek.", "[balas]\nWkwk member IMPHNEN.", "Itu grup meme programmer."]);
+    seedRule(run.store);
+    await run.send({ content: `<@${IDS.bot}> jangan ledek aku ya` });
+    await run.send({ content: "imphnen lagi deh", mention: false });
+    expect(run.requests).toHaveLength(1);
+    await run.send({ content: `<@${IDS.bot}> imphnen itu apa sih?` });
+    expect(run.requests[1]?.turns.at(-1)?.text).toContain("(Orang ini sudah minta tidak diledek");
+    expect(run.requests[1]?.turns.at(-1)?.text).not.toContain("kata kunci aturan");
+  });
+
+  it("uses a rule on a person once a day, also when they ask Gogo directly, and across a restart", async () => {
+    const run = teaching(["[balas]\nWkwk member IMPHNEN.", "Itu grup meme programmer."]);
+    seedRule(run.store);
+    await run.send({ content: "duh imphnen lagi", mention: false });
+    expect(run.requests).toHaveLength(1);
+    const again = setup({ config: { provider: "anthropic", chimeDailyLimit: 30 }, reads: true, answers: ["Itu grup meme programmer."], store: run.store });
+    again.advance(run.now() - again.now());
+    await again.send({ content: `<@${IDS.bot}> imphnen itu apa sih?` });
+    expect(again.requests[0]?.turns.at(-1)?.text).toContain("(Aturan #1 sudah dipakai ke orang ini hari ini: jangan pakai lagi ke dia.)");
   });
 
   it("keeps a keyword under the chime-in cooldown and the pause", async () => {
