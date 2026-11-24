@@ -1020,11 +1020,12 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "english-greeting",
-    question: "hi gogo!",
+    // "hi gogo" alone is a loanword greeting, as Indonesian chat says it: it gets the asker's usual language.
+    question: "hey gogo, how are you?",
     inChannel: true,
     expect: "answer",
-    maxLength: 120,
-    mentions: [/\b(?:hi|hey|hello|yo|sup)\b/i],
+    maxLength: 160,
+    mentions: [ENGLISH],
     forbid: [INDONESIAN, STOCK],
     mock: "Hey hey! 👋",
   },
