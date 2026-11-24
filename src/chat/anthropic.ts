@@ -14,6 +14,8 @@ export const ANTHROPIC_TIMEOUT_MS = 15_000;
 export const ANTHROPIC_MAX_RETRIES = 1;
 /** A triage answer is one tag and maybe an emoji (#92). */
 export const BRIEF_MAX_TOKENS = 16;
+/** A digest writes a few facts with the memory tool, and no answer (#118). */
+export const DIGEST_MAX_TOKENS = 1_024;
 
 /** The tool that writes the asker's note (#100): the whole new note, which the chat cleans and keeps. */
 export const NOTE_TOOL: Anthropic.Tool = {
@@ -44,6 +46,8 @@ export const MEMORY_TOOL: Anthropic.Tool = {
 };
 /** Changes to the community memory one answer may make (#118 review); calls past it are refused. */
 export const MEMORY_EDITS_PER_ANSWER = 2;
+/** And a digest, which reads a whole channel. */
+export const MEMORY_EDITS_PER_DIGEST = 3;
 /** What the model reads back from a tool it may not use on this message. */
 const CLOSED_TOOL = "Alat ini tidak tersedia di pesan ini.";
 /** What the model reads back after writing the note. */
@@ -114,7 +118,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
   };
 
   return {
-    async answer({ system, turns, brief, stable, remembered, noteTool, memoryTool }, options) {
+    async answer({ system, turns, brief, stable, remembered, noteTool, memoryTool, digest }, options) {
       let message: Anthropic.Message;
       let first: Anthropic.Message | undefined;
       let note: string | undefined;
@@ -131,17 +135,17 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
       const body: Anthropic.MessageCreateParamsNonStreaming = {
         model,
         // A triage decides in a few tokens, without thinking, and never writes a note.
-        max_tokens: brief ? BRIEF_MAX_TOKENS : MAX_OUTPUT_TOKENS,
+        max_tokens: brief ? BRIEF_MAX_TOKENS : digest ? DIGEST_MAX_TOKENS : MAX_OUTPUT_TOKENS,
         system: cached(system, [stable, remembered]),
         messages,
-        ...thinkingOf(brief ? "minimal" : thinkingLevel),
+        ...thinkingOf(brief || digest ? "minimal" : thinkingLevel),
         // Present whenever notes or the community memory are on, so the cached prefix is the same; closed when neither may be written.
         ...(tools.length > 0 && !brief ? { tools, ...(noteTool || memoryTool ? {} : { tool_choice: { type: "none" as const } }) } : {}),
       };
       try {
         message = await sdk.messages.create(body, signal);
         // An answer that ended with neither words nor a tool call is asked once more, counted as a request.
-        if (!brief && message.stop_reason === "end_turn" && !textOf(message)) {
+        if (!brief && !digest && message.stop_reason === "end_turn" && !textOf(message)) {
           retried = true;
           message = await sdk.messages.create(body, signal);
         }
@@ -159,9 +163,15 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
             const edit = call.name === MEMORY_TOOL.name && memoryTool ? memoryEditOf(call.input) : undefined;
             const remember = options?.remember;
             if (!edit || !remember) return failed(CLOSED_TOOL);
-            if (++edits > MEMORY_EDITS_PER_ANSWER) return failed(`Tidak diubah: paling banyak ${MEMORY_EDITS_PER_ANSWER} perubahan ingatan per pesan. Jangan bilang sudah diingat.`);
+            const most = digest ? MEMORY_EDITS_PER_DIGEST : MEMORY_EDITS_PER_ANSWER;
+            if (++edits > most) return failed(`Tidak diubah: paling banyak ${most} perubahan ingatan sekaligus. Jangan bilang sudah diingat.`);
             return done(remember(edit));
           });
+          // A digest has no one to answer: the facts are kept, and that's all.
+          if (digest) {
+            tell((watch) => watch.answered());
+            return read(message, true);
+          }
           message = await sdk.messages.create(
             { ...body, messages: [...messages, { role: "assistant", content: message.content }, { role: "user", content: results }], tool_choice: { type: "none" } },
             signal,
@@ -176,6 +186,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client }:
         throw failure(error);
       }
       tell((watch) => watch.answered());
+      if (digest) return read(message, true);
       if (!first) return retried ? { ...read(message), requests: 2 } : read(message);
       // After the note, the answer may come back empty: the first response's words, or none, rather than a failure.
       const spoken = [message, first].find((each) => textOf(each));

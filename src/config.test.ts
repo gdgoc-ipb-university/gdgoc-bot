@@ -6,6 +6,7 @@ import {
   DEFAULT_CHAT_USER_DAILY_LIMIT,
   DEFAULT_ANTHROPIC_DAILY_LIMIT,
   DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT,
+  DEFAULT_DIGEST_DAILY_LIMIT,
   DEFAULT_ANTHROPIC_MODEL,
   DEFAULT_OPENROUTER_DAILY_LIMIT,
   DEFAULT_OPENROUTER_MODELS,
@@ -193,6 +194,7 @@ describe("loadConfig", () => {
       CHAT_USER_DAILY_LIMIT: "lots",
       CHAT_TRIAGE_DAILY_LIMIT: "-1",
       MEMORY_LOG_CHANNEL_ID: "#gogo-ingatan",
+      CHAT_DIGEST_DAILY_LIMIT: "many",
     };
     const problems = problemsOf(env);
     expect(problems).toEqual([
@@ -230,6 +232,7 @@ describe("loadConfig", () => {
       "CHAT_DAILY_LIMIT is not a whole number from 1 to 10000",
       "CHAT_USER_DAILY_LIMIT is not a whole number from 1 to 1000",
       "CHAT_TRIAGE_DAILY_LIMIT is not a whole number from 0 to 10000",
+      "CHAT_DIGEST_DAILY_LIMIT is not a whole number from 0 to 1000",
       "MEMORY_LOG_CHANNEL_ID is not a Discord id",
     ]);
     expect(problems.join(" ")).not.toMatch(/secret.looking|test-token-value/);
@@ -272,6 +275,7 @@ describe("loadConfig", () => {
         userDailyLimit: DEFAULT_CHAT_USER_DAILY_LIMIT,
         // Each triage would spend the free quota.
         triageDailyLimit: 0,
+        digestDailyLimit: 0,
       });
     });
 
@@ -289,6 +293,8 @@ describe("loadConfig", () => {
       expect(loadConfig({ ...env, CHAT_USER_DAILY_LIMIT: "5" }).chat?.userDailyLimit).toBe(5);
       expect(loadConfig(env).chat?.triageDailyLimit).toBe(DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT);
       expect(loadConfig({ ...env, CHAT_TRIAGE_DAILY_LIMIT: "0" }).chat?.triageDailyLimit).toBe(0);
+      expect(loadConfig(env).chat?.digestDailyLimit).toBe(DEFAULT_DIGEST_DAILY_LIMIT);
+      expect(loadConfig({ ...env, CHAT_DIGEST_DAILY_LIMIT: "0" }).chat?.digestDailyLimit).toBe(0);
       expect(loadConfig({ ...env, ANTHROPIC_MODEL: "claude-sonnet-5-5", CHAT_DAILY_LIMIT: "100" }).chat).toMatchObject({ models: ["claude-sonnet-5-5"], dailyLimit: 100 });
       // Another provider's key doesn't answer through Anthropic.
       expect(problemsOf({ ...valid, CHAT_PROVIDER: "anthropic", OPENROUTER_API_KEY: "or-key", CHAT_CHANNEL_IDS: channel })).toEqual([

@@ -5,9 +5,9 @@ import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS } from "./facts.ts";
-import { CHAT_TEXT, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
-import { WIB, nextQuotaDay } from "./limits.ts";
+import { WIB, nextQuotaDay, quotaDay } from "./limits.ts";
 import { BARE_MENTION } from "./prompt.ts";
 import { WITHHELD } from "./reply.ts";
 import { CHAT_CONFIG, IDS, KNOWLEDGE, fakeMessage, fakeModel, type FakeAnswer, type FakeMessageOptions } from "./test-chat.ts";
@@ -25,13 +25,15 @@ function base(
     factChanged?: Parameters<typeof createChat>[0]["factChanged"];
     /** The fake timers' clock, for waits that run on timers. */
     clock?: () => number;
+    /** Another chat's store, as after a restart. */
+    store?: ReturnType<typeof openStore>;
   } = {},
 ) {
   let time = SERVER_TIME;
   const current = () => options.clock?.() ?? time;
   const lines: string[] = [];
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
-  const store = openStore(":memory:");
+  const store = options.store ?? openStore(":memory:");
   // Triage lets the channel's chatter pass unless a test says otherwise.
   const { model, answer, requests, triages, pause, cancelled, remembered } = fakeModel(options.answers, options.triage ?? ["[diam]"]);
   const siteApi = options.siteApi === null ? undefined : (options.siteApi ?? fakeSiteApi({ events: [EXAMPLE.event] }));
@@ -1196,5 +1198,92 @@ describe("the community memory (#118)", () => {
     await send();
     expect(requests[0]?.memoryTool).toBeUndefined();
     expect(requests[0]?.system).not.toContain("INGATAN KOMUNITAS");
+  });
+});
+
+describe("the digest (#118)", () => {
+  const BOT = { id: IDS.bot, name: "Gogo" };
+  const digesting = (answers: FakeAnswer[] = ["tidak ada"], digestDailyLimit = 12) =>
+    setup({ config: { provider: "anthropic", digestDailyLimit }, reads: true, answers });
+  /** Members chatting among themselves, one message a minute. */
+  async function chatter(run: ReturnType<typeof digesting>, count: number, from = 0) {
+    for (let i = 0; i < count; i++) {
+      await run.send({ content: `obrolan ${from + i}: nanti malam mabar di voice ya`, mention: false, author: { id: i % 2 ? IDS.author : IDS.other } });
+      run.advance(60_000);
+    }
+  }
+
+  it("reads a channel once enough messages came, without who wrote them, and keeps what the model saves as a member's", async () => {
+    const run = digesting([{ text: "", edits: [{ action: "save", text: "Anak-anak sering mabar di voice malam hari.", topic: "kebiasaan" }] }]);
+    await chatter(run, DIGEST_BATCH - 1);
+    expect(await run.chat.digest(BOT)).toBe(0);
+    await chatter(run, 1, DIGEST_BATCH - 1);
+    expect(await run.chat.digest(BOT)).toBe(1);
+    const request = run.requests[0];
+    expect(request).toMatchObject({ digest: true, memoryTool: true });
+    expect(request?.turns).toHaveLength(1);
+    expect(request?.turns[0]?.text).toContain("obrolan 0: nanti malam mabar di voice ya");
+    expect(request?.turns[0]?.text).not.toMatch(/dari="(?!kamu)/);
+    expect(request?.system).toContain("Tugas sekarang: tidak ada pesan yang perlu dijawab.");
+    expect(run.store.facts()).toEqual([expect.objectContaining({ text: "Anak-anak sering mabar di voice malam hari.", source: "member" })]);
+    // Nothing new since: nothing to read.
+    expect(await run.chat.digest(BOT)).toBe(0);
+    expect(run.requests).toHaveLength(1);
+  });
+
+  it("shares the answers' cached start: the same instructions, knowledge and memory", async () => {
+    const run = digesting(["tidak ada", "Halo!"]);
+    await chatter(run, DIGEST_BATCH);
+    await run.chat.digest(BOT);
+    await run.send({ content: `<@${IDS.bot}> halo` });
+    const [digest, answer] = run.requests;
+    expect(digest?.remembered).toBe(answer?.remembered);
+    expect(digest?.system.slice(0, digest.remembered)).toBe(answer?.system.slice(0, answer.remembered));
+  });
+
+  it("reads fewer messages once they get old, but not too few", async () => {
+    const run = digesting();
+    await chatter(run, DIGEST_MIN - 1);
+    run.advance(DIGEST_AGE_MS);
+    expect(await run.chat.digest(BOT)).toBe(0);
+    await chatter(run, 1, DIGEST_MIN - 1);
+    expect(await run.chat.digest(BOT)).toBe(1);
+  });
+
+  it("stays within its daily cap, and is off at 0 and on another provider", async () => {
+    const capped = digesting(["tidak ada"], 1);
+    await chatter(capped, DIGEST_BATCH);
+    expect(await capped.chat.digest(BOT)).toBe(1);
+    await chatter(capped, DIGEST_BATCH, DIGEST_BATCH);
+    expect(await capped.chat.digest(BOT)).toBe(0);
+
+    const off = digesting(["tidak ada"], 0);
+    await chatter(off, DIGEST_BATCH);
+    expect(await off.chat.digest(BOT)).toBe(0);
+
+    const gemini = setup({ config: { digestDailyLimit: 12 }, reads: true });
+    await chatter(gemini, DIGEST_BATCH);
+    expect(await gemini.chat.digest(BOT)).toBe(0);
+  });
+
+  it("remembers how far it read and the day's count across a restart", async () => {
+    const run = digesting(["tidak ada"], 2);
+    await chatter(run, DIGEST_BATCH);
+    expect(await run.chat.digest(BOT)).toBe(1);
+    // A new chat on the same store, with the same messages read again from Discord.
+    const again = setup({ config: { provider: "anthropic", digestDailyLimit: 2 }, reads: true, answers: ["tidak ada"], store: run.store });
+    again.advance(run.now() - again.now());
+    for (let i = 0; i < DIGEST_BATCH; i++) await again.send({ content: `obrolan ${i}: nanti malam mabar di voice ya`, mention: false, at: SERVER_TIME + i * 60_000, author: { id: i % 2 ? IDS.author : IDS.other } });
+    expect(await again.chat.digest(BOT)).toBe(0);
+    expect(again.requests).toEqual([]);
+    expect(run.store.mark(`digest:count:${quotaDay(run.now(), WIB)}`, run.now())).toBe(1);
+  });
+
+  it("logs a failure and stops, resting after a quota error", async () => {
+    const run = digesting([new ModelError("quota", "spent", { retryAfterMs: 60_000 })]);
+    await chatter(run, DIGEST_BATCH);
+    expect(await run.chat.digest(BOT)).toBe(0);
+    expect(run.entries().some((entry) => entry.msg === "the model did not digest a channel")).toBe(true);
+    expect(run.chat.status().restingUntil).toBeDefined();
   });
 });

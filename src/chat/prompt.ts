@@ -30,6 +30,8 @@ export interface ModelRequest {
   remembered?: number;
   /** The memory tool, `update_memory` (#118): as `noteTool`, offered when true, present but closed when false. */
   memoryTool?: boolean;
+  /** A digest (#118): no one to answer, no thinking, and no answer after the tool's round. */
+  digest?: boolean;
 }
 
 export interface Turn {
@@ -190,6 +192,28 @@ export function buildRequest(input: PromptInput): ModelRequest {
     stable: stable.length,
     ...(input.memory ? { noteTool: input.memory.tool } : {}),
     ...(input.community ? { remembered: remembered.length, memoryTool: input.community.tool } : {}),
+  };
+}
+
+/**
+ * The digest request (#118): the same instructions, knowledge and community memory as an
+ * answer, so they're read from the cache, then a channel's last messages without who wrote
+ * them, for the model to keep any lasting community fact with its memory tool.
+ */
+export function buildDigest(input: Omit<PromptInput, "history" | "asker" | "question" | "community"> & { facts: readonly CommunityFact[]; messages: readonly Said[] }): ModelRequest {
+  const stable = stableInstructions({ ...input, history: [], asker: "", question: "", community: { facts: input.facts, tool: true } });
+  const remembered = `${stable}\n\n${communityLines(input.facts)}`;
+  const today = new Date(input.now + 7 * 60 * 60_000).toISOString().slice(0, 10);
+  const task = `Tugas sekarang: tidak ada pesan yang perlu dijawab. Baca obrolan di channel chat di bawah, tanpa nama penulisnya, dan simpan dengan update_memory fakta tentang komunitas yang bertahan lama dan berguna nanti, mengikuti bagian "Ingatan komunitas". Kebanyakan obrolan tidak berisi fakta seperti itu; kalau tidak ada, jangan simpan apa pun. Paling banyak tiga fakta. Kalau ada fakta di INGATAN KOMUNITAS yang ternyata keliru atau berubah, perbarui. Hari ini ${formatDays(today, today)}.`;
+  const lines = input.messages.map(({ speaker, text, at }) => fence("pesan", text, { jam: formatTime(at), ...(speaker === undefined ? { dari: "kamu" } : {}) }));
+  return {
+    system: `${remembered}\n\n${task}`,
+    turns: [{ role: "user", text: `${lines.join("\n")}\n(Simpan fakta komunitas yang bertahan lama dari obrolan ini, kalau ada.)` }],
+    stable: stable.length,
+    remembered: remembered.length,
+    ...(input.memory ? { noteTool: false } : {}),
+    memoryTool: true,
+    digest: true,
   };
 }
 
