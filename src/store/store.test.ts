@@ -404,3 +404,22 @@ describe("community facts (#118)", () => {
     store.close();
   });
 });
+
+describe("chat marks", () => {
+  it("counts, sets and forgets marks, which expire", () => {
+    const store = openStore(":memory:");
+    expect(store.mark("a", 0)).toBeUndefined();
+    expect(store.addMark("a", 1, 100, 0)).toBe(1);
+    expect(store.addMark("a", 2, 200, 50)).toBe(3);
+    expect(store.mark("a", 150)).toBe(3);
+    // Expired, a counter starts again.
+    expect(store.addMark("a", 1, 400, 300)).toBe(1);
+    store.setMark("b", 7, 100);
+    expect(store.mark("b", 99)).toBe(7);
+    expect(store.mark("b", 100)).toBeUndefined();
+    expect(store.purgeMarks(100)).toBe(1);
+    store.deleteMark("a");
+    expect(store.mark("a", 0)).toBeUndefined();
+    store.close();
+  });
+});

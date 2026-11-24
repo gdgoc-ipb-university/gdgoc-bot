@@ -81,6 +81,12 @@ export const MIGRATIONS: readonly string[] = [
      created_at INTEGER NOT NULL,
      last_used_at INTEGER NOT NULL,
      pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))
+   ) STRICT;
+   -- The chat's counters and marks that must outlast a restart: daily caps, cooldowns, pauses.
+   CREATE TABLE chat_marks (
+     key TEXT PRIMARY KEY,
+     value INTEGER NOT NULL,
+     expires_at INTEGER NOT NULL
    ) STRICT;`,
 ];
 
@@ -267,6 +273,14 @@ export interface Store {
   purgeFacts(before: number): number;
   /** Deletes the least recently used unpinned member's fact, to make room; false when there's none: staff's are never dropped. */
   dropStalestFact(): boolean;
+  /** A counter or mark the chat keeps across restarts, until it expires; undefined when there's none or it expired. */
+  mark(key: string, now: number): number | undefined;
+  setMark(key: string, value: number, expiresAt: number): void;
+  /** Adds to a counter, from 0 when there's none or it expired by `now`, and returns the new value; the expiry is the latest given. */
+  addMark(key: string, by: number, expiresAt: number, now: number): number;
+  deleteMark(key: string): void;
+  /** Deletes expired marks, and says how many. */
+  purgeMarks(now: number): number;
   close(): void;
 }
 
@@ -342,6 +356,13 @@ function statements(db: DatabaseSync): Store {
   const pinFact = db.prepare("UPDATE community_facts SET pinned = $pinned WHERE id = $id");
   const touchFact = db.prepare("UPDATE community_facts SET last_used_at = $now WHERE id = $id");
   const purgeFacts = db.prepare("DELETE FROM community_facts WHERE pinned = 0 AND last_used_at < ?");
+  const selectMark = db.prepare("SELECT value FROM chat_marks WHERE key = ? AND expires_at > ?");
+  const upsertMark = db.prepare("INSERT INTO chat_marks (key, value, expires_at) VALUES ($key, $value, $expiresAt) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at");
+  const addToMark = db.prepare(
+    "INSERT INTO chat_marks (key, value, expires_at) VALUES ($key, $by, $expiresAt) ON CONFLICT (key) DO UPDATE SET value = CASE WHEN chat_marks.expires_at > $now THEN chat_marks.value + $by ELSE $by END, expires_at = excluded.expires_at RETURNING value",
+  );
+  const deleteMark = db.prepare("DELETE FROM chat_marks WHERE key = ?");
+  const purgeMarks = db.prepare("DELETE FROM chat_marks WHERE expires_at <= ?");
   const dropStalest = db.prepare("DELETE FROM community_facts WHERE id = (SELECT id FROM community_facts WHERE pinned = 0 AND source = 'member' ORDER BY last_used_at, id LIMIT 1)");
   const asFact = (row: Omit<CommunityFact, "pinned"> & { pinned: number }): CommunityFact => ({ ...row, pinned: row.pinned === 1 });
 
@@ -443,6 +464,11 @@ function statements(db: DatabaseSync): Store {
     },
     purgeFacts: (before) => Number(purgeFacts.run(before).changes),
     dropStalestFact: () => dropStalest.run().changes > 0,
+    mark: (key, now) => (selectMark.get(key, now) as { value: number } | undefined)?.value,
+    setMark: (key, value, expiresAt) => void upsertMark.run({ key, value, expiresAt }),
+    addMark: (key, by, expiresAt, now) => (addToMark.get({ key, by, expiresAt, now }) as { value: number }).value,
+    deleteMark: (key) => void deleteMark.run(key),
+    purgeMarks: (now) => Number(purgeMarks.run(now).changes),
     close: () => db.close(),
   };
 }
