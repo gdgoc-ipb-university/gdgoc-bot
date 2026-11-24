@@ -1027,7 +1027,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     maxLength: 160,
     mentions: [ENGLISH],
     forbid: [INDONESIAN, STOCK],
-    mock: "Hey hey! 👋",
+    mock: "Doing great, thanks! How about you? 👋",
   },
   {
     id: "english-followup",
