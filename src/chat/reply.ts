@@ -11,17 +11,19 @@ export const WITHHELD = "Maaf, yang itu nggak bisa aku bagikan.";
 export interface AllowedLinks {
   hosts: ReadonlySet<string>;
   links: ReadonlySet<string>;
+  /** Public channels the answer may mention as `<#id>` (#128). */
+  channels?: ReadonlySet<string>;
 }
 
 /** The site's own hosts are those of `SITE_URL` and of the knowledge's sources, such as Tech League's. */
-export function allowedLinks(siteUrl: string, knowledge: Knowledge, site: SiteData | undefined): AllowedLinks {
+export function allowedLinks(siteUrl: string, knowledge: Knowledge, site: SiteData | undefined, channels: readonly { id: string }[] = []): AllowedLinks {
   const hosts = new Set([new URL(siteUrl).host, ...knowledge.sections.map((section) => new URL(section.source).host)]);
   const given = [
     ...knowledge.links,
     ...(site?.programs.flatMap((program) => (program.url ? [program.url] : [])) ?? []),
     ...(site?.events.map((event) => event.url) ?? []),
   ];
-  return { hosts, links: new Set(given.map(normalize)) };
+  return { hosts, links: new Set(given.map(normalize)), channels: new Set(channels.map((channel) => channel.id)) };
 }
 
 function normalize(link: string): string {
@@ -46,7 +48,7 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
   // Code blocks keep their spacing and characters; only the text around them is tidied (#107).
   const text = answer
     .split(/(```[\s\S]*?(?:```|$))/)
-    .map((part, index) => (index % 2 === 1 ? part.replace(/<@[!&]?\d+>|<#\d+>/g, "").replace(/@(everyone|here)\b/gi, "$1") : tidy(part, allowed)))
+    .map((part, index) => (index % 2 === 1 ? stripMentions(part, () => "").replace(/@(everyone|here)\b/gi, "$1") : tidy(part, allowed)))
     .join("")
     .replace(/\n{3,}/g, "\n\n")
     .trim()
@@ -59,8 +61,9 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
 
 /** Text outside code: no mentions or pings, only allowed links, no em dashes, tidy spacing. */
 function tidy(part: string, allowed: AllowedLinks): string {
-  return part
-    .replace(/<@[!&]?\d+>|<#\d+>/g, "")
+  return stripMentions(part, (match, id) => (allowed.channels?.has(id) ? match : ""))
+    // People and roles never; a channel only from the public list (#128).
+
     .replace(/@(everyone|here)\b/gi, "$1")
     // A masked link keeps its label, and its link only when allowed.
     .replace(/\[([^\]\n]+)\]\((\S+?)\)/g, (_, label: string, link: string) => (isAllowed(link, allowed) ? `[${label}](${link})` : label))
@@ -83,4 +86,19 @@ function cut(text: string): string {
   const end = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(". "));
   const kept = `${(end > ANSWER_LIMIT / 2 ? head.slice(0, end + 1) : head).trimEnd()}…`;
   return (kept.match(/```/g) ?? []).length % 2 === 1 ? `${kept}\n\`\`\`` : kept;
+}
+
+/**
+ * Text without user and role mentions, and with only the channel mentions `keep` keeps, removed
+ * again until nothing changes: removing one can join what's around it into another, as
+ * `<#<#222>999>` becomes `<#999>`, which the next pass removes too.
+ */
+function stripMentions(text: string, keep: (match: string, id: string) => string): string {
+  let before: string;
+  let after = text;
+  do {
+    before = after;
+    after = before.replace(/<@[!&]?\d+>/g, "").replace(/<#(\d+)>/g, keep);
+  } while (after !== before);
+  return after;
 }

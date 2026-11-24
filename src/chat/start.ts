@@ -12,6 +12,7 @@ import { createIncidentPoster } from "../incident.ts";
 import { createGemini, type ChatModel } from "./gemini.ts";
 import { createOpenRouter } from "./openrouter.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
+import { publicChannels, readChannelNotes, type PublicChannel } from "./channels.ts";
 
 /** How often exchanges older than a day are deleted from the store. */
 export const PURGE_INTERVAL_MS = 10 * 60_000;
@@ -71,7 +72,32 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   if (alerting && !options.incidentWebhookUrl) log.info("the chat's incident alerts are off: INCIDENT_WEBHOOK_URL isn't set");
   const model = options.model ?? createChatModel(config, watch);
   const factChanged = createMemoryLog(client, config.memoryLogChannelId, log);
-  const chat = createChat({ ...options, store, model, knowledge, factChanged });
+  // The server's public channels (#128): read once connected, then kept current; never a channel @everyone can't view.
+  const notes = await readChannelNotes().catch((error: unknown) => {
+    log.warn("could not read the channel descriptions, so channels without a topic have none", { error });
+    return {};
+  });
+  let channels: readonly PublicChannel[] = [];
+  const readChannels = () => {
+    const guild = client.guilds.cache.get(options.guildId);
+    if (!guild) return;
+    channels = publicChannels(guild, notes);
+    log.debug("chat read the public channels", { channels: channels.length });
+  };
+  const channelChanged = (channel: ClientEvents[Events.ChannelDelete][0]) => {
+    if (!channel.isDMBased() && channel.guildId === options.guildId) readChannels();
+  };
+  const channelUpdated = (...[, channel]: ClientEvents[Events.ChannelUpdate]) => channelChanged(channel);
+  // What @everyone may view changes with its role's permissions too.
+  const roleUpdated = (...[, role]: ClientEvents[Events.GuildRoleUpdate]) => {
+    if (role.guild.id === options.guildId && role.id === role.guild.roles.everyone.id) readChannels();
+  };
+  client.once(Events.ClientReady, readChannels);
+  client.on(Events.ChannelCreate, channelChanged);
+  client.on(Events.ChannelUpdate, channelUpdated);
+  client.on(Events.ChannelDelete, channelChanged);
+  client.on(Events.GuildRoleUpdate, roleUpdated);
+  const chat = createChat({ ...options, store, model, knowledge, factChanged, channels: () => channels });
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
   // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
@@ -130,6 +156,11 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       clearInterval(timer);
       clearInterval(sweep);
       client.off(Events.ClientReady, sweepNow);
+      client.off(Events.ClientReady, readChannels);
+      client.off(Events.ChannelCreate, channelChanged);
+      client.off(Events.ChannelUpdate, channelUpdated);
+      client.off(Events.ChannelDelete, channelChanged);
+      client.off(Events.GuildRoleUpdate, roleUpdated);
       client.off(Events.MessageCreate, listener);
       client.off(Events.TypingStart, typing);
       client.off(Events.MessageUpdate, edited);

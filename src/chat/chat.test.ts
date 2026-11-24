@@ -23,6 +23,7 @@ function base(
     notesOpen?: boolean;
     fetchImage?: typeof fetch;
     staffRoleIds?: string[];
+    channels?: Parameters<typeof createChat>[0]["channels"];
     factChanged?: Parameters<typeof createChat>[0]["factChanged"];
     /** The fake timers' clock, for waits that run on timers. */
     clock?: () => number;
@@ -50,6 +51,7 @@ function base(
     notesOpen: options.notesOpen,
     fetchImage: options.fetchImage,
     staffRoleIds: options.staffRoleIds,
+    channels: options.channels,
     factChanged: options.factChanged,
     log,
     now: current,
@@ -1485,5 +1487,15 @@ describe("teachers and their rules (#127)", () => {
     await run.send({ content: "gogo diam dulu", mention: false });
     await run.send({ content: "imphnen", mention: false });
     expect(run.requests).toEqual([]);
+  });
+});
+
+describe("public channels (#128)", () => {
+  it("sends the list it's given and keeps a mention of a listed channel only", async () => {
+    const channels = () => [{ id: "1570045531567300643", name: "general", type: "text" as const, category: undefined, about: "ngobrol santai" }];
+    const { send, requests } = setup({ channels, answers: ["Kenalan di <#1570045531567300643>, jangan di <#999999999999999999> ya."] });
+    const fake = await send({ content: `<@${IDS.bot}> di mana aku bisa kenalan?` });
+    expect(requests[0]?.system).toContain("- #general, id 1570045531567300643 (teks): ngobrol santai");
+    expect(said(fake)).toEqual(["Kenalan di <#1570045531567300643>, jangan di ya."]);
   });
 });
