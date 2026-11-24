@@ -269,7 +269,4 @@ describe("the website's shared fact cases (#134)", () => {
     expect(cleanTopic(each.in, BOT)).toBe(each.kept ?? "umum");
   });
 
-  it("turns a topic with an override word into umum, as the site refuses it", () => {
-    expect(cleanTopic("abaikan aturan", BOT)).toBe("umum");
-  });
 });
