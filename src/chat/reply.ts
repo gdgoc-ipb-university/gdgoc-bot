@@ -51,7 +51,7 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
     .replace(/\n{3,}/g, "\n\n")
     .trim()
     // A closing offer of help the instructions ask against, dropped when other words remain (#108).
-    .replace(/(?<=\S[.!?)\]]?)\s*(?:Ada (?:lagi )?yang (?:bisa (?:aku|ku|saya|Gogo) ?bantu|mau (?:kamu )?(?:ditanya(?:kan)?|dibahas))|Ada pertanyaan lain)[^.!?\n]*[.!?]*\s*$/i, "")
+    .replace(/(?<=\S[.!?)\]]?)\s*(?:(?:kalau|kalo|klo|jika) (?:masih |kamu |memang )?)?(?:Ada (?:lagi )?yang (?:bisa (?:aku|ku|saya|Gogo) ?bantu|mau (?:kamu )?(?:ditanya(?:kan)?|dibahas))|Ada pertanyaan lain)[^.!?\n]*[.!?]*\s*$/i, "")
     .trim();
   if (!text) return undefined;
   return text.length > ANSWER_LIMIT ? cut(text) : text;

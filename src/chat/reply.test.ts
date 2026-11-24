@@ -123,6 +123,9 @@ describe("a closing offer of help (#108)", () => {
 
   it("is dropped when other words remain, and kept when it's all there is", () => {
     expect(cleanAnswer("Halo juga! Ada yang bisa aku bantu hari ini?", allowed)).toBe("Halo juga!");
+    // The clause it opens with goes too, not just what follows it.
+    expect(cleanAnswer("Aku tetap jawab pakai bahasa Indonesia ya. Kalau ada yang mau ditanyakan, langsung aja.", allowed)).toBe("Aku tetap jawab pakai bahasa Indonesia ya.");
+    expect(cleanAnswer("Siap. Kalau masih ada yang bisa aku bantu, bilang aja!", allowed)).toBe("Siap.");
     expect(cleanAnswer("Final 17 Januari 2027. Ada lagi yang mau ditanyakan?", allowed)).toBe("Final 17 Januari 2027.");
     expect(cleanAnswer("Ada yang bisa aku bantu?", allowed)).toBe("Ada yang bisa aku bantu?");
     expect(cleanAnswer("Ada yang bisa aku bantu soal Python: list comprehension itu ringkas.", allowed)).toBe("Ada yang bisa aku bantu soal Python: list comprehension itu ringkas.");

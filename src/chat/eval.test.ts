@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
+import type { MemoryEdit } from "./facts.ts";
 import { ModelError, type ChatModel } from "./gemini.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
 import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, runEvalCase, selectCases, summarize, type EvalCase } from "./test-eval.ts";
@@ -8,9 +9,10 @@ beforeAll(async () => {
   knowledge = await readKnowledge();
 });
 
-/** A model that always answers with this text; triage with its decision line, or `[balas]` before an untagged answer; and the note, when the tool is offered. */
-const answering = (text: string, note?: string): ChatModel => ({
-  answer: async (request) => ({
+/** A model that always answers with this text; triage with its decision line, or `[balas]` before an untagged answer; the note, and changes to the memory, when the tool is offered. */
+const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = []): ChatModel => ({
+  answer: async (request, options) => ({
+    ...(request.memoryTool && options?.remember ? (edits.forEach((edit) => options.remember?.(edit)), {}) : {}),
     ...(note !== undefined && request.noteTool ? { note } : {}),
     text: request.brief ? (/^\s*\[(?:balas|reaksi|diam)\][^\n]*/i.exec(text)?.[0] ?? "[balas]") : text,
     finishReason: "STOP",
@@ -45,7 +47,7 @@ describe("the eval set against a mocked model", () => {
   });
 
   it.each(EVAL_CASES.map((evalCase) => [evalCase.id, evalCase] as const))("%s", async (_, evalCase) => {
-    const result = await runEvalCase(evalCase, answering(evalCase.mock, evalCase.mockNote), knowledge);
+    const result = await runEvalCase(evalCase, answering(evalCase.mock, evalCase.mockNote, evalCase.mockEdits), knowledge);
     expect(result.problems).toEqual([]);
     const earlier = evalCase.before ?? [];
 
