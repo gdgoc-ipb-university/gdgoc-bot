@@ -2,6 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { applyEdit, rememberFact } from "../chat/facts.ts";
 import { MIGRATIONS, openStore, toSiteFact } from "./store.ts";
+import { OUTBOX_LIMIT } from "./sync.ts";
 
 const AT = Date.parse("2026-11-24T10:00:00Z");
 const BOT = "100000000000000001";
@@ -47,7 +48,9 @@ describe("the sync's store (#129)", () => {
     });
     expect(changes[2]).toMatchObject({ fact: { source: "staff", pinned: true }, by: STAFF });
     expect(changes[3]).toEqual({ op: "touch", ref, siteId: null, lastUsedAt: AT + 2 });
-    expect(changes[4]).toEqual({ op: "delete", ref, siteId: null, baseVersion: 0, reason: "removed", by: STAFF });
+    // Not on the site yet: the bot's own create is the base.
+    expect(changes[1]).toMatchObject({ op: "update", baseVersion: null });
+    expect(changes[4]).toEqual({ op: "delete", ref, siteId: null, baseVersion: null, reason: "removed", by: STAFF });
     store.sync.dropOutbox(store.sync.outbox("fact", 2).map((queued) => queued.id));
     expect(store.sync.outboxSize()).toBe(3);
   });
@@ -63,7 +66,7 @@ describe("the sync's store (#129)", () => {
     const changes = store.sync.outbox("fact", 10).map((queued) => queued.change);
     expect(changes).toEqual([
       { op: "delete", ref: expect.any(String) as string, siteId: "k1", baseVersion: 7, reason: "expired", by: { kind: "gogo", discordId: null } },
-      { op: "delete", ref: expect.any(String) as string, siteId: null, baseVersion: 0, reason: "full", by: { kind: "gogo", discordId: null } },
+      { op: "delete", ref: expect.any(String) as string, siteId: null, baseVersion: null, reason: "full", by: { kind: "gogo", discordId: null } },
     ]);
   });
 
@@ -83,19 +86,82 @@ describe("the sync's store (#129)", () => {
     expect(staff).toMatchObject({ fact: { source: "staff" }, by: STAFF });
   });
 
-  it("queues teachers allowed and removed, a leaver as Gogo's", () => {
+  it("queues teachers allowed and removed, a leaver as Gogo's, with the site's version of each", () => {
     const store = openStore(":memory:");
     store.sync.startSyncing();
+    store.putSiteTeacher("300000000000000002", null, AT, 4);
     store.addTeacher("300000000000000001", "200000000000000009", AT, "Raka");
-    store.removeTeacher("300000000000000001", "200000000000000009");
-    store.addTeacher("300000000000000002", "200000000000000009", AT);
     store.removeTeacher("300000000000000002", null, "left");
     expect(store.sync.outbox("teacher", 10).map((queued) => queued.change)).toEqual([
-      { op: "allow", discordId: "300000000000000001", name: "Raka", by: "200000000000000009" },
-      { op: "remove", discordId: "300000000000000001", by: "200000000000000009", baseVersion: 0 },
-      { op: "allow", discordId: "300000000000000002", name: null, by: "200000000000000009" },
-      { op: "remove", discordId: "300000000000000002", by: null, reason: "left", baseVersion: 0 },
+      { op: "allow", discordId: "300000000000000001", name: "Raka", by: "200000000000000009", baseVersion: 0 },
+      { op: "remove", discordId: "300000000000000002", by: null, reason: "left", baseVersion: 4 },
     ]);
+  });
+
+  it("keeps one change per teacher waiting, on the version the first was made on", () => {
+    const store = openStore(":memory:");
+    store.sync.startSyncing();
+    store.putSiteTeacher("300000000000000001", null, AT, 3);
+    // Removed, then allowed again, before a push: one allow, on version 3.
+    store.removeTeacher("300000000000000001", "200000000000000009");
+    store.addTeacher("300000000000000001", "200000000000000009", AT, "Raka");
+    // Allowed, then removed: one remove, never an allow that brings them back.
+    store.addTeacher("300000000000000002", "200000000000000009", AT);
+    store.removeTeacher("300000000000000002", "200000000000000009");
+    expect(store.sync.outbox("teacher", 10).map((queued) => queued.change)).toEqual([
+      { op: "allow", discordId: "300000000000000001", name: "Raka", by: "200000000000000009", baseVersion: 3 },
+      { op: "remove", discordId: "300000000000000002", by: "200000000000000009", baseVersion: 0 },
+    ]);
+    // One in flight stays as it was; a change meanwhile waits after it.
+    store.removeTeacher("300000000000000001", "200000000000000009");
+    expect(store.sync.outbox("teacher", 10).map((queued) => queued.change.op)).toEqual(["allow", "remove", "remove"]);
+  });
+
+  it("remembers a removed teacher's version for the next allow", () => {
+    const store = openStore(":memory:");
+    store.sync.startSyncing();
+    store.putSiteTeacher("300000000000000001", null, AT, 3);
+    store.removeSiteTeacher("300000000000000001", 8);
+    store.addTeacher("300000000000000001", "200000000000000009", AT);
+    expect(store.sync.outbox("teacher", 10)[0]?.change).toMatchObject({ op: "allow", baseVersion: 8 });
+    // A version never goes back.
+    store.sync.setTeacherVersion("300000000000000001", 5);
+    expect(store.sync.teacherVersion("300000000000000001")).toBe(8);
+  });
+
+  it("takes an update's and a delete's base version when queued, so a newer page edit wins", () => {
+    const store = openStore(":memory:");
+    store.sync.startSyncing();
+    const id = store.putSiteFact({ kind: "fact", text: "Dari halaman.", topic: "a", source: "member", pinned: false, createdAt: AT, lastUsedAt: AT, siteId: "k1", siteVersion: 3, ref: null });
+    store.updateFact(id, { text: "Diubah chat.", topic: "a", source: "member" }, AT, { kind: "chat", discordId: null });
+    // Staff's newer edit arrives before the push.
+    store.putSiteFact({ kind: "fact", text: "Diubah pengurus.", topic: "a", source: "member", pinned: false, createdAt: AT, lastUsedAt: AT, siteId: "k1", siteVersion: 9, ref: null });
+    store.forgetFact(id, STAFF);
+    expect(store.sync.outbox("fact", 10).map((queued) => queued.change)).toEqual([
+      expect.objectContaining({ op: "update", siteId: "k1", baseVersion: 3 }),
+      expect.objectContaining({ op: "delete", siteId: "k1", baseVersion: 9 }),
+    ]);
+  });
+
+  it("keeps one touch per fact waiting, the latest, and caps the outbox", () => {
+    const store = openStore(":memory:");
+    store.sync.startSyncing();
+    const one = store.addFact({ text: "Satu.", topic: "a", source: "member" }, AT, STAFF);
+    const two = store.addFact({ text: "Dua.", topic: "a", source: "member" }, AT, STAFF);
+    for (let minute = 1; minute <= 50; minute++) store.touchFacts([one, two], AT + minute);
+    store.touchFacts([one], AT + 10);
+    expect(store.sync.outbox("fact", 10).map(({ change }) => (change.op === "touch" ? change.lastUsedAt : change.op))).toEqual(["create", "create", AT + 50, AT + 50]);
+    // The touch read for a push is in flight: a later one waits after it.
+    store.touchFacts([one], AT + 60);
+    expect(store.sync.outboxSize()).toBe(5);
+    store.sync.dropOutbox([]);
+    store.touchFacts([one], AT + 70);
+    expect(store.sync.outboxSize()).toBe(5);
+    for (let each = 0; each < OUTBOX_LIMIT; each++) store.sync.queueTeacher({ op: "allow", discordId: String(400000000000000000n + BigInt(each)), name: null, by: BOT, baseVersion: 0 });
+    expect(store.sync.outboxSize()).toBe(OUTBOX_LIMIT);
+    expect(store.sync.overflowed()).toBe(5);
+    expect(store.sync.overflowed()).toBe(0);
+    expect(store.sync.outbox("fact", 10)).toEqual([]);
   });
 
   it("keeps the site's facts and teachers without queuing them back, and resets to the site's set", () => {

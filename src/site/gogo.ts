@@ -135,6 +135,15 @@ export interface GogoSyncOptions {
   now?: () => number;
 }
 
+/** A push answers one result per change, in order; fewer or more can't be matched up, so the changes wait. */
+function oneEach<T extends { results: readonly unknown[] }>(check: Check<T>, sent: number): Check<T> {
+  return (value, path) => {
+    const answer = check(value, path);
+    if (answer.results.length !== sent) throw new ShapeError(`${path}.results`, `one result for each of the ${sent} changes`);
+    return answer;
+  };
+}
+
 export function createGogoSync({ url, key, fetch = globalThis.fetch, timeoutMs = GOGO_SYNC_TIMEOUT_MS, now = Date.now }: GogoSyncOptions): GogoSync {
   async function call<T>(name: string, init: { method: "GET" | "POST"; query?: string; body?: unknown }, check: Check<T>, conflict?: (body: unknown) => T): Promise<T> {
     const endpoint = `/bot/v1/gogo/${name}`;
@@ -184,8 +193,8 @@ export function createGogoSync({ url, key, fetch = globalThis.fetch, timeoutMs =
   return {
     changes: (since) =>
       Number.isSafeInteger(since) && since >= 0 ? call("changes", { method: "GET", query: `?since=${since}` }, changes) : Promise.reject(new RangeError("since must be a whole, non-negative version")),
-    pushFacts: (list) => call("facts", { method: "POST", body: { changes: list } }, responses.facts),
-    pushTeachers: (list) => call("teachers", { method: "POST", body: { changes: list } }, responses.teachers),
+    pushFacts: (list) => call("facts", { method: "POST", body: { changes: list } }, oneEach(responses.facts, list.length)),
+    pushTeachers: (list) => call("teachers", { method: "POST", body: { changes: list } }, oneEach(responses.teachers, list.length)),
     channels: (list) => call("channels", { method: "POST", body: { channels: list } }, responses.channels),
     activity: (days) => call("activity", { method: "POST", body: { days } }, responses.activity),
     import: (body) =>
