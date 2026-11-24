@@ -15,6 +15,10 @@ The organization is on GitHub's free plan, which gives private repositories no r
 
 The repository settings do what they can: rebase merging is off, and merged branches are deleted. If the organization moves to a paid plan, turn these rules into rulesets like gdgoc-web's "Protect main" and "Protect release", and update this section.
 
+### Where CI runs
+
+The free plan also limits Actions to 2,000 minutes a month across the organization's private repositories. CI can run on the organization's self-hosted runners on Tsukuru, the staging VM, whose minutes are not counted: `ci.yml` runs on `${{ vars.CI_RUNNER || 'ubuntu-latest' }}`, so the org variable `CI_RUNNER` set to `tsukuru` sends CI there, and deleting it (`gh variable delete CI_RUNNER --org gdgoc-ipb-university`) sends it back to GitHub's runners, for example while Tsukuru is down. The runners' setup, limits and removal are in gdgoc-web's [`deploy/ci-runner/`](https://github.com/gdgoc-ipb-university/gdgoc-web/tree/main/deploy/ci-runner) (gdgoc-web#422). A job there cannot reach the host's local services or private networks, and a test that opens a server should listen on port 0, as the health tests do. The Release workflow stays on `ubuntu-latest`: it holds a write token and runs about a dozen times a month.
+
 ## How work starts
 
 1. **Issue first.** Every change answers to an issue, opened from the bug, feature or task form. The repository is private, but the whole organization reads it: no member names, Discord usernames or ids, message contents, roster names, probation details or partner terms in issues.
