@@ -1,6 +1,9 @@
 import { DiscordAPIError, Events, RESTJSONErrorCodes, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
 import type { MemberNotes } from "../commands/memori.ts";
+import type { MemoryTeachers } from "../commands/ingatan.ts";
+import type { CommunityFacts, MemoryChange } from "./facts.ts";
+import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
 import { createAnthropic, type AnthropicWatch } from "./anthropic.ts";
@@ -9,6 +12,7 @@ import { createIncidentPoster } from "../incident.ts";
 import { createGemini, type ChatModel } from "./gemini.ts";
 import { createOpenRouter } from "./openrouter.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
+import { publicChannels, readChannelNotes, type PublicChannel } from "./channels.ts";
 
 /** How often exchanges older than a day are deleted from the store. */
 export const PURGE_INTERVAL_MS = 10 * 60_000;
@@ -33,6 +37,12 @@ export interface RunningChat {
   notes: MemberNotes | undefined;
   /** Whether the chat writes new notes: only with Anthropic, whose tool writes them. */
   keepsNotes: boolean;
+  /** The community facts, for staff's /ingatan (#118). */
+  facts: CommunityFacts;
+  /** Who may teach Gogo rules, for /ingatan izinkan, cabut and siapa (#127). */
+  teachers: MemoryTeachers;
+  /** Posts a change to the memory log channel, when `MEMORY_LOG_CHANNEL_ID` is set; /ingatan's say which staff member. */
+  memoryLog: ((change: MemoryChange, staffId?: string) => void) | undefined;
   stop(): void;
 }
 
@@ -61,7 +71,33 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   const watch = alerting ? createAnthropicAlerts({ post: createIncidentPoster(options.incidentWebhookUrl, log, options.fetch), log }) : undefined;
   if (alerting && !options.incidentWebhookUrl) log.info("the chat's incident alerts are off: INCIDENT_WEBHOOK_URL isn't set");
   const model = options.model ?? createChatModel(config, watch);
-  const chat = createChat({ ...options, store, model, knowledge });
+  const factChanged = createMemoryLog(client, config.memoryLogChannelId, log);
+  // The server's public channels (#128): read once connected, then kept current; never a channel @everyone can't view.
+  const notes = await readChannelNotes().catch((error: unknown) => {
+    log.warn("could not read the channel descriptions, so channels without a topic have none", { error });
+    return {};
+  });
+  let channels: readonly PublicChannel[] = [];
+  const readChannels = () => {
+    const guild = client.guilds.cache.get(options.guildId);
+    if (!guild) return;
+    channels = publicChannels(guild, notes);
+    log.debug("chat read the public channels", { channels: channels.length });
+  };
+  const channelChanged = (channel: ClientEvents[Events.ChannelDelete][0]) => {
+    if (!channel.isDMBased() && channel.guildId === options.guildId) readChannels();
+  };
+  const channelUpdated = (...[, channel]: ClientEvents[Events.ChannelUpdate]) => channelChanged(channel);
+  // What @everyone may view changes with its role's permissions too.
+  const roleUpdated = (...[, role]: ClientEvents[Events.GuildRoleUpdate]) => {
+    if (role.guild.id === options.guildId && role.id === role.guild.roles.everyone.id) readChannels();
+  };
+  client.once(Events.ClientReady, readChannels);
+  client.on(Events.ChannelCreate, channelChanged);
+  client.on(Events.ChannelUpdate, channelUpdated);
+  client.on(Events.ChannelDelete, channelChanged);
+  client.on(Events.GuildRoleUpdate, roleUpdated);
+  const chat = createChat({ ...options, store, model, knowledge, factChanged, channels: () => channels });
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
   // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
@@ -79,7 +115,14 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     client.on(Events.MessageBulkDelete, purged);
   }
   chat.purge();
-  const timer = setInterval(() => chat.purge(), PURGE_INTERVAL_MS);
+  // The digest rides the purge's timer, so channels are read before their messages age out (#118).
+  const timer = setInterval(() => {
+    chat.purge();
+    // The members Discord has cached, whom a fact may not name.
+    const members = client.guilds.cache.get(options.guildId)?.members.cache;
+    const names = members ? [...members.values()].flatMap((member) => [member.nickname, member.user.globalName, member.user.username].filter((name): name is string => Boolean(name))) : [];
+    void chat.digest(client.user ? { id: client.user.id, name: client.user.displayName, names } : undefined);
+  }, PURGE_INTERVAL_MS);
   timer.unref();
   // A member who leaves the server takes their note with them, within a day: checked once connected, then daily.
   // The privileged Server Members intent stays off, so Discord sends no leave event.
@@ -96,17 +139,28 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     dms: config.dms,
     dailyLimit: config.dailyLimit,
     incidentAlerts: alerting && options.incidentWebhookUrl !== undefined,
+    communityMemory: config.provider === "anthropic",
+    digestDailyLimit: config.provider === "anthropic" && options.reads ? config.digestDailyLimit : 0,
+    memoryLog: config.memoryLogChannelId !== undefined,
   });
 
   return {
     status: () => chat.status(),
     notes: config.provider === "anthropic" || store.noteOwners().length > 0 ? chat.notes : undefined,
     keepsNotes: config.provider === "anthropic",
+    facts: chat.facts,
+    teachers: store,
+    memoryLog: factChanged,
     stop() {
       chat.stop();
       clearInterval(timer);
       clearInterval(sweep);
       client.off(Events.ClientReady, sweepNow);
+      client.off(Events.ClientReady, readChannels);
+      client.off(Events.ChannelCreate, channelChanged);
+      client.off(Events.ChannelUpdate, channelUpdated);
+      client.off(Events.ChannelDelete, channelChanged);
+      client.off(Events.GuildRoleUpdate, roleUpdated);
       client.off(Events.MessageCreate, listener);
       client.off(Events.TypingStart, typing);
       client.off(Events.MessageUpdate, edited);
@@ -114,6 +168,29 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       client.off(Events.MessageBulkDelete, purged);
       store.close();
     },
+  };
+}
+
+/** What a change to the community memory reads as in the memory log channel (#118): the chat's never says who caused it; staff's says which staff member. */
+export function memoryLogLine({ action, fact }: MemoryChange, staffId?: string): string {
+  const verb = { save: "menyimpan", update: "memperbarui", forget: "menghapus", trust: "memercayai", pin: "menyematkan", unpin: "melepas sematan" }[action];
+  const from = fact.source === "staff" ? "pengurus" : "member";
+  return `${staffId ? `<@${staffId}>` : "Gogo"} ${verb} ingatan #${fact.id} [${fact.topic}] (dari ${from}): ${fact.text.replaceAll("`", "'")}`;
+}
+
+/** Posts each change to `MEMORY_LOG_CHANNEL_ID`, pinging no one; unset, nothing. A failure is only logged. */
+function createMemoryLog(client: Client, channelId: string | undefined, log: StartChatOptions["log"]) {
+  if (!channelId) return undefined;
+  return (change: MemoryChange, staffId?: string) => {
+    void (async () => {
+      try {
+        if (!client.isReady()) return;
+        const channel = await sendableChannel(client, channelId);
+        await channel.send({ content: memoryLogLine(change, staffId), allowedMentions: NO_PINGS });
+      } catch (error) {
+        log.error("could not post to the memory log channel", { channelId, error });
+      }
+    })();
   };
 }
 
@@ -136,20 +213,38 @@ export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" |
 }
 
 /** Deletes the notes of members no longer in the server, asking Discord, not the cache; a failure to ask leaves the note for the next day. */
-export async function sweepLeavers(client: Pick<Client, "guilds">, guildId: string, store: Pick<Store, "noteOwners" | "deleteMemberNote">, log: StartChatOptions["log"]): Promise<number> {
+export async function sweepLeavers(
+  client: Pick<Client, "guilds">,
+  guildId: string,
+  store: Pick<Store, "noteOwners" | "deleteMemberNote" | "teachers" | "removeTeacher">,
+  log: StartChatOptions["log"],
+): Promise<number> {
   const guild = client.guilds.cache.get(guildId);
   if (!guild) return 0;
-  let deleted = 0;
-  for (const userId of store.noteOwners()) {
+  /** Whether Discord says they left; a failure to ask leaves them for the next day. */
+  const left = async (userId: string) => {
     try {
       // Forced, so a member who left isn't found in the cache.
       await guild.members.fetch({ user: userId, force: true });
+      return false;
     } catch (error) {
-      if (!(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember)) continue;
-      store.deleteMemberNote(userId);
-      deleted++;
+      return error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember;
     }
+  };
+  let deleted = 0;
+  for (const userId of store.noteOwners()) {
+    if (!(await left(userId))) continue;
+    store.deleteMemberNote(userId);
+    deleted++;
+  }
+  // A teacher who left stops being one (#127); the rules they taught stay until staff delete them.
+  let teachers = 0;
+  for (const { userId } of store.teachers()) {
+    if (!(await left(userId))) continue;
+    store.removeTeacher(userId);
+    teachers++;
   }
   if (deleted > 0) log.info("member notes deleted for members who left", { deleted });
-  return deleted;
+  if (teachers > 0) log.info("memory teachers removed for members who left", { teachers });
+  return deleted + teachers;
 }

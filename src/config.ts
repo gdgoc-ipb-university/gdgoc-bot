@@ -103,6 +103,18 @@ export interface ChatConfig {
    * `dailyLimit`. 0 answers only mentions, replies and DMs.
    */
   triageDailyLimit: number;
+  /**
+   * Digests per WIB day (#118): a request that reads a chat channel's last messages, with no
+   * one to answer, to learn community facts before they age out. 0 learns only while answering.
+   */
+  digestDailyLimit?: number;
+  /**
+   * Chime-ins per quota day (#119): answers or emoji in a conversation nobody called the bot
+   * into, apart from the triage cap and within `dailyLimit`. 0 joins only conversations with it.
+   */
+  chimeDailyLimit?: number;
+  /** A staff-only channel where each change the chat makes to the community memory is posted (#118); unset, only logged. */
+  memoryLogChannelId?: string | undefined;
 }
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
@@ -139,6 +151,10 @@ export const DEFAULT_CHAT_USER_DAILY_LIMIT = 20;
  * a day (#92). On the free providers each would spend the free quota, so none by default.
  */
 export const DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT = 1_000;
+/** Digests a WIB day with Anthropic (#118): two an hour at most across the chat channels, about half a US cent a day. */
+export const DEFAULT_DIGEST_DAILY_LIMIT = 12;
+/** Chime-ins a WIB day with Anthropic (#119): about three US cents a day at most. */
+export const DEFAULT_CHIME_DAILY_LIMIT = 30;
 
 /**
  * Whether OpenRouter answers it free of charge: a `:free` model, or the router to them. A
@@ -322,6 +338,17 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (!Number.isInteger(triageDailyLimit) || triageDailyLimit < 0 || triageDailyLimit > 10_000) {
     problems.push("CHAT_TRIAGE_DAILY_LIMIT is not a whole number from 0 to 10000");
   }
+  const digestLimit = optional("CHAT_DIGEST_DAILY_LIMIT");
+  const digestDailyLimit = digestLimit !== undefined ? Number(digestLimit) : provider === "anthropic" ? DEFAULT_DIGEST_DAILY_LIMIT : 0;
+  if (!Number.isInteger(digestDailyLimit) || digestDailyLimit < 0 || digestDailyLimit > 1_000) {
+    problems.push("CHAT_DIGEST_DAILY_LIMIT is not a whole number from 0 to 1000");
+  }
+  const chimeLimit = optional("CHAT_CHIME_DAILY_LIMIT");
+  const chimeDailyLimit = chimeLimit !== undefined ? Number(chimeLimit) : provider === "anthropic" ? DEFAULT_CHIME_DAILY_LIMIT : 0;
+  if (!Number.isInteger(chimeDailyLimit) || chimeDailyLimit < 0 || chimeDailyLimit > 1_000) {
+    problems.push("CHAT_CHIME_DAILY_LIMIT is not a whole number from 0 to 1000");
+  }
+  const memoryLogChannelId = snowflake("MEMORY_LOG_CHANNEL_ID", optional("MEMORY_LOG_CHANNEL_ID"));
   const chatWanted = chatChannelIds.length > 0 || dmSwitch === "true";
   const { key: apiKey, name: keyName } = {
     openrouter: { key: openRouterApiKey, name: "OPENROUTER_API_KEY" },
@@ -361,6 +388,9 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             dailyLimit,
             userDailyLimit,
             triageDailyLimit,
+            digestDailyLimit,
+            chimeDailyLimit,
+            memoryLogChannelId,
           }
         : undefined,
   };

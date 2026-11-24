@@ -1,7 +1,8 @@
 import { ChannelType, type Message, type MessageReplyOptions } from "discord.js";
 import { vi } from "vitest";
 import type { ChatConfig } from "../config.ts";
-import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
+import type { MemoryEdit } from "./facts.ts";
+import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
 
@@ -79,6 +80,8 @@ export interface FakeMessageOptions {
   embeds?: object[];
   /** The media of the message it replies to. */
   replyToAttachments?: object[];
+  /** The writer's roles, for `STAFF_ROLE_IDS` (#118). */
+  memberRoles?: string[];
   /** Roles it mentions, such as the bot's own managed role. */
   roles?: { id: string; tags?: { botId?: string } }[];
 }
@@ -121,7 +124,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     system: false,
     webhookId: options.webhookId ?? null,
     author: { id: authorId, bot: options.author?.bot ?? false, username: "budi_test", globalName: names.globalName },
-    member: options.dm ? null : { nickname: names.nickname, permissions: { has: () => options.staff ?? false } },
+    member: options.dm ? null : { nickname: names.nickname, permissions: { has: () => options.staff ?? false }, roles: { cache: new Map((options.memberRoles ?? []).map((id) => [id, {}])) } },
     // Members the bot has seen, as discord.js caches them from their messages.
     guild: options.dm ? null : { members: { cache: new Map(Object.entries(MEMBERS).map(([id, member]) => [id, { nickname: member.nickname, user: { globalName: member.globalName } }])), fetch: fetchMember } },
     channelId,
@@ -159,7 +162,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
   return { message: message as unknown as Message, raw: message, replies, reactions, channel };
 }
 
-export type FakeAnswer = string | Error | { text: string; finishReason?: string; note?: string; requests?: number };
+export type FakeAnswer = string | Error | { text: string; finishReason?: string; note?: string; requests?: number; edits?: MemoryEdit[] };
 
 /**
  * A model that answers with the next text, or the last one again, or fails with an error.
@@ -171,7 +174,9 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
   /** While set, requests wait for it, and one whose signal aborts meanwhile fails, as the SDK's does. */
   let gate: Promise<void> | undefined;
   const cancelled = { count: 0 };
-  const answer = vi.fn(async (request: ModelRequest, options?: { signal?: AbortSignal }): Promise<ModelAnswer> => {
+  /** What the chat said back to each change to the community memory (#118). */
+  const remembered: string[] = [];
+  const answer = vi.fn(async (request: ModelRequest, options?: AnswerOptions): Promise<ModelAnswer> => {
     const [sent, script] = request.brief ? [triages, triage] : [requests, answers];
     sent.push(request);
     const waiting = gate;
@@ -186,7 +191,8 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     }
     const next = script[Math.min(sent.length, script.length) - 1] ?? "";
     if (next instanceof Error) throw next;
-    const { text, finishReason = "STOP", note, requests: count } = typeof next === "string" ? { text: next } : next;
+    const { text, finishReason = "STOP", note, requests: count, edits = [] } = typeof next === "string" ? { text: next } : next;
+    for (const edit of edits) if (request.memoryTool && options?.remember) remembered.push(options.remember(edit));
     return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test", ...(note === undefined ? {} : { note }), ...(count ? { requests: count } : {}) };
   });
   /** Holds every request until the returned function is called. */
@@ -198,5 +204,5 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
       release();
     };
   };
-  return { model: { answer } satisfies ChatModel, answer, requests, triages, pause, cancelled };
+  return { model: { answer } satisfies ChatModel, answer, requests, triages, pause, cancelled, remembered };
 }

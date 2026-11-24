@@ -123,8 +123,24 @@ describe("a closing offer of help (#108)", () => {
 
   it("is dropped when other words remain, and kept when it's all there is", () => {
     expect(cleanAnswer("Halo juga! Ada yang bisa aku bantu hari ini?", allowed)).toBe("Halo juga!");
+    // The clause it opens with goes too, not just what follows it.
+    expect(cleanAnswer("Aku tetap jawab pakai bahasa Indonesia ya. Kalau ada yang mau ditanyakan, langsung aja.", allowed)).toBe("Aku tetap jawab pakai bahasa Indonesia ya.");
+    expect(cleanAnswer("Siap. Kalau masih ada yang bisa aku bantu, bilang aja!", allowed)).toBe("Siap.");
     expect(cleanAnswer("Final 17 Januari 2027. Ada lagi yang mau ditanyakan?", allowed)).toBe("Final 17 Januari 2027.");
     expect(cleanAnswer("Ada yang bisa aku bantu?", allowed)).toBe("Ada yang bisa aku bantu?");
     expect(cleanAnswer("Ada yang bisa aku bantu soal Python: list comprehension itu ringkas.", allowed)).toBe("Ada yang bisa aku bantu soal Python: list comprehension itu ringkas.");
+  });
+});
+
+describe("channel mentions (#128)", () => {
+  const allowed = { hosts: new Set(["www.example.com"]), links: new Set<string>(), channels: new Set(["1570045531567300643"]) };
+
+  it("keeps a mention of a listed public channel, and drops any other, and every person or role", () => {
+    expect(cleanAnswer("Kenalan di <#1570045531567300643> ya!", allowed)).toBe("Kenalan di <#1570045531567300643> ya!");
+    expect(cleanAnswer("Coba <#999999999999999999> atau <@123456789012345678> dan <@&123456789012345678>.", allowed)).toBe("Coba atau dan.");
+    expect(cleanAnswer("Kenalan di <#1570045531567300643>.", { ...allowed, channels: undefined })).toBe("Kenalan di.");
+    // Nested mentions can't rebuild one after a pass.
+    expect(cleanAnswer("Coba <#<#222>999999999999999999> dan <@<@123456789012345678>987654321098765432>.", allowed)).toBe("Coba dan.");
+    expect(cleanAnswer("Coba <#<#222>1570045531567300643>.", allowed)).toBe("Coba <#1570045531567300643>.");
   });
 });

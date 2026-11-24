@@ -72,6 +72,32 @@ export const MIGRATIONS: readonly string[] = [
      updated_at INTEGER NOT NULL,
      last_chat_at INTEGER NOT NULL
    ) STRICT;`,
+  // 6 (#118): the community's facts the chat learned or staff added, never who said them.
+  `CREATE TABLE community_facts (
+     id INTEGER PRIMARY KEY,
+     text TEXT NOT NULL,
+     topic TEXT NOT NULL,
+     source TEXT NOT NULL CHECK (source IN ('staff', 'member')),
+     created_at INTEGER NOT NULL,
+     last_used_at INTEGER NOT NULL,
+     pinned INTEGER NOT NULL DEFAULT 0 CHECK (pinned IN (0, 1))
+   ) STRICT;
+   -- The chat's counters and marks that must outlast a restart: daily caps, cooldowns, pauses.
+   CREATE TABLE chat_marks (
+     key TEXT PRIMARY KEY,
+     value INTEGER NOT NULL,
+     expires_at INTEGER NOT NULL
+   ) STRICT;`,
+  // 7 (#127): members an administrator allowed to teach Gogo, and the rules they taught, with who taught them.
+  `CREATE TABLE memory_teachers (
+     user_id TEXT PRIMARY KEY,
+     added_by TEXT NOT NULL,
+     added_at INTEGER NOT NULL
+   ) STRICT;
+   ALTER TABLE community_facts ADD COLUMN kind TEXT NOT NULL DEFAULT 'fact' CHECK (kind IN ('fact', 'rule'));
+   ALTER TABLE community_facts ADD COLUMN keywords TEXT NOT NULL DEFAULT '';
+   ALTER TABLE community_facts ADD COLUMN taught_by TEXT;
+   ALTER TABLE community_facts ADD COLUMN taught_as TEXT CHECK (taught_as IN ('staff', 'trusted'));`,
 ];
 
 export type AnnouncementKind = "event" | "task";
@@ -172,6 +198,35 @@ export interface MemberNote {
   lastChatAt: number;
 }
 
+/** A fact about the community (#118): who it came from is only staff or member, never a person. */
+export interface CommunityFact {
+  id: number;
+  text: string;
+  topic: string;
+  source: "staff" | "member";
+  createdAt: number;
+  /** When an answer last drew on it; it goes 90 days after unless pinned. */
+  lastUsedAt: number;
+  pinned: boolean;
+  /** A fact, or a rule or running joke a trusted teacher taught (#127). */
+  kind: "fact" | "rule";
+  /** Words that bring Gogo in when someone writes one in its channels; a rule's only. */
+  keywords: string[];
+  /** Who taught a rule, and as staff or as a member an administrator allowed; never kept for a fact. */
+  taughtBy: string | undefined;
+  taughtAs: "staff" | "trusted" | undefined;
+}
+
+/** What a new or changed fact is made of. */
+export type NewFact = Pick<CommunityFact, "text" | "topic" | "source"> & Partial<Pick<CommunityFact, "kind" | "keywords" | "taughtBy" | "taughtAs">>;
+
+/** A member an administrator allowed to teach Gogo (#127). */
+export interface MemoryTeacher {
+  userId: string;
+  addedBy: string;
+  addedAt: number;
+}
+
 /** The store couldn't be opened; names the file and the reason, nothing from it. */
 export class StoreError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -231,6 +286,34 @@ export interface Store {
   purgeNotes(before: number): number;
   /** The members with a row, for the check that they're still in the server. */
   noteOwners(): string[];
+  /** Every community fact, pinned first, then by topic and age. */
+  facts(): CommunityFact[];
+  fact(id: number): CommunityFact | undefined;
+  /** Adds a fact and returns its id. */
+  addFact(fact: NewFact, now: number): number;
+  /** Replaces a fact's text, topic and source (and a rule's keywords and teacher), and counts as a use; false when there's none. */
+  updateFact(id: number, fact: NewFact, now: number): boolean;
+  forgetFact(id: number): boolean;
+  pinFact(id: number, pinned: boolean): boolean;
+  touchFacts(ids: readonly number[], now: number): void;
+  /** Deletes unpinned facts last used before `before`, and says how many. */
+  purgeFacts(before: number): number;
+  /** Deletes the least recently used unpinned member's fact, to make room; false when there's none: staff's are never dropped. */
+  dropStalestFact(): boolean;
+  /** The members allowed to teach Gogo, the earliest first (#127). */
+  teachers(): MemoryTeacher[];
+  isTeacher(userId: string): boolean;
+  /** False when they already were one. */
+  addTeacher(userId: string, addedBy: string, now: number): boolean;
+  removeTeacher(userId: string): boolean;
+  /** A counter or mark the chat keeps across restarts, until it expires; undefined when there's none or it expired. */
+  mark(key: string, now: number): number | undefined;
+  setMark(key: string, value: number, expiresAt: number): void;
+  /** Adds to a counter, from 0 when there's none or it expired by `now`, and returns the new value; the expiry is the latest given. */
+  addMark(key: string, by: number, expiresAt: number, now: number): number;
+  deleteMark(key: string): void;
+  /** Deletes expired marks, and says how many. */
+  purgeMarks(now: number): number;
   close(): void;
 }
 
@@ -297,6 +380,50 @@ function statements(db: DatabaseSync): Store {
   const deleteNote = db.prepare("DELETE FROM member_notes WHERE user_id = ?");
   const purgeNotes = db.prepare("DELETE FROM member_notes WHERE last_chat_at < ?");
   const selectOwners = db.prepare("SELECT user_id AS userId FROM member_notes ORDER BY user_id");
+  const factColumns = "id, text, topic, source, created_at AS createdAt, last_used_at AS lastUsedAt, pinned, kind, keywords, taught_by AS taughtBy, taught_as AS taughtAs";
+  const selectFacts = db.prepare(`SELECT ${factColumns} FROM community_facts ORDER BY pinned DESC, topic, id`);
+  const selectFact = db.prepare(`SELECT ${factColumns} FROM community_facts WHERE id = ?`);
+  const insertFact = db.prepare(
+    "INSERT INTO community_facts (text, topic, source, created_at, last_used_at, kind, keywords, taught_by, taught_as) VALUES ($text, $topic, $source, $now, $now, $kind, $keywords, $taughtBy, $taughtAs)",
+  );
+  const updateFact = db.prepare(
+    "UPDATE community_facts SET text = $text, topic = $topic, source = $source, last_used_at = $now, kind = $kind, keywords = $keywords, taught_by = $taughtBy, taught_as = $taughtAs WHERE id = $id",
+  );
+  const selectTeachers = db.prepare("SELECT user_id AS userId, added_by AS addedBy, added_at AS addedAt FROM memory_teachers ORDER BY added_at, user_id");
+  const selectTeacher = db.prepare("SELECT 1 FROM memory_teachers WHERE user_id = ?");
+  const insertTeacher = db.prepare("INSERT OR IGNORE INTO memory_teachers (user_id, added_by, added_at) VALUES (?, ?, ?)");
+  const deleteTeacher = db.prepare("DELETE FROM memory_teachers WHERE user_id = ?");
+  /** A fact's columns as bound: a fact keeps no keywords and no teacher. */
+  const factParams = ({ text, topic, source, kind = "fact", keywords = [], taughtBy, taughtAs }: NewFact) => ({
+    text,
+    topic,
+    source,
+    kind,
+    keywords: kind === "rule" ? keywords.join("\n") : "",
+    taughtBy: kind === "rule" ? (taughtBy ?? null) : null,
+    taughtAs: kind === "rule" ? (taughtAs ?? null) : null,
+  });
+  const deleteFact = db.prepare("DELETE FROM community_facts WHERE id = ?");
+  const pinFact = db.prepare("UPDATE community_facts SET pinned = $pinned WHERE id = $id");
+  const touchFact = db.prepare("UPDATE community_facts SET last_used_at = $now WHERE id = $id");
+  const purgeFacts = db.prepare("DELETE FROM community_facts WHERE pinned = 0 AND last_used_at < ?");
+  const selectMark = db.prepare("SELECT value FROM chat_marks WHERE key = ? AND expires_at > ?");
+  const upsertMark = db.prepare("INSERT INTO chat_marks (key, value, expires_at) VALUES ($key, $value, $expiresAt) ON CONFLICT (key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at");
+  const addToMark = db.prepare(
+    "INSERT INTO chat_marks (key, value, expires_at) VALUES ($key, $by, $expiresAt) ON CONFLICT (key) DO UPDATE SET value = CASE WHEN chat_marks.expires_at > $now THEN chat_marks.value + $by ELSE $by END, expires_at = excluded.expires_at RETURNING value",
+  );
+  const deleteMark = db.prepare("DELETE FROM chat_marks WHERE key = ?");
+  const purgeMarks = db.prepare("DELETE FROM chat_marks WHERE expires_at <= ?");
+  // Only a member's plain fact makes room: never staff's, a pinned one, or a rule (#127).
+  const dropStalest = db.prepare("DELETE FROM community_facts WHERE id = (SELECT id FROM community_facts WHERE pinned = 0 AND source = 'member' AND kind = 'fact' ORDER BY last_used_at, id LIMIT 1)");
+  type FactRow = Omit<CommunityFact, "pinned" | "keywords" | "taughtBy" | "taughtAs"> & { pinned: number; keywords: string; taughtBy: string | null; taughtAs: "staff" | "trusted" | null };
+  const asFact = (row: FactRow): CommunityFact => ({
+    ...row,
+    pinned: row.pinned === 1,
+    keywords: row.keywords ? row.keywords.split("\n") : [],
+    taughtBy: row.taughtBy ?? undefined,
+    taughtAs: row.taughtAs ?? undefined,
+  });
 
   // Migration 3's `conversation` column holds `<conversation>:<speaker>`, so telling the speakers
   // apart needed no migration: a release that knows fewer refuses the store, which would take
@@ -382,6 +509,29 @@ function statements(db: DatabaseSync): Store {
     deleteMemberNote: (userId) => void deleteNote.run(userId),
     purgeNotes: (before) => Number(purgeNotes.run(before).changes),
     noteOwners: () => (selectOwners.all() as { userId: string }[]).map((row) => row.userId),
+    facts: () => (selectFacts.all() as unknown as Parameters<typeof asFact>[0][]).map(asFact),
+    fact: (id) => {
+      const row = selectFact.get(id) as Parameters<typeof asFact>[0] | undefined;
+      return row && asFact(row);
+    },
+    addFact: (fact, now) => Number(insertFact.run({ ...factParams(fact), now }).lastInsertRowid),
+    updateFact: (id, fact, now) => updateFact.run({ id, ...factParams(fact), now }).changes > 0,
+    forgetFact: (id) => deleteFact.run(id).changes > 0,
+    pinFact: (id, pinned) => pinFact.run({ id, pinned: pinned ? 1 : 0 }).changes > 0,
+    touchFacts: (ids, now) => {
+      for (const id of ids) touchFact.run({ id, now });
+    },
+    purgeFacts: (before) => Number(purgeFacts.run(before).changes),
+    dropStalestFact: () => dropStalest.run().changes > 0,
+    teachers: () => selectTeachers.all() as unknown as MemoryTeacher[],
+    isTeacher: (userId) => selectTeacher.get(userId) !== undefined,
+    addTeacher: (userId, addedBy, now) => insertTeacher.run(userId, addedBy, now).changes > 0,
+    removeTeacher: (userId) => deleteTeacher.run(userId).changes > 0,
+    mark: (key, now) => (selectMark.get(key, now) as { value: number } | undefined)?.value,
+    setMark: (key, value, expiresAt) => void upsertMark.run({ key, value, expiresAt }),
+    addMark: (key, by, expiresAt, now) => (addToMark.get({ key, by, expiresAt, now }) as { value: number }).value,
+    deleteMark: (key) => void deleteMark.run(key),
+    purgeMarks: (now) => Number(purgeMarks.run(now).changes),
     close: () => db.close(),
   };
 }

@@ -371,3 +371,79 @@ describe("member notes (#100)", () => {
     store.close();
   });
 });
+
+describe("community facts (#118)", () => {
+  const at = Date.parse("2026-11-23T10:00:00Z");
+
+  it("adds, updates, pins, touches and forgets a fact, with no author", () => {
+    const store = openStore(":memory:");
+    const id = store.addFact({ text: "Ngumpul tiap Jumat malam di #general.", topic: "kebiasaan", source: "member" }, at);
+    expect(store.fact(id)).toEqual({ id, text: "Ngumpul tiap Jumat malam di #general.", topic: "kebiasaan", source: "member", createdAt: at, lastUsedAt: at, pinned: false, kind: "fact", keywords: [], taughtBy: undefined, taughtAs: undefined });
+    expect(store.updateFact(id, { text: "Ngumpul tiap Jumat malam.", topic: "kebiasaan", source: "staff" }, at + 1)).toBe(true);
+    expect(store.pinFact(id, true)).toBe(true);
+    store.touchFacts([id], at + 2);
+    expect(store.fact(id)).toMatchObject({ text: "Ngumpul tiap Jumat malam.", source: "staff", lastUsedAt: at + 2, pinned: true });
+    expect(store.forgetFact(id)).toBe(true);
+    expect(store.facts()).toEqual([]);
+    store.close();
+  });
+
+  it("purges unpinned facts unused since the cutoff, and drops the stalest unpinned member's one for room", () => {
+    const store = openStore(":memory:");
+    const old = store.addFact({ text: "Lama.", topic: "a", source: "member" }, at);
+    const kept = store.addFact({ text: "Disematkan.", topic: "a", source: "staff" }, at);
+    store.pinFact(kept, true);
+    const fresh = store.addFact({ text: "Baru.", topic: "a", source: "member" }, at + 10);
+    const staff = store.addFact({ text: "Dari pengurus.", topic: "a", source: "staff" }, at + 20);
+    expect(store.purgeFacts(at + 5)).toBe(1);
+    expect(store.fact(old)).toBeUndefined();
+    expect(store.dropStalestFact()).toBe(true);
+    expect(store.fact(fresh)).toBeUndefined();
+    expect(store.dropStalestFact()).toBe(false);
+    expect(store.facts().map((fact) => fact.id)).toEqual([kept, staff]);
+    store.close();
+  });
+});
+
+describe("chat marks", () => {
+  it("counts, sets and forgets marks, which expire", () => {
+    const store = openStore(":memory:");
+    expect(store.mark("a", 0)).toBeUndefined();
+    expect(store.addMark("a", 1, 100, 0)).toBe(1);
+    expect(store.addMark("a", 2, 200, 50)).toBe(3);
+    expect(store.mark("a", 150)).toBe(3);
+    // Expired, a counter starts again.
+    expect(store.addMark("a", 1, 400, 300)).toBe(1);
+    store.setMark("b", 7, 100);
+    expect(store.mark("b", 99)).toBe(7);
+    expect(store.mark("b", 100)).toBeUndefined();
+    expect(store.purgeMarks(100)).toBe(1);
+    store.deleteMark("a");
+    expect(store.mark("a", 0)).toBeUndefined();
+    store.close();
+  });
+});
+
+describe("memory teachers and rules (#127)", () => {
+  const at = Date.parse("2026-11-23T10:00:00Z");
+
+  it("adds, lists and removes the members allowed to teach", () => {
+    const store = openStore(":memory:");
+    expect(store.addTeacher("200000000000000001", "200000000000000009", at)).toBe(true);
+    expect(store.addTeacher("200000000000000001", "200000000000000009", at + 1)).toBe(false);
+    expect(store.isTeacher("200000000000000001")).toBe(true);
+    expect(store.teachers()).toEqual([{ userId: "200000000000000001", addedBy: "200000000000000009", addedAt: at }]);
+    expect(store.removeTeacher("200000000000000001")).toBe(true);
+    expect(store.isTeacher("200000000000000001")).toBe(false);
+    store.close();
+  });
+
+  it("keeps a rule's keywords and teacher, and never a fact's", () => {
+    const store = openStore(":memory:");
+    const rule = store.addFact({ text: "Ledek yang nyebut imphnen.", topic: "candaan", source: "staff", kind: "rule", keywords: ["imphnen", "malas ngoding"], taughtBy: "200000000000000001", taughtAs: "trusted" }, at);
+    const fact = store.addFact({ text: "Ngumpul tiap Jumat.", topic: "kebiasaan", source: "member", keywords: ["jumat"], taughtBy: "200000000000000001" }, at);
+    expect(store.fact(rule)).toMatchObject({ kind: "rule", keywords: ["imphnen", "malas ngoding"], taughtBy: "200000000000000001", taughtAs: "trusted" });
+    expect(store.fact(fact)).toMatchObject({ kind: "fact", keywords: [], taughtBy: undefined, taughtAs: undefined });
+    store.close();
+  });
+});

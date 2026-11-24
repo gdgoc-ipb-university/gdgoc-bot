@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it, vi } from "vitest";
-import { ANTHROPIC_TIMEOUT_MS, BRIEF_MAX_TOKENS, NOTE_TOOL, createAnthropic, incidentOf, type AnthropicClient, type AnthropicOptions, type AnthropicWatch } from "./anthropic.ts";
+import { ANTHROPIC_TIMEOUT_MS, BRIEF_MAX_TOKENS, DIGEST_MAX_TOKENS, MEMORY_EDITS_PER_ANSWER, MEMORY_EDITS_PER_DIGEST, MEMORY_TOOL, NOTE_TOOL, createAnthropic, incidentOf, type AnthropicClient, type AnthropicOptions, type AnthropicWatch } from "./anthropic.ts";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
 
@@ -219,6 +219,95 @@ describe("createAnthropic", () => {
     ]);
     await model.answer({ ...REQUEST, system: "Semua tetap.", stable: "Semua tetap.".length });
     expect(create.mock.calls[1]?.[0].system).toEqual([{ type: "text", text: "Semua tetap.", cache_control: { type: "ephemeral" } }]);
+  });
+
+  it("caches the community memory behind a second breakpoint (#118)", async () => {
+    const { model, create } = setup({});
+    const system = "Aturan.\n\nIngatan.\n\nHari ini Senin.";
+    await model.answer({ ...REQUEST, system, stable: "Aturan.".length, remembered: "Aturan.\n\nIngatan.".length });
+    expect(create.mock.calls[0]?.[0].system).toEqual([
+      { type: "text", text: "Aturan.", cache_control: { type: "ephemeral" } },
+      { type: "text", text: "\n\nIngatan.", cache_control: { type: "ephemeral" } },
+      { type: "text", text: "\n\nHari ini Senin." },
+    ]);
+  });
+
+  it("offers both tools whenever they're on, closing them only when neither may be used (#118)", async () => {
+    const { model, create } = setup({});
+    await model.answer({ ...REQUEST, noteTool: false, memoryTool: true });
+    expect(create.mock.calls[0]?.[0].tools).toEqual([NOTE_TOOL, MEMORY_TOOL]);
+    expect(create.mock.calls[0]?.[0]).not.toHaveProperty("tool_choice");
+    await model.answer({ ...REQUEST, noteTool: false, memoryTool: false });
+    expect(create.mock.calls[1]?.[0]).toMatchObject({ tools: [NOTE_TOOL, MEMORY_TOOL], tool_choice: { type: "none" } });
+    await model.answer({ ...REQUEST, memoryTool: true, brief: true });
+    expect(create.mock.calls[2]?.[0]).not.toHaveProperty("tools");
+  });
+
+  it("changes the memory through the chat, reads back what it says, and refuses a closed tool (#118)", async () => {
+    const called = message({
+      stop_reason: "tool_use",
+      content: [
+        { type: "tool_use", id: "toolu_1", name: "update_memory", input: { action: "save", text: "Ngumpul tiap Jumat.", topic: "kebiasaan" }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock,
+        { type: "tool_use", id: "toolu_2", name: "update_note", input: { note: "Track Web." }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock,
+        { type: "tool_use", id: "toolu_3", name: "update_memory", input: { action: "explode" }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock,
+      ],
+    });
+    const answered = message({ content: [{ type: "text", text: "Oke, aku ingat.", citations: null }] });
+    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, create.mock.calls.length === 1 ? called : answered));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const remember = vi.fn(() => "Ingatan #1 disimpan.");
+    const answer = await model.answer({ ...REQUEST, noteTool: false, memoryTool: true }, { remember });
+    expect(remember).toHaveBeenCalledExactlyOnceWith({ action: "save", text: "Ngumpul tiap Jumat.", topic: "kebiasaan" });
+    expect(answer).toMatchObject({ text: "Oke, aku ingat.", requests: 2 });
+    expect(answer.note).toBeUndefined();
+    expect(create.mock.calls[1]?.[0].messages.at(-1)).toEqual({
+      role: "user",
+      content: [
+        { type: "tool_result", tool_use_id: "toolu_1", content: "Ingatan #1 disimpan." },
+        { type: "tool_result", tool_use_id: "toolu_2", content: "Alat ini tidak tersedia di pesan ini.", is_error: true },
+        { type: "tool_result", tool_use_id: "toolu_3", content: "Alat ini tidak tersedia di pesan ini.", is_error: true },
+      ],
+    });
+    // Closed, the memory tool changes nothing.
+    create.mockClear();
+    remember.mockClear();
+    await model.answer({ ...REQUEST, noteTool: true, memoryTool: false }, { remember });
+    expect(remember).not.toHaveBeenCalled();
+  });
+
+  it("refuses memory changes past two in an answer and three in a digest (#118 review)", async () => {
+    const save = (n: number) => ({ type: "tool_use", id: `toolu_${n}`, name: "update_memory", input: { action: "save", text: `Fakta ${n}.` }, caller: { type: "direct" } }) as unknown as Anthropic.ToolUseBlock;
+    const called = message({ stop_reason: "tool_use", content: [1, 2, 3, 4].map(save) });
+    const answered = message({ content: [{ type: "text", text: "Oke.", citations: null }] });
+    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, create.mock.calls.length % 2 === 1 ? called : answered));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const remember = vi.fn(() => "Ingatan disimpan.");
+    await model.answer({ ...REQUEST, memoryTool: true }, { remember });
+    expect(remember).toHaveBeenCalledTimes(MEMORY_EDITS_PER_ANSWER);
+    const results = create.mock.calls[1]?.[0].messages.at(-1)?.content as Anthropic.ToolResultBlockParam[];
+    expect(results.filter((result) => result.is_error)).toHaveLength(4 - MEMORY_EDITS_PER_ANSWER);
+    remember.mockClear();
+    create.mockClear();
+    await model.answer({ ...REQUEST, memoryTool: true, digest: true }, { remember });
+    expect(remember).toHaveBeenCalledTimes(MEMORY_EDITS_PER_DIGEST);
+  });
+
+  it("digests without thinking, keeps the facts, and asks for no answer after them (#118)", async () => {
+    const called = message({
+      stop_reason: "tool_use",
+      content: [{ type: "tool_use", id: "toolu_1", name: "update_memory", input: { action: "save", text: "Mabar tiap malam.", topic: "kebiasaan" }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock],
+    });
+    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, called));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const remember = vi.fn(() => "Ingatan #1 disimpan.");
+    expect(await model.answer({ ...REQUEST, noteTool: false, memoryTool: true, digest: true }, { remember })).toMatchObject({ text: "" });
+    expect(create).toHaveBeenCalledOnce();
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ max_tokens: DIGEST_MAX_TOKENS, thinking: { type: "disabled" }, tools: [NOTE_TOOL, MEMORY_TOOL] });
+    expect(remember).toHaveBeenCalledOnce();
+    // Nothing worth keeping is no failure, and isn't asked again.
+    const quiet = setup({ content: [] });
+    expect(await quiet.model.answer({ ...REQUEST, memoryTool: true, digest: true })).toMatchObject({ text: "" });
+    expect(quiet.create).toHaveBeenCalledOnce();
   });
 
   it("reads a cut answer as the chat reads Gemini's", async () => {
