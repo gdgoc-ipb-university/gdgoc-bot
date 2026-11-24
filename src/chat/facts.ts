@@ -1,4 +1,5 @@
 import type { CommunityFact, NewFact, Store } from "../store/store.ts";
+import type { ChangeBy } from "../store/sync.ts";
 import { ENGLISH_WORDS, INDONESIAN_WORDS } from "./language.ts";
 import { cleanQuestion } from "./prompt.ts";
 
@@ -148,7 +149,13 @@ export type Remembered = { ok: true; id: number; updated: boolean } | { ok: fals
  * the fact it repeats trusted. Whether a rule may be taught at all is the caller's to check;
  * its trust is in who taught it, never in `source` (#127 review).
  */
-export function rememberFact(facts: CommunityFacts, fact: NewFact, botId: string, now: number, options: Omit<FactOptions, "member" | "rule"> = {}): Remembered {
+export function rememberFact(
+  facts: CommunityFacts,
+  fact: NewFact,
+  botId: string,
+  now: number,
+  options: Omit<FactOptions, "member" | "rule"> & { by?: ChangeBy } = {},
+): Remembered {
   const member = fact.source === "member";
   const kind = fact.kind ?? "fact";
   const checked = checkFact(fact.text, botId, { ...options, member, rule: kind === "rule" });
@@ -158,11 +165,11 @@ export function rememberFact(facts: CommunityFacts, fact: NewFact, botId: string
   const same = kept.find((other) => other.kind === kind && likeness(other.text, checked.text) >= SAME_FACT && !(member && (other.source === "staff" || other.pinned)));
   const rule = kind === "rule" ? { keywords: cleanKeywords(fact.keywords ?? same?.keywords ?? [], botId, options.names), taughtBy: fact.taughtBy, taughtAs: fact.taughtAs } : {};
   if (same) {
-    facts.updateFact(same.id, { text: checked.text, topic, source: member ? same.source : "staff", kind, ...rule }, now);
+    facts.updateFact(same.id, { text: checked.text, topic, source: member ? same.source : "staff", kind, ...rule }, now, options.by);
     return { ok: true, id: same.id, updated: true };
   }
   if (kept.length >= FACT_LIMIT && !facts.dropStalestFact()) return { ok: false, why: "full" };
-  return { ok: true, id: facts.addFact({ text: checked.text, topic, source: fact.source, kind, ...rule }, now), updated: false };
+  return { ok: true, id: facts.addFact({ text: checked.text, topic, source: fact.source, kind, ...rule }, now, options.by), updated: false };
 }
 
 /** The facts an answer drew on, by shared words with the question and the answer: their 90 days start again. */
@@ -228,13 +235,16 @@ export interface Applied {
  * staff do that, and make a fact trusted, with /ingatan.
  */
 export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { botId, now, names = [], teacher }: EditBy): Applied {
+  // Who the site's audit trail names (#129): a rule's teacher, as staff or trusted; the chat for anything else, never who told it.
+  const byOf = (kind: "fact" | "rule"): ChangeBy =>
+    kind === "rule" && teacher ? { kind: teacher.as === "staff" ? "staff" : "teacher", discordId: teacher.id } : { kind: "chat", discordId: null };
   const refused = (why: string): Applied => ({ result: `Tidak diubah: ${why}. Jangan bilang sudah diingat. ${ANSWER_NOW}` });
   const notTeacher = "hanya pengurus atau member yang diizinkan admin yang bisa mengajarkan aturan atau candaan; tolak permintaannya dengan sopan";
   const taught = teacher ? { taughtBy: teacher.id, taughtAs: teacher.as } : {};
   if (edit.action === "save") {
     if (edit.kind === "rule" && !teacher) return refused(notTeacher);
     const rule = edit.kind === "rule" ? { kind: "rule" as const, keywords: edit.keywords ?? [], ...taught } : {};
-    const kept = rememberFact(facts, { text: edit.text ?? "", topic: edit.topic ?? "umum", source: "member", ...rule }, botId, now, { names });
+    const kept = rememberFact(facts, { text: edit.text ?? "", topic: edit.topic ?? "umum", source: "member", ...rule }, botId, now, { names, by: byOf(edit.kind ?? "fact") });
     if (!kept.ok) return refused(REFUSED[kept.why]);
     const fact = facts.fact(kept.id);
     return {
@@ -247,11 +257,13 @@ export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { botId, now,
   if (fact.source === "staff" || fact.pinned) return refused("ingatan itu dari pengurus atau disematkan, dan hanya pengurus yang bisa mengubahnya lewat /ingatan");
   const kind = edit.kind ?? fact.kind;
   if ((kind === "rule" || fact.kind === "rule") && !teacher) return refused(notTeacher);
+  // A trusted teacher changes only the rules they taught; staff teaching in a chat may change any (#129).
+  if (fact.kind === "rule" && teacher?.as === "trusted" && fact.taughtBy !== teacher.id) return refused("aturan itu diajarkan orang lain; minta pengurus mengubahnya lewat /ingatan");
   const checked = checkFact(edit.text ?? "", botId, { member: true, names, rule: kind === "rule" });
   if (!checked.ok) return refused(REFUSED[checked.why]);
   const topic = edit.topic === undefined ? fact.topic : cleanTopic(edit.topic, botId);
   const rule = kind === "rule" ? { keywords: cleanKeywords(edit.keywords ?? fact.keywords, botId, names), ...taught } : {};
-  facts.updateFact(fact.id, { text: checked.text, topic, source: "member", kind, ...rule }, now);
+  facts.updateFact(fact.id, { text: checked.text, topic, source: "member", kind, ...rule }, now, byOf(kind));
   return { result: `Ingatan #${fact.id} diperbarui. ${ANSWER_NOW}`, changed: { action: "update", fact: { id: fact.id, text: checked.text, topic, source: "member" } } };
 }
 

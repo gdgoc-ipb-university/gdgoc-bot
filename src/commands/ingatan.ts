@@ -133,6 +133,8 @@ export function createIngatan({ facts, teachers, botId, staffRoleIds = [], staff
       if (!isStaff(interaction, staffRoleIds)) return void (await say(INGATAN_TEXT.notStaff));
       if (!facts) return void (await say(INGATAN_TEXT.off));
       const sub = interaction.options.getSubcommand();
+      /** Staff's changes here, as the site's audit trail names them (#129). */
+      const staffBy = { kind: "staff" as const, discordId: interaction.user.id };
       // Who may teach Gogo is the administrators' to choose, not all staff's (#127).
       if (sub === "izinkan" || sub === "cabut" || sub === "siapa") {
         if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator) !== true) return void (await say(INGATAN_TEXT.notAdmin));
@@ -142,7 +144,8 @@ export function createIngatan({ facts, teachers, botId, staffRoleIds = [], staff
           return void (await say(list.length === 0 ? INGATAN_TEXT.noTeachers : INGATAN_TEXT.teachers(list)));
         }
         const member = interaction.options.getUser("member", true);
-        const changed = sub === "izinkan" ? teachers.addTeacher(member.id, interaction.user.id, now()) : teachers.removeTeacher(member.id);
+        // The site gets the member's display name with the allow, which it shows; the bot doesn't keep it (#129).
+        const changed = sub === "izinkan" ? teachers.addTeacher(member.id, interaction.user.id, now(), member.globalName ?? member.username) : teachers.removeTeacher(member.id, interaction.user.id);
         await say(sub === "izinkan" ? INGATAN_TEXT.allowed(member.id, changed) : INGATAN_TEXT.revoked(member.id, changed));
         if (changed) {
           const msg = sub === "izinkan" ? "memory teacher allowed" : "memory teacher revoked";
@@ -158,7 +161,7 @@ export function createIngatan({ facts, teachers, botId, staffRoleIds = [], staff
         return;
       }
       if (sub === "tambah") {
-        const kept = rememberFact(facts, { text: interaction.options.getString("isi", true), topic: interaction.options.getString("topik") ?? "umum", source: "staff" }, botId(), now());
+        const kept = rememberFact(facts, { text: interaction.options.getString("isi", true), topic: interaction.options.getString("topik") ?? "umum", source: "staff" }, botId(), now(), { by: staffBy });
         await say(kept.ok ? INGATAN_TEXT.added(kept.id, kept.updated) : INGATAN_TEXT.refused(kept.why));
         const added = kept.ok ? facts.fact(kept.id) : undefined;
         if (kept.ok && added) record("community memory added", kept.updated ? "memperbarui" : "menambah", { action: kept.updated ? "update" : "save", fact: added });
@@ -167,7 +170,7 @@ export function createIngatan({ facts, teachers, botId, staffRoleIds = [], staff
       const id = interaction.options.getInteger("nomor", true);
       if (sub === "hapus") {
         const gone = facts.fact(id);
-        const removed = facts.forgetFact(id);
+        const removed = facts.forgetFact(id, staffBy);
         await say(removed ? INGATAN_TEXT.removed(id) : INGATAN_TEXT.missing(id));
         if (removed && gone) record("community memory deleted", "menghapus", { action: "forget", fact: gone });
         return;
@@ -176,12 +179,12 @@ export function createIngatan({ facts, teachers, botId, staffRoleIds = [], staff
       if (!fact) return void (await say(INGATAN_TEXT.missing(id)));
       if (sub === "percaya") {
         if (fact.source === "staff") return void (await say(INGATAN_TEXT.alreadyTrusted(id)));
-        facts.updateFact(id, { text: fact.text, topic: fact.topic, source: "staff" }, now());
+        facts.updateFact(id, { text: fact.text, topic: fact.topic, source: "staff", kind: fact.kind, keywords: fact.keywords, taughtBy: fact.taughtBy, taughtAs: fact.taughtAs }, now(), staffBy);
         await say(INGATAN_TEXT.trusted(id));
         record("community memory trusted", "memercayai", { action: "trust", fact: { ...fact, source: "staff" } });
         return;
       }
-      facts.pinFact(id, !fact.pinned);
+      facts.pinFact(id, !fact.pinned, staffBy);
       await say(INGATAN_TEXT.pinned(id, !fact.pinned));
       record(fact.pinned ? "community memory unpinned" : "community memory pinned", fact.pinned ? "melepas sematan" : "menyematkan", { action: fact.pinned ? "unpin" : "pin", fact });
     },

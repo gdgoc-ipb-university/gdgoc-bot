@@ -241,7 +241,7 @@ export async function sweepLeavers(
   let teachers = 0;
   for (const { userId } of store.teachers()) {
     if (!(await left(userId))) continue;
-    store.removeTeacher(userId);
+    store.removeTeacher(userId, null, "left");
     teachers++;
   }
   if (deleted > 0) log.info("member notes deleted for members who left", { deleted });

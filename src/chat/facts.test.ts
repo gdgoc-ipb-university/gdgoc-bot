@@ -131,8 +131,8 @@ describe("rememberFact (#118)", () => {
 describe("usedFacts (#118)", () => {
   it("names the facts sharing at least two words with the answer", () => {
     const facts = [
-      { id: 1, text: "Ngumpul tiap Jumat malam di voice.", topic: "a", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "fact" as const, keywords: [], taughtBy: undefined, taughtAs: undefined },
-      { id: 2, text: "Lomba internal ramai di bulan Oktober.", topic: "a", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "fact" as const, keywords: [], taughtBy: undefined, taughtAs: undefined },
+      { id: 1, text: "Ngumpul tiap Jumat malam di voice.", topic: "a", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "fact" as const, keywords: [], taughtBy: undefined, taughtAs: undefined, ref: undefined, siteId: undefined, siteVersion: undefined },
+      { id: 2, text: "Lomba internal ramai di bulan Oktober.", topic: "a", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "fact" as const, keywords: [], taughtBy: undefined, taughtAs: undefined, ref: undefined, siteId: undefined, siteVersion: undefined },
     ];
     expect(usedFacts(facts, "Biasanya ngumpul Jumat malam kok")).toEqual([1]);
     expect(usedFacts(facts, "Oktober aja")).toEqual([]);
@@ -225,7 +225,7 @@ describe("rules a teacher taught (#127)", () => {
   it("keeps keywords of four letters or more that aren't common words or members' names", () => {
     expect(cleanKeywords([" IMPHNEN ", "a", "yang", "gimana", "the", "Rina", "malas ngoding", "<@1>", "x".repeat(40), "imphnen", "anak"], BOT, ["Rina"])).toEqual(["imphnen", "malas ngoding", "anak"]);
     expect(cleanKeywords(["satu", "duaa", "tiga", "empat", "lima", "enam"], BOT)).toHaveLength(KEYWORD_LIMIT);
-    const rule = { id: 3, text: RULE, topic: "candaan", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "rule" as const, keywords: ["imphnen"], taughtBy: undefined, taughtAs: undefined };
+    const rule = { id: 3, text: RULE, topic: "candaan", source: "member" as const, createdAt: AT, lastUsedAt: AT, pinned: false, kind: "rule" as const, keywords: ["imphnen"], taughtBy: undefined, taughtAs: undefined, ref: undefined, siteId: undefined, siteVersion: undefined };
     expect(ruleFor([rule], "duh aku buka IMPHNEN lagi")?.id).toBe(3);
     expect(ruleFor([rule], "imphnenisme")).toBeUndefined();
     expect(ruleFor([{ ...rule, kind: "fact" as const }], "imphnen")).toBeUndefined();
