@@ -357,6 +357,11 @@ export interface Store {
   removeSiteTeacher(userId: string, siteVersion?: number): boolean;
   /** After a reset: deletes every synced teacher not in `userIds`; ones not pushed yet stay. */
   keepSiteTeachers(userIds: ReadonlySet<string>): number;
+  /**
+   * For another store on the site: forgets the site's ids and versions and what waits for it, keeping every fact and
+   * teacher and the facts' refs, to import them again.
+   */
+  forgetSite(): void;
   /** A counter or mark the chat keeps across restarts, until it expires; undefined when there's none or it expired. */
   mark(key: string, now: number): number | undefined;
   setMark(key: string, value: number, expiresAt: number): void;
@@ -457,6 +462,8 @@ function statements(db: DatabaseSync): Store {
   const upsertSiteTeacher = db.prepare(
     "INSERT INTO memory_teachers (user_id, added_by, added_at, site_version) VALUES ($userId, $addedBy, $addedAt, $siteVersion) ON CONFLICT (user_id) DO UPDATE SET site_version = excluded.site_version",
   );
+  const forgetFactSites = db.prepare("UPDATE community_facts SET site_id = NULL, site_version = NULL");
+  const forgetTeacherSites = db.prepare("UPDATE memory_teachers SET site_version = NULL");
   const selectSyncedTeachers = db.prepare("SELECT user_id AS userId FROM memory_teachers WHERE site_version IS NOT NULL");
   const updateFact = db.prepare(
     "UPDATE community_facts SET text = $text, topic = $topic, source = $source, last_used_at = $now, kind = $kind, keywords = $keywords, taught_by = $taughtBy, taught_as = $taughtAs WHERE id = $id",
@@ -704,6 +711,11 @@ function statements(db: DatabaseSync): Store {
       let dropped = 0;
       for (const { userId } of selectSyncedTeachers.all() as { userId: string }[]) if (!userIds.has(userId)) dropped += Number(deleteTeacher.run(userId).changes);
       return dropped;
+    },
+    forgetSite: () => {
+      forgetFactSites.run();
+      forgetTeacherSites.run();
+      sync.clear();
     },
     sync,
     mark: (key, now) => (selectMark.get(key, now) as { value: number } | undefined)?.value,

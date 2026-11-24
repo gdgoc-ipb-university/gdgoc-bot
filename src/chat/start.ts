@@ -5,7 +5,9 @@ import type { MemoryTeachers } from "../commands/ingatan.ts";
 import type { CommunityFacts, MemoryChange } from "./facts.ts";
 import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
-import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig } from "../config.ts";
+import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig, type SiteApiConfig } from "../config.ts";
+import { createGogoSync, type GogoSync } from "../site/gogo.ts";
+import { createSyncLoop, type SyncLoop } from "../site/sync.ts";
 import { createAnthropic, type AnthropicWatch } from "./anthropic.ts";
 import { createAnthropicAlerts } from "./alerts.ts";
 import { createIncidentPoster } from "../incident.ts";
@@ -20,6 +22,10 @@ export const PURGE_INTERVAL_MS = 10 * 60_000;
 export const MEMBER_SWEEP_MS = 24 * 60 * 60_000;
 
 export interface StartChatOptions extends Omit<ChatOptions, "store" | "model" | "knowledge"> {
+  /** The website sync (#129); unset, nothing is synced and the bot works as before. */
+  siteSync?: SiteApiConfig | undefined;
+  /** Replaced in tests. */
+  syncSite?: GogoSync;
   client: Client;
   storeFile?: string;
   /** Replaced in tests; the configured provider's otherwise. */
@@ -98,6 +104,11 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   client.on(Events.ChannelDelete, channelChanged);
   client.on(Events.GuildRoleUpdate, roleUpdated);
   const chat = createChat({ ...options, store, model, knowledge, factChanged, channels: () => channels });
+  // The website sync (#129), only with SITE_SYNC_KEY: it keeps the store in step with the staff page.
+  const site = options.syncSite ?? (options.siteSync ? createGogoSync(options.siteSync) : undefined);
+  const syncLoop: SyncLoop | undefined = site && createSyncLoop({ store, site, log, teacherName: (userId) => memberName(client, options.guildId, userId) });
+  syncLoop?.start();
+  if (syncLoop) log.info("site sync on");
   const listener = (message: Message) => void chat.handle(message);
   client.on(Events.MessageCreate, listener);
   // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
@@ -155,6 +166,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       chat.stop();
       clearInterval(timer);
       clearInterval(sweep);
+      syncLoop?.stop();
       client.off(Events.ClientReady, sweepNow);
       client.off(Events.ClientReady, readChannels);
       client.off(Events.ChannelCreate, channelChanged);
@@ -192,6 +204,12 @@ function createMemoryLog(client: Client, channelId: string | undefined, log: Sta
       }
     })();
   };
+}
+
+/** A member's display name from Discord's cache, for the site only; null when it isn't cached. */
+function memberName(client: Client, guildId: string, userId: string): string | null {
+  const member = client.guilds.cache.get(guildId)?.members.cache.get(userId);
+  return member?.displayName ?? null;
 }
 
 /** Whether someone typing there matters to the chat: its channels and their threads, and DMs only while they're on. */
