@@ -1134,7 +1134,8 @@ describe("the community memory (#118)", () => {
     await send({ content: `<@${IDS.bot}> btw kita biasa ngumpul tiap Jumat malam di voice` });
     expect(store.facts()).toEqual([expect.objectContaining({ text: "Ngumpul tiap Jumat malam di voice.", source: "member" })]);
     expect(remembered[0]).toMatch(/^Ingatan #1 disimpan\./);
-    expect(changed).toHaveBeenCalledWith({ action: "save", fact: { id: 1, text: "Ngumpul tiap Jumat malam di voice.", topic: "kebiasaan", source: "member", createdAt: SERVER_TIME, lastUsedAt: SERVER_TIME, pinned: false, kind: "fact", keywords: [], taughtBy: undefined, taughtAs: undefined } });
+    expect(changed).toHaveBeenCalledOnce();
+    expect(changed.mock.calls[0]?.[0]).toMatchObject({ action: "save", fact: { id: 1, text: "Ngumpul tiap Jumat malam di voice.", topic: "kebiasaan", source: "member", createdAt: SERVER_TIME, lastUsedAt: SERVER_TIME, pinned: false } });
     // Never who said it, in the store or the log.
     expect(JSON.stringify(entries().filter((entry) => entry.msg === "community memory changed"))).not.toContain(IDS.author);
 

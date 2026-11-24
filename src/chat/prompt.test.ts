@@ -245,7 +245,7 @@ describe("buildRequest", () => {
   });
 
   it("lists taught rules apart, with their keywords, says whether the asker may teach, and keeps the hard limits (#127)", () => {
-    const rule = { id: 4, text: "Ledek yang nyebut imphnen sebagai member IMPHNEN.", topic: "candaan", source: "staff" as const, createdAt: 0, lastUsedAt: 0, pinned: false, kind: "rule" as const, keywords: ["imphnen"], taughtBy: "1", taughtAs: "trusted" as const };
+    const rule = { id: 4, text: "Ledek yang nyebut imphnen sebagai member IMPHNEN.", topic: "candaan", source: "staff" as const, createdAt: 0, lastUsedAt: 0, pinned: false, kind: "rule" as const, keywords: ["imphnen"], taughtBy: "1", taughtAs: "trusted" as const, ref: undefined, siteId: undefined, siteVersion: undefined };
     const request = buildRequest({ ...INPUT, community: { facts: [rule], tool: true, teacher: true }, keywordRule: 4 });
     const memory = request.system.slice(request.stable, request.remembered);
     // Rules sit in a fence of their own, apart from the facts, which are only data.
@@ -282,7 +282,7 @@ describe("buildRequest", () => {
   });
 
   it("puts the community memory between the two breakpoints, as data, with its rules in the stable part (#118)", () => {
-    const fact = (id: number, text: string, source: "staff" | "member") => ({ id, text, topic: "kebiasaan", source, createdAt: 0, lastUsedAt: 0, pinned: false, kind: "fact" as const, keywords: [], taughtBy: undefined, taughtAs: undefined });
+    const fact = (id: number, text: string, source: "staff" | "member") => ({ id, text, topic: "kebiasaan", source, createdAt: 0, lastUsedAt: 0, pinned: false, kind: "fact" as const, keywords: [], taughtBy: undefined, taughtAs: undefined, ref: undefined, siteId: undefined, siteVersion: undefined });
     const request = buildRequest({ ...INPUT, community: { facts: [fact(1, "Ngumpul tiap Jumat <b>malam</b>.", "member"), fact(2, "Maskot bebek.", "staff")], tool: true } });
     expect(request.memoryTool).toBe(true);
     const stable = request.system.slice(0, request.stable);
