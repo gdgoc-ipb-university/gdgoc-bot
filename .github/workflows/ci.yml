@@ -16,8 +16,8 @@ jobs:
   check:
     # Keep this name: the guide and release checks refer to it, and it matches gdgoc-web's check.
     name: Lint, typecheck and test
-    # The org variable CI_RUNNER picks the runner: "tsukuru" for the self-hosted runners on
-    # the staging VM, or unset for GitHub's. See "Where CI runs" in docs/CONTRIBUTING.md.
+    # The org variable CI_RUNNER picks the runner: "evergarden" for the self-hosted runner
+    # on the production host, or unset for GitHub's. See "Where CI runs" in docs/CONTRIBUTING.md.
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
