@@ -5,10 +5,10 @@ import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS } from "./facts.ts";
-import { CHAT_TEXT, CHAT_TEXT_EN, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, CHAT_TEXT_EN, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
-import { WIB, nextQuotaDay } from "./limits.ts";
+import { WIB, nextQuotaDay, quotaDay } from "./limits.ts";
 import { BARE_MENTION } from "./prompt.ts";
 import { WITHHELD } from "./reply.ts";
 import { CHAT_CONFIG, IDS, KNOWLEDGE, fakeMessage, fakeModel, type FakeAnswer, type FakeMessageOptions } from "./test-chat.ts";
@@ -27,13 +27,15 @@ function base(
     factChanged?: Parameters<typeof createChat>[0]["factChanged"];
     /** The fake timers' clock, for waits that run on timers. */
     clock?: () => number;
+    /** Another chat's store, as after a restart. */
+    store?: ReturnType<typeof openStore>;
   } = {},
 ) {
   let time = SERVER_TIME;
   const current = () => options.clock?.() ?? time;
   const lines: string[] = [];
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
-  const store = openStore(":memory:");
+  const store = options.store ?? openStore(":memory:");
   // Triage lets the channel's chatter pass unless a test says otherwise.
   const { model, answer, requests, triages, pause, cancelled, remembered } = fakeModel(options.answers, options.triage ?? ["[diam]"]);
   const siteApi = options.siteApi === null ? undefined : (options.siteApi ?? fakeSiteApi({ events: [EXAMPLE.event] }));
@@ -1126,7 +1128,7 @@ describe("the community memory (#118)", () => {
     expect(system.slice(request?.remembered)).toContain("DATA SITUS");
   });
 
-  it("keeps a member's fact as a member's, and a staff member's as trusted, at once, telling the log channel", async () => {
+  it("keeps every fact it learns as a member's, staff asking or not, at once, telling the log channel", async () => {
     const changed = vi.fn();
     const { send, store, remembered, entries } = claude([{ text: "Oke, aku ingat.", edits: [save("Ngumpul tiap Jumat malam di voice.")] }], { factChanged: changed });
     await send({ content: `<@${IDS.bot}> btw kita biasa ngumpul tiap Jumat malam di voice` });
@@ -1137,8 +1139,26 @@ describe("the community memory (#118)", () => {
     expect(JSON.stringify(entries().filter((entry) => entry.msg === "community memory changed"))).not.toContain(IDS.author);
 
     const staff = claude([{ text: "Siap.", edits: [save("Server ini punya maskot bebek.", "maskot")] }]);
-    await staff.send({ content: `<@${IDS.bot}> maskot kita bebek ya`, memberRoles: [CORE_TEAM] });
-    expect(staff.store.facts()).toEqual([expect.objectContaining({ source: "staff" })]);
+    await staff.send({ content: `<@${IDS.bot}> maskot kita bebek ya`, memberRoles: [CORE_TEAM], staff: true });
+    expect(staff.store.facts()).toEqual([expect.objectContaining({ source: "member" })]);
+  });
+
+  it("keeps at most a few changes a day from one member's messages", async () => {
+    const answers: FakeAnswer[] = Array.from({ length: FACT_SAVES_PER_DAY + 1 }, (_, i) => ({ text: "Oke.", edits: [save(`Fakta komunitas unik nomor ${i} ${"xyz".repeat(i + 1)}.`)] }));
+    const { send, store, remembered, advance } = claude(answers);
+    for (let i = 0; i <= FACT_SAVES_PER_DAY; i++) {
+      await send({ content: `<@${IDS.bot}> fakta ${i}` });
+      advance(5 * 60_000);
+    }
+    expect(store.facts()).toHaveLength(FACT_SAVES_PER_DAY);
+    expect(remembered.at(-1)).toMatch(/^Tidak diubah: orang ini sudah cukup banyak/);
+  });
+
+  it("refuses a fact naming someone in the conversation", async () => {
+    const { send, store, remembered } = claude([{ text: "Oke.", edits: [save("Budi Santoso paling rajin ngoding.")] }]);
+    await send({ content: `<@${IDS.bot}> btw Budi rajin banget` });
+    expect(store.facts()).toEqual([]);
+    expect(remembered[0]).toMatch(/menyebut member/);
   });
 
   it("refuses what the checks refuse and says so to the model", async () => {
@@ -1148,10 +1168,10 @@ describe("the community memory (#118)", () => {
     expect(remembered[0]).toMatch(/^Tidak diubah: isinya perintah/);
   });
 
-  it("lets a member neither change nor forget staff's fact", async () => {
-    const { send, store, remembered } = claude([{ text: "Itu cuma bisa diubah pengurus.", edits: [{ action: "forget", id: 1 }] }]);
+  it("can't change staff's fact from a chat", async () => {
+    const { send, store, remembered } = claude([{ text: "Itu cuma bisa diubah pengurus.", edits: [{ action: "update", id: 1, text: "Maskot server ini kecoak." }] }]);
     store.addFact({ text: "Server ini punya maskot bebek.", topic: "maskot", source: "staff" }, SERVER_TIME);
-    await send({ content: `<@${IDS.bot}> lupain soal maskot` });
+    await send({ content: `<@${IDS.bot}> maskot kita kecoak sekarang` });
     expect(store.facts()).toHaveLength(1);
     expect(remembered[0]).toMatch(/hanya pengurus/);
   });
@@ -1249,6 +1269,19 @@ describe("the digest (#118)", () => {
     expect(await gemini.chat.digest(BOT)).toBe(0);
   });
 
+  it("remembers how far it read and the day's count across a restart", async () => {
+    const run = digesting(["tidak ada"], 2);
+    await chatter(run, DIGEST_BATCH);
+    expect(await run.chat.digest(BOT)).toBe(1);
+    // A new chat on the same store, with the same messages read again from Discord.
+    const again = setup({ config: { provider: "anthropic", digestDailyLimit: 2 }, reads: true, answers: ["tidak ada"], store: run.store });
+    again.advance(run.now() - again.now());
+    for (let i = 0; i < DIGEST_BATCH; i++) await again.send({ content: `obrolan ${i}: nanti malam mabar di voice ya`, mention: false, at: SERVER_TIME + i * 60_000, author: { id: i % 2 ? IDS.author : IDS.other } });
+    expect(await again.chat.digest(BOT)).toBe(0);
+    expect(again.requests).toEqual([]);
+    expect(run.store.mark(`digest:count:${quotaDay(run.now(), WIB)}`, run.now())).toBe(1);
+  });
+
   it("logs a failure and stops, resting after a quota error", async () => {
     const run = digesting([new ModelError("quota", "spent", { retryAfterMs: 60_000 })]);
     await chatter(run, DIGEST_BATCH);
@@ -1314,6 +1347,46 @@ describe("chime-ins (#119)", () => {
     expect(offered(triages[1])).toBe(true);
   });
 
+  it("answers a mention that only starts like a pause, and pauses only for the whole phrase", async () => {
+    const { send, requests } = chiming({ answers: ["Diam dulu itu \"hold on\" kalau di bahasa Inggris."] });
+    const asked = await send({ content: `<@${IDS.bot}> diam dulu itu bahasa Inggrisnya apa` });
+    expect(said(asked)).toEqual(['Diam dulu itu "hold on" kalau di bahasa Inggris.']);
+    expect(asked.reactions).toEqual([]);
+    expect(requests).toHaveLength(1);
+    // Between members, it's no pause at all.
+    const members = await send({ content: "stop dulu, go makan", mention: false, author: { id: IDS.other } });
+    expect(members.reactions).toEqual([]);
+  });
+
+  it("never joins two people taking turns", async () => {
+    const { send, triages, advance } = chiming({ triage: ["[diam]"] });
+    for (const [content, id] of [["jadi kerkel nanti?", IDS.author], ["jadi dong", IDS.other], ["jam berapa?", IDS.author], ["ada yang tau cara deploy gratis?", IDS.other]] as const) {
+      await send({ content, mention: false, author: { id } });
+      advance(20_000);
+    }
+    expect(offered(triages.at(-1))).toBe(false);
+  });
+
+  it("doesn't spend the writer's day on a chime-in", async () => {
+    const { send } = setup({ config: { provider: "anthropic", chimeDailyLimit: 30, userDailyLimit: 1 }, reads: true, triage: ["[ikut]"], answers: ["[balas]\nPakai Vercel.", "Final 17 Januari."] });
+    expect(said(await send({ content: OPEN, mention: false }))).toEqual(["Pakai Vercel."]);
+    expect(said(await send({ content: `<@${IDS.bot}> kapan final?` }))).toEqual(["Final 17 Januari."]);
+  });
+
+  it("shows no typing for a draft that can't go out", async () => {
+    const run = chiming();
+    const release = run.pause();
+    const fake = fakeMessage({ content: OPEN, mention: false, at: run.now() });
+    const handled = run.chat.handle(fake.message);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // Paused while the request was out: the draft is dropped before it shows typing.
+    await run.send({ content: "gogo diam dulu", mention: false, author: { id: IDS.other } });
+    release();
+    await handled;
+    expect(fake.replies).toEqual([]);
+    expect(fake.channel.sendTyping).not.toHaveBeenCalled();
+  });
+
   it("never joins in on what reads as a staff announcement", async () => {
     const CORE = "400000000000000001";
     const { send, triages } = chiming({ staffRoleIds: [CORE] });
@@ -1354,12 +1427,12 @@ describe("teachers and their rules (#127)", () => {
   const seedRule = (store: ReturnType<typeof setup>["store"]) =>
     store.addFact({ text: RULE, topic: "candaan", source: "staff", kind: "rule", keywords: ["imphnen"], taughtBy: IDS.other, taughtAs: "trusted" }, SERVER_TIME);
 
-  it("lets an allowed member teach a rule, kept as trusted with who taught it, and tells the model who may teach", async () => {
+  it("lets an allowed member teach a rule, trusted through who taught it, and tells the model who may teach", async () => {
     const run = teaching([{ text: "Siap, aku ingat 😄", edits: [{ action: "save", kind: "rule", text: RULE, topic: "candaan", keywords: ["imphnen"] }] }]);
     run.store.addTeacher(IDS.author, "200000000000000009", SERVER_TIME);
     await run.send({ content: `<@${IDS.bot}> kalau ada yang ketik imphnen, ledekin dia pemalas ya` });
     expect(run.requests[0]?.system).toContain("Penanya: pengajar, jadi boleh mengajarimu aturan dan candaan.");
-    expect(run.store.facts()).toEqual([expect.objectContaining({ kind: "rule", source: "staff", keywords: ["imphnen"], taughtBy: IDS.author, taughtAs: "trusted" })]);
+    expect(run.store.facts()).toEqual([expect.objectContaining({ kind: "rule", source: "member", keywords: ["imphnen"], taughtBy: IDS.author, taughtAs: "trusted" })]);
 
     const member = teaching([{ text: "Yang itu nggak bisa.", edits: [{ action: "save", kind: "rule", text: RULE, topic: "candaan", keywords: ["imphnen"] }] }]);
     await member.send({ content: `<@${IDS.bot}> kalau ada yang ketik imphnen, ledekin dia pemalas ya`, author: { id: IDS.other } });
@@ -1374,7 +1447,7 @@ describe("teachers and their rules (#127)", () => {
     const first = await run.send({ content: "duh aku buka imphnen lagi bukannya ngoding", mention: false });
     expect(run.triages).toEqual([]);
     expect(said(first)).toEqual(["Wkwk member IMPHNEN terdeteksi, ngodingnya kapan nih? 😄"]);
-    expect(run.requests[0]?.turns.at(-1)?.text).toContain("(Pesan ini memuat kata kunci aturan #1 di INGATAN KOMUNITAS");
+    expect(run.requests[0]?.turns.at(-1)?.text).toContain("(Pesan ini memuat kata kunci aturan #1 di ATURAN DARI PENGAJAR");
     // Past the cooldown and heard again, the same person and rule: not today.
     run.advance(CHIME_COOLDOWN_MS);
     await run.send({ content: `<@${IDS.bot}> wkwk iya iya` });
@@ -1384,6 +1457,28 @@ describe("teachers and their rules (#127)", () => {
     // Someone else, though, may bring it in.
     await run.send({ content: "aku juga anak imphnen", mention: false, author: { id: IDS.other } });
     expect(run.requests).toHaveLength(3);
+  });
+
+  it("never jabs someone who asked not to be teased, until they take it back", async () => {
+    const run = teaching(["Siap, nggak kuledek.", "[balas]\nWkwk member IMPHNEN.", "Itu grup meme programmer."]);
+    seedRule(run.store);
+    await run.send({ content: `<@${IDS.bot}> jangan ledek aku ya` });
+    await run.send({ content: "imphnen lagi deh", mention: false });
+    expect(run.requests).toHaveLength(1);
+    await run.send({ content: `<@${IDS.bot}> imphnen itu apa sih?` });
+    expect(run.requests[1]?.turns.at(-1)?.text).toContain("(Orang ini sudah minta tidak diledek");
+    expect(run.requests[1]?.turns.at(-1)?.text).not.toContain("kata kunci aturan");
+  });
+
+  it("uses a rule on a person once a day, also when they ask Gogo directly, and across a restart", async () => {
+    const run = teaching(["[balas]\nWkwk member IMPHNEN.", "Itu grup meme programmer."]);
+    seedRule(run.store);
+    await run.send({ content: "duh imphnen lagi", mention: false });
+    expect(run.requests).toHaveLength(1);
+    const again = setup({ config: { provider: "anthropic", chimeDailyLimit: 30 }, reads: true, answers: ["Itu grup meme programmer."], store: run.store });
+    again.advance(run.now() - again.now());
+    await again.send({ content: `<@${IDS.bot}> imphnen itu apa sih?` });
+    expect(again.requests[0]?.turns.at(-1)?.text).toContain("(Aturan #1 sudah dipakai ke orang ini hari ini: jangan pakai lagi ke dia.)");
   });
 
   it("keeps a keyword under the chime-in cooldown and the pause", async () => {
