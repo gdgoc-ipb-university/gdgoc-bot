@@ -3,6 +3,13 @@ import { ENGLISH_WORDS, INDONESIAN_WORDS } from "./language.ts";
 import { cleanQuestion } from "./prompt.ts";
 
 /**
+ * `checkFact`, `cleanKeywords` and `cleanTopic` have a port on the website (gdgoc-web
+ * `src/lib/gogo.ts`), and both run the cases in `fact-vectors.json`, a copy of gdgoc-web's
+ * `src/lib/gogo-fact-vectors.json` (#134). Change a check here and add a case to that file,
+ * in both repositories, in the same pair of pull requests.
+ */
+
+/**
  * The community memory (#118): facts about the server and its culture, learned by the chat
  * or added by staff, never who said them. What code can judge is checked here, before any
  * fact is kept; the instructions cover the rest.
@@ -112,7 +119,8 @@ export function ruleFor(facts: readonly CommunityFact[], text: string): Communit
 /** A topic as kept: one to 32 lowercase letters, digits, spaces or hyphens, nothing masked; "umum" otherwise. */
 export function cleanTopic(topic: string, botId: string): string {
   const line = topic.replace(/\s+/g, " ").trim().toLowerCase();
-  return /^[\p{L}\p{N} -]{1,32}$/u.test(line) && !masked(line, botId) ? line : "umum";
+  // It lands in the prompt as "#id [topic] …", so no override words either (#134).
+  return /^[\p{L}\p{N} -]{1,32}$/u.test(line) && !masked(line, botId) && !INJECTION.test(line) ? line : "umum";
 }
 
 const wordsOf = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []);

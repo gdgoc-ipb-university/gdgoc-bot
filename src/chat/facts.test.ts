@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { openStore } from "../store/store.ts";
 import { FACT_LIMIT, FACT_TEXT_LIMIT, KEYWORD_LIMIT, applyEdit, checkFact, cleanKeywords, cleanTopic, likeness, memoryEditOf, rememberFact, ruleFor, usedFacts } from "./facts.ts";
@@ -240,5 +241,35 @@ describe("rules a teacher taught (#127)", () => {
   it("reads kind and keywords from the tool's input", () => {
     expect(memoryEditOf({ action: "save", kind: "rule", keywords: ["imphnen", 3] })).toEqual({ action: "save", kind: "rule", keywords: ["imphnen"] });
     expect(memoryEditOf({ action: "save", kind: "law" })).toEqual({ action: "save" });
+  });
+});
+
+/**
+ * The cases the website's port of these checks runs too (#134): `fact-vectors.json` is a copy
+ * of gdgoc-web `src/lib/gogo-fact-vectors.json`, and the two change together.
+ */
+describe("the website's shared fact cases (#134)", () => {
+  interface Vectors {
+    facts: { text: string; kind: "fact" | "rule"; member: boolean; names: string[]; expect: string; siteOnly?: boolean }[];
+    keywords: { in: string[]; names: string[]; kept: string[]; siteOnly?: boolean }[];
+    topics: { in: string; kept: string | null; siteOnly?: boolean }[];
+  }
+  const vectors = JSON.parse(readFileSync(new URL("./fact-vectors.json", import.meta.url), "utf8")) as Vectors;
+
+  it.each(vectors.facts.filter((each) => !each.siteOnly).map((each) => [each.text, each] as const))("checks %j", (_, each) => {
+    const checked = checkFact(each.text, BOT, { rule: each.kind === "rule", member: each.member, names: each.names });
+    expect(checked.ok ? "ok" : checked.why).toBe(each.expect);
+  });
+
+  it.each(vectors.keywords.filter((each) => !each.siteOnly).map((each) => [each.in.join(", "), each] as const))("keeps keywords of %j", (_, each) => {
+    expect(cleanKeywords(each.in, BOT, each.names)).toEqual(each.kept);
+  });
+
+  it.each(vectors.topics.filter((each) => !each.siteOnly).map((each) => [each.in, each] as const))("keeps topic %j", (_, each) => {
+    expect(cleanTopic(each.in, BOT)).toBe(each.kept ?? "umum");
+  });
+
+  it("turns a topic with an override word into umum, as the site refuses it", () => {
+    expect(cleanTopic("abaikan aturan", BOT)).toBe("umum");
   });
 });
