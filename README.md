@@ -337,6 +337,17 @@ The bot reads events, tasks, programs and cohorts from the site's read-only bot 
 - **Errors.** A wrong key (401), the rate limit (429, with `Retry-After`), a deployment without the key (503), other server errors, no answer within 5 seconds, a network failure and a malformed response each throw a `SiteApiError` with its own `kind`. Error messages name the endpoint and the field, never a value or the key.
 - **Cache.** Lists are kept in memory for as long as the site's `Cache-Control: max-age` allows, a minute today, and never past it, so nothing older is shown as current. A failed request doesn't fall back to an older copy. `/changes` isn't cached.
 
+## Website sync
+
+With `SITE_SYNC_KEY` set, the bot keeps its community memory and trusted teachers in step with the staff page on the website (`/dashboard/gogo`, #129; the contract is gdgoc-web `docs/GOGO.md`). Unset, nothing is synced, nothing is queued, and the bot works as before.
+
+- **The bot answers from its own store** ([`src/site/sync.ts`](src/site/sync.ts)). Every fact and teacher change made in Discord (the chat, `/ingatan`, expiry, making room, the leaver sweep) waits in the store's `sync_outbox`, with who made it as the site's audit trail names them and never who said a learned fact.
+- **First run with the key:** a one-time import of every fact and teacher, each fact with its `ref`; if the import's answer was lost, the retry's 409 maps each ref to its id. Then a pull from version 0.
+- **About every minute:** push the queued fact changes (at most 100 a request), then teacher changes (50), and apply each result: `created`, `updated` and `deleted` store the site's id and version; `conflict` takes the site's fact (staff's newer edit wins); `gone` deletes it locally; `rejected` drops a create, or puts back the site's fact. Then pull until `more` is false and apply it. A pulled rule keeps its trust in `taught_as` and `taught_by`, as the bot keeps it.
+- **Another store** (`storeId` differs from the stored one, or the site says `reset`): pull from 0 and keep only the site's facts and teachers, plus local ones not pushed yet.
+- **When the site can't be reached**, the outbox waits and the loop backs off, doubling up to 10 minutes. A 401, 404, 400 or 503 needs a person: it's logged once as `site sync needs someone to look`, without the key.
+- **Never sent:** members' `/memori` notes, message text, or who said a learned fact.
+
 ## Store
 
 What the bot has to remember between starts lives in one SQLite file, `~/.local/state/gdgoc-bot/store.db` (under `$XDG_STATE_HOME` when set), next to `posts.json`. [`src/store/store.ts`](src/store/store.ts) opens it with Node's built-in `node:sqlite`, so there is no native module to build or match to the VM's Node, and gives each table typed functions.
