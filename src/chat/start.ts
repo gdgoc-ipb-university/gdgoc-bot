@@ -1,6 +1,7 @@
 import { DiscordAPIError, Events, RESTJSONErrorCodes, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
 import type { MemberNotes } from "../commands/memori.ts";
+import type { MemoryTeachers } from "../commands/ingatan.ts";
 import type { CommunityFacts, MemoryChange } from "./facts.ts";
 import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
@@ -37,6 +38,8 @@ export interface RunningChat {
   keepsNotes: boolean;
   /** The community facts, for staff's /ingatan (#118). */
   facts: CommunityFacts;
+  /** Who may teach Gogo rules, for /ingatan izinkan, cabut and siapa (#127). */
+  teachers: MemoryTeachers;
   /** Posts a change to the memory log channel, when `MEMORY_LOG_CHANNEL_ID` is set; /ingatan's say which staff member. */
   memoryLog: ((change: MemoryChange, staffId?: string) => void) | undefined;
   stop(): void;
@@ -120,6 +123,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     notes: config.provider === "anthropic" || store.noteOwners().length > 0 ? chat.notes : undefined,
     keepsNotes: config.provider === "anthropic",
     facts: chat.facts,
+    teachers: store,
     memoryLog: factChanged,
     stop() {
       chat.stop();
@@ -178,20 +182,38 @@ export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" |
 }
 
 /** Deletes the notes of members no longer in the server, asking Discord, not the cache; a failure to ask leaves the note for the next day. */
-export async function sweepLeavers(client: Pick<Client, "guilds">, guildId: string, store: Pick<Store, "noteOwners" | "deleteMemberNote">, log: StartChatOptions["log"]): Promise<number> {
+export async function sweepLeavers(
+  client: Pick<Client, "guilds">,
+  guildId: string,
+  store: Pick<Store, "noteOwners" | "deleteMemberNote" | "teachers" | "removeTeacher">,
+  log: StartChatOptions["log"],
+): Promise<number> {
   const guild = client.guilds.cache.get(guildId);
   if (!guild) return 0;
-  let deleted = 0;
-  for (const userId of store.noteOwners()) {
+  /** Whether Discord says they left; a failure to ask leaves them for the next day. */
+  const left = async (userId: string) => {
     try {
       // Forced, so a member who left isn't found in the cache.
       await guild.members.fetch({ user: userId, force: true });
+      return false;
     } catch (error) {
-      if (!(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember)) continue;
-      store.deleteMemberNote(userId);
-      deleted++;
+      return error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember;
     }
+  };
+  let deleted = 0;
+  for (const userId of store.noteOwners()) {
+    if (!(await left(userId))) continue;
+    store.deleteMemberNote(userId);
+    deleted++;
+  }
+  // A teacher who left stops being one (#127); the rules they taught stay until staff delete them.
+  let teachers = 0;
+  for (const { userId } of store.teachers()) {
+    if (!(await left(userId))) continue;
+    store.removeTeacher(userId);
+    teachers++;
   }
   if (deleted > 0) log.info("member notes deleted for members who left", { deleted });
-  return deleted;
+  if (teachers > 0) log.info("memory teachers removed for members who left", { teachers });
+  return deleted + teachers;
 }

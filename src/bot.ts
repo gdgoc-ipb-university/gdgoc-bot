@@ -94,6 +94,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
       notes: chat?.notes,
       keepsNotes: chat?.keepsNotes,
       facts: chat?.facts,
+      teachers: chat?.teachers,
       memoryLog: chat?.memoryLog,
       botId: () => client.user?.id ?? "",
       status: () => ({

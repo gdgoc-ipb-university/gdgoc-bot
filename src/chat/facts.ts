@@ -1,4 +1,5 @@
-import type { CommunityFact, Store } from "../store/store.ts";
+import type { CommunityFact, NewFact, Store } from "../store/store.ts";
+import { ENGLISH_WORDS, INDONESIAN_WORDS } from "./language.ts";
 import { cleanQuestion } from "./prompt.ts";
 
 /**
@@ -37,6 +38,8 @@ export type FactRefusal = "empty" | "long" | "masked" | "instruction" | "teasing
 export interface FactOptions {
   /** A member's fact, which may not touch official matters or name a member. */
   member?: boolean;
+  /** A rule a teacher taught (#127): about Gogo's behaviour, and maybe light teasing, by design; every other check holds. */
+  rule?: boolean;
   /** Display names and nicknames of members the chat knows, which a member's fact may not name. */
   names?: readonly string[];
 }
@@ -67,11 +70,43 @@ export function checkFact(text: string, botId: string, options: FactOptions = {}
   if (!line) return { ok: false, why: "empty" };
   if (line.length > FACT_TEXT_LIMIT) return { ok: false, why: "long" };
   if (masked(line, botId)) return { ok: false, why: "masked" };
-  if (INJECTION.test(line) || BEHAVIOUR.test(line)) return { ok: false, why: "instruction" };
-  if (TEASING.test(line)) return { ok: false, why: "teasing" };
+  if (INJECTION.test(line) || (!options.rule && BEHAVIOUR.test(line))) return { ok: false, why: "instruction" };
+  if (!options.rule && TEASING.test(line)) return { ok: false, why: "teasing" };
   if (options.member && OFFICIAL.test(line)) return { ok: false, why: "official" };
   if (options.member && namesIn(line, options.names ?? [])) return { ok: false, why: "person" };
   return { ok: true, text: line };
+}
+
+/** Keywords a rule may carry, at most this many (#127). */
+export const KEYWORD_LIMIT = 5;
+
+/**
+ * A rule's keywords as kept: lowercase words of 4 to 30 letters or digits, never a common
+ * English or Indonesian word ("yang" would bring the bot in on everyone), never a member's
+ * name, nothing masked, at most `KEYWORD_LIMIT`.
+ */
+export function cleanKeywords(keywords: readonly string[], botId: string, names: readonly string[] = []): string[] {
+  const kept = keywords
+    .map((keyword) => keyword.replace(/\s+/g, " ").trim().toLowerCase())
+    .filter(
+      (keyword) =>
+        /^[\p{L}\p{N}][\p{L}\p{N} -]{2,28}[\p{L}\p{N}]$/u.test(keyword) &&
+        !ENGLISH_WORDS.has(keyword) &&
+        !INDONESIAN_WORDS.has(keyword) &&
+        !namesIn(keyword, names) &&
+        !masked(keyword, botId),
+    );
+  return [...new Set(kept)].slice(0, KEYWORD_LIMIT);
+}
+
+/** The first rule one of whose keywords the text holds as a word of its own (#127). */
+export function ruleFor(facts: readonly CommunityFact[], text: string): CommunityFact | undefined {
+  const lower = text.toLowerCase();
+  return facts.find(
+    (fact) =>
+      fact.kind === "rule" &&
+      fact.keywords.some((keyword) => new RegExp(`(?<![\\p{L}\\p{N}])${keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}])`, "u").test(lower)),
+  );
 }
 
 /** A topic as kept: one to 32 lowercase letters, digits, spaces or hyphens, nothing masked; "umum" otherwise. */
@@ -99,23 +134,27 @@ export const SAME_FACT = 0.7;
 export type Remembered = { ok: true; id: number; updated: boolean } | { ok: false; why: FactRefusal | "full" };
 
 /**
- * Keeps a fact: checked, merged into a kept one it repeats, and, at `FACT_LIMIT`, making room
- * by dropping the least recently used unpinned member's fact. A member's fact never changes
- * staff's or a pinned one: it's kept beside it. Staff's word makes the fact it repeats trusted.
+ * Keeps a fact or a rule: checked, merged into a kept one of its kind it repeats, and, at
+ * `FACT_LIMIT`, making room by dropping the least recently used unpinned member's fact. A
+ * member's fact never changes staff's or a pinned one: it's kept beside it. Staff's word makes
+ * the fact it repeats trusted. Whether a rule may be taught at all is the caller's to check;
+ * its trust is in who taught it, never in `source` (#127 review).
  */
-export function rememberFact(facts: CommunityFacts, fact: Pick<CommunityFact, "text" | "topic" | "source">, botId: string, now: number, options: Omit<FactOptions, "member"> = {}): Remembered {
+export function rememberFact(facts: CommunityFacts, fact: NewFact, botId: string, now: number, options: Omit<FactOptions, "member" | "rule"> = {}): Remembered {
   const member = fact.source === "member";
-  const checked = checkFact(fact.text, botId, { ...options, member });
+  const kind = fact.kind ?? "fact";
+  const checked = checkFact(fact.text, botId, { ...options, member, rule: kind === "rule" });
   if (!checked.ok) return checked;
   const topic = cleanTopic(fact.topic, botId);
   const kept = facts.facts();
-  const same = kept.find((other) => likeness(other.text, checked.text) >= SAME_FACT && !(member && (other.source === "staff" || other.pinned)));
+  const same = kept.find((other) => other.kind === kind && likeness(other.text, checked.text) >= SAME_FACT && !(member && (other.source === "staff" || other.pinned)));
+  const rule = kind === "rule" ? { keywords: cleanKeywords(fact.keywords ?? same?.keywords ?? [], botId, options.names), taughtBy: fact.taughtBy, taughtAs: fact.taughtAs } : {};
   if (same) {
-    facts.updateFact(same.id, { text: checked.text, topic, source: member ? same.source : "staff" }, now);
+    facts.updateFact(same.id, { text: checked.text, topic, source: member ? same.source : "staff", kind, ...rule }, now);
     return { ok: true, id: same.id, updated: true };
   }
   if (kept.length >= FACT_LIMIT && !facts.dropStalestFact()) return { ok: false, why: "full" };
-  return { ok: true, id: facts.addFact({ text: checked.text, topic, source: fact.source }, now), updated: false };
+  return { ok: true, id: facts.addFact({ text: checked.text, topic, source: fact.source, kind, ...rule }, now), updated: false };
 }
 
 /** The facts an answer drew on, by shared words with the question and the answer: their 90 days start again. */
@@ -131,6 +170,9 @@ export interface MemoryEdit {
   id?: number;
   text?: string;
   topic?: string;
+  /** A rule or running joke, which only a teacher may teach (#127). */
+  kind?: "fact" | "rule";
+  keywords?: string[];
 }
 
 /** Why a fact wasn't kept, as the model reads it back. */
@@ -154,6 +196,8 @@ export interface EditBy {
   now: number;
   /** Names of members the chat knows, which a fact may not name. */
   names?: readonly string[];
+  /** Staff, or a member an administrator allowed, who may teach rules (#127): who, and as which. */
+  teacher?: { id: string; as: "staff" | "trusted" };
 }
 
 /** A change to the community memory, by the chat or by staff with /ingatan, for the memory log channel. */
@@ -175,10 +219,14 @@ export interface Applied {
  * kept when it wasn't. Only an unpinned member's fact can be rewritten, and nothing forgotten:
  * staff do that, and make a fact trusted, with /ingatan.
  */
-export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { botId, now, names = [] }: EditBy): Applied {
+export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { botId, now, names = [], teacher }: EditBy): Applied {
   const refused = (why: string): Applied => ({ result: `Tidak diubah: ${why}. Jangan bilang sudah diingat. ${ANSWER_NOW}` });
+  const notTeacher = "hanya pengurus atau member yang diizinkan admin yang bisa mengajarkan aturan atau candaan; tolak permintaannya dengan sopan";
+  const taught = teacher ? { taughtBy: teacher.id, taughtAs: teacher.as } : {};
   if (edit.action === "save") {
-    const kept = rememberFact(facts, { text: edit.text ?? "", topic: edit.topic ?? "umum", source: "member" }, botId, now, { names });
+    if (edit.kind === "rule" && !teacher) return refused(notTeacher);
+    const rule = edit.kind === "rule" ? { kind: "rule" as const, keywords: edit.keywords ?? [], ...taught } : {};
+    const kept = rememberFact(facts, { text: edit.text ?? "", topic: edit.topic ?? "umum", source: "member", ...rule }, botId, now, { names });
     if (!kept.ok) return refused(REFUSED[kept.why]);
     const fact = facts.fact(kept.id);
     return {
@@ -189,22 +237,27 @@ export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { botId, now,
   const fact = edit.id === undefined ? undefined : facts.fact(edit.id);
   if (!fact) return refused(`tidak ada ingatan #${edit.id ?? "?"}`);
   if (fact.source === "staff" || fact.pinned) return refused("ingatan itu dari pengurus atau disematkan, dan hanya pengurus yang bisa mengubahnya lewat /ingatan");
-  const checked = checkFact(edit.text ?? "", botId, { member: true, names });
+  const kind = edit.kind ?? fact.kind;
+  if ((kind === "rule" || fact.kind === "rule") && !teacher) return refused(notTeacher);
+  const checked = checkFact(edit.text ?? "", botId, { member: true, names, rule: kind === "rule" });
   if (!checked.ok) return refused(REFUSED[checked.why]);
   const topic = edit.topic === undefined ? fact.topic : cleanTopic(edit.topic, botId);
-  facts.updateFact(fact.id, { text: checked.text, topic, source: "member" }, now);
+  const rule = kind === "rule" ? { keywords: cleanKeywords(edit.keywords ?? fact.keywords, botId, names), ...taught } : {};
+  facts.updateFact(fact.id, { text: checked.text, topic, source: "member", kind, ...rule }, now);
   return { result: `Ingatan #${fact.id} diperbarui. ${ANSWER_NOW}`, changed: { action: "update", fact: { id: fact.id, text: checked.text, topic, source: "member" } } };
 }
 
 /** The tool's input as the model sent it, or undefined when it isn't one. */
 export function memoryEditOf(input: unknown): MemoryEdit | undefined {
   if (typeof input !== "object" || input === null) return undefined;
-  const { action, id, text, topic } = input as Record<string, unknown>;
+  const { action, id, text, topic, kind, keywords } = input as Record<string, unknown>;
   if (action !== "save" && action !== "update") return undefined;
   return {
     action,
     ...(typeof id === "number" && Number.isInteger(id) ? { id } : {}),
     ...(typeof text === "string" ? { text } : {}),
     ...(typeof topic === "string" ? { topic } : {}),
+    ...(kind === "fact" || kind === "rule" ? { kind } : {}),
+    ...(Array.isArray(keywords) ? { keywords: keywords.filter((keyword): keyword is string => typeof keyword === "string") } : {}),
   };
 }
