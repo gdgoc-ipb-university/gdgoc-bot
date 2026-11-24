@@ -144,8 +144,10 @@ export function createIngatan({ facts, teachers, botId, staffRoleIds = [], staff
           return void (await say(list.length === 0 ? INGATAN_TEXT.noTeachers : INGATAN_TEXT.teachers(list)));
         }
         const member = interaction.options.getUser("member", true);
-        // The site gets the member's display name with the allow, which it shows; the bot doesn't keep it (#129).
-        const changed = sub === "izinkan" ? teachers.addTeacher(member.id, interaction.user.id, now(), member.globalName ?? member.username) : teachers.removeTeacher(member.id, interaction.user.id);
+        // The site gets the member's name in this server with the allow, which it shows; the bot doesn't keep it (#129).
+        const inServer = interaction.options.getMember("member");
+        const name = (inServer && "displayName" in inServer ? inServer.displayName : inServer?.nick) ?? member.globalName ?? member.username;
+        const changed = sub === "izinkan" ? teachers.addTeacher(member.id, interaction.user.id, now(), name) : teachers.removeTeacher(member.id, interaction.user.id);
         await say(sub === "izinkan" ? INGATAN_TEXT.allowed(member.id, changed) : INGATAN_TEXT.revoked(member.id, changed));
         if (changed) {
           const msg = sub === "izinkan" ? "memory teacher allowed" : "memory teacher revoked";
