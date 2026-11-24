@@ -14,7 +14,7 @@ const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = [
   answer: async (request, options) => ({
     ...(request.memoryTool && options?.remember ? (edits.forEach((edit) => options.remember?.(edit)), {}) : {}),
     ...(note !== undefined && request.noteTool ? { note } : {}),
-    text: request.brief ? (/^\s*\[(?:balas|reaksi|diam)\][^\n]*/i.exec(text)?.[0] ?? "[balas]") : text,
+    text: request.brief ? (/^\s*\[(?:balas|reaksi|diam|ikut)\][^\n]*/i.exec(text)?.[0] ?? "[balas]") : text,
     finishReason: "STOP",
     promptTokens: 2000,
     answerTokens: 40,

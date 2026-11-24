@@ -126,7 +126,7 @@ export type Decision =
   | { kind: "react"; emoji: string }
   | { kind: "silent"; why: "chosen" | "untagged" | "empty" | "emoji" };
 
-const TAGS = /\[(?:balas|reaksi|diam)\]/gi;
+const TAGS = /\[(?:balas|reaksi|diam|ikut)\]/gi;
 
 /**
  * The model's decision on a message in a channel, from the tag on its first line: a reply,
@@ -143,10 +143,17 @@ export function decide(answer: string): Decision {
   return tag === undefined ? { kind: "reply", text, untagged: true } : { kind: "reply", text };
 }
 
-/** Triage's decision: a reply to write, an emoji, or silence. Nobody asked, so anything untagged is silence. */
-export function triaged(answer: string): Decision {
-  const tag = /^\s*(\[(?:balas|reaksi|diam)\])/i.exec(answer)?.[1]?.toLowerCase();
+/** Triage's decision; `chime` when it may join a conversation not for the bot (#119). */
+export type Triaged = Decision | { kind: "chime" };
+
+/**
+ * Triage's decision: a reply to write, an emoji, silence, or, when it was offered the choice,
+ * joining in (#119). Nobody asked, so anything untagged is silence, and so is `[ikut]` unoffered.
+ */
+export function triaged(answer: string, chime = false): Triaged {
+  const tag = /^\s*(\[(?:balas|reaksi|diam|ikut)\])/i.exec(answer)?.[1]?.toLowerCase();
   if (tag === DECISIONS.reply) return { kind: "reply", text: "" };
+  if (tag === DECISIONS.chime) return chime ? { kind: "chime" } : { kind: "silent", why: "untagged" };
   if (tag === DECISIONS.react) return reaction(answer.replace(/^\s*\[[a-z]+\]/i, ""));
   return { kind: "silent", why: tag === DECISIONS.silent ? "chosen" : "untagged" };
 }
