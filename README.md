@@ -374,7 +374,7 @@ The process exits with code 78 when the configuration or the token is refused, w
 
 ## Deployment
 
-The bot runs on Evergarden, the chapter's production host, as systemd user units of `arisu`, built from the `release` branch, never from `main` ([ADR 0009](docs/decisions/0009-bot-runs-release-on-evergarden.md)). A timer on the host pulls `release` every 5 minutes and, when it has moved, installs, builds, restarts the bot and checks its health; nothing on GitHub connects to the host. Another timer pushes the bot's health to Uptime Kuma on another host every minute. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the one-time setup, the files in `deploy/`, how to operate it, and how to move it to another host.
+The bot runs on Mitya, the chapter's production host, as systemd user units of `arisu`, built from the `release` branch, never from `main` ([ADR 0018](docs/decisions/0018-bot-runs-release-on-mitya.md)). A timer on the host pulls `release` every 5 minutes and, when it has moved, installs, builds, restarts the bot and checks its health; nothing on GitHub connects to the host. Another timer pushes the bot's health to Uptime Kuma on another host every minute. [`docs/DEPLOY.md`](docs/DEPLOY.md) has the one-time setup, the files in `deploy/`, how to operate it, and how to move it to another host.
 
 ## Contributing
 

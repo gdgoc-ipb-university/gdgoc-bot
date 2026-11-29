@@ -1,6 +1,6 @@
 # Contributing
 
-How a change moves from an issue to the bot in the chapter server. This is gdgoc-web's contribution SOP (its `docs/CONTRIBUTING.md`, from gdgoc-ipb-university/gdgoc-web#124), adapted to a private repository whose only deployment is the bot on Evergarden, the chapter's production host (#8, #51).
+How a change moves from an issue to the bot in the chapter server. This is gdgoc-web's contribution SOP (its `docs/CONTRIBUTING.md`, from gdgoc-ipb-university/gdgoc-web#124), adapted to a private repository whose only deployment is the bot on Mitya, the chapter's production host (#8, #51, #146).
 
 The [project board](https://github.com/orgs/gdgoc-ipb-university/projects/1) readme holds the working agreements. Where it already states a rule, this guide quotes it in one line and links the board; the board wins if the two ever disagree.
 
@@ -17,7 +17,7 @@ The repository settings do what they can: rebase merging is off, and merged bran
 
 ### Where CI runs
 
-The free plan also limits Actions to 2,000 minutes a month across the organization's private repositories. CI can run on the organization's self-hosted runner on Evergarden, whose minutes are not counted: `ci.yml` runs on `${{ vars.CI_RUNNER || 'ubuntu-latest' }}`, so the repository variable `CI_RUNNER` set to `evergarden` sends CI there, and deleting it (`gh variable delete CI_RUNNER --repo gdgoc-ipb-university/gdgoc-bot`) sends it back to GitHub's runners, for example while Evergarden is busy or down. gdgoc-web has its own `CI_RUNNER`: GitHub Free does not pass organization variables to private repositories. The runner shares the host with the bot and the website, so it is capped below them and sandboxed away from them; its setup, limits and removal are in gdgoc-web's [`deploy/ci-runner/`](https://github.com/gdgoc-ipb-university/gdgoc-web/tree/main/deploy/ci-runner) (gdgoc-web#422). A job there cannot reach the host's local services, Docker or private networks, and a test that opens a server should listen on port 0, as the health tests do. The Release workflow stays on `ubuntu-latest`: it holds a write token and runs about a dozen times a month.
+The free plan also limits Actions to 2,000 minutes a month across the organization's private repositories. CI can run on the organization's self-hosted runner on Evergarden, whose minutes are not counted: `ci.yml` runs on `${{ vars.CI_RUNNER || 'ubuntu-latest' }}`, so the repository variable `CI_RUNNER` set to `evergarden` sends CI there, and deleting it (`gh variable delete CI_RUNNER --repo gdgoc-ipb-university/gdgoc-bot`) sends it back to GitHub's runners, for example while Evergarden is busy or down. gdgoc-web has its own `CI_RUNNER`: GitHub Free does not pass organization variables to private repositories. The runner shares the host with development sessions and other projects, though no longer with the bot and the website (they moved to Mitya on 26 November 2026), so it is capped below them and sandboxed away from them; its setup, limits and removal are in gdgoc-web's [`deploy/ci-runner/`](https://github.com/gdgoc-ipb-university/gdgoc-web/tree/main/deploy/ci-runner) (gdgoc-web#422). A job there cannot reach the host's local services, Docker or private networks, and a test that opens a server should listen on port 0, as the health tests do. The Release workflow stays on `ubuntu-latest`: it holds a write token and runs about a dozen times a month.
 
 ## How work starts
 
@@ -82,7 +82,7 @@ git -C ../gdgoc-bot-evidence push -u origin docs/pr-evidence
 
 ## Releasing
 
-Evergarden runs `release`, not `main` ([ADR 0009](decisions/0009-bot-runs-release-on-evergarden.md)). A merge to `main` waits for the next release.
+Mitya runs `release`, not `main` ([ADR 0018](decisions/0018-bot-runs-release-on-mitya.md)). A merge to `main` waits for the next release.
 
 1. The maintainer runs **Actions → Release → Run workflow**. It opens a `main` → `release` pull request, `chore(release): YYYY-MM-DD WIB`, listing every commit, pull request and closed issue it ships. It stops with a notice when `main` has nothing new, and refuses when a release pull request is already open.
 2. Before merging, do what the shipped pull requests list under deployment prerequisites: add variables to the VM's environment file, change the application in the Discord developer portal, reinstall changed files under `deploy/`.

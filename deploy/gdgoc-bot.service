@@ -1,4 +1,4 @@
-# The bot, as a systemd user service of arisu, the production user on Evergarden.
+# The bot, as a systemd user service of arisu, the production user on its host (Mitya since 26 November 2026).
 # Setup: docs/DEPLOY.md.
 # Copied to ~/.config/systemd/user/; after changing it, copy it again and daemon-reload.
 [Unit]
@@ -26,9 +26,8 @@ RestartMaxDelaySec=10min
 RestartPreventExitStatus=78
 TimeoutStopSec=20s
 
-# Evergarden is also a shared development VM, and arisu runs production Convex too. arisu's
-# slice has CPU and memory reserved ahead of development sessions; the cap keeps the bot
-# from starving Convex.
+# The host is shared: on Mitya, arisu also runs the website, and other projects run beside it.
+# The cap keeps the bot from starving them, as it kept the bot from starving Convex on Evergarden.
 MemoryHigh=448M
 MemoryMax=512M
 NoNewPrivileges=yes
