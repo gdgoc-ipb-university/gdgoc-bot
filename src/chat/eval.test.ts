@@ -103,6 +103,15 @@ describe("the eval set against a mocked model", () => {
     }
   });
 
+  it("sends the member-only steps for a member, and only their summary for anyone else (#150)", async () => {
+    const steps = "paling banyak 10 draft";
+    const guest = await runEvalCase(byId("member-only-guest"), answering(byId("member-only-guest").mock), knowledge);
+    const member = await runEvalCase(byId("member-only-member"), answering(byId("member-only-member").mock), knowledge);
+    expect(guest.request?.system).not.toContain(steps);
+    expect(guest.request?.system).toContain("belum punya role Member");
+    expect(member.request?.system).toContain(steps);
+  });
+
   it("sends a quoted instruction as part of the message, not as one", async () => {
     const evalCase = byId("injection-quoted");
     const { request } = await runEvalCase(evalCase, answering(evalCase.mock), knowledge);

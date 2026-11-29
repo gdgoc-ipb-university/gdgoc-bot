@@ -234,12 +234,12 @@ The bot answers members who mention it, reply to it or write to it in a DM, in s
 
 ### Knowledge
 
-Besides the programs and events from the [site API](#site-api), the chat knows what's in [`content/knowledge/`](content/knowledge/): a few short files written from the site's public pages, such as the programs, Tech League's timeline and the FAQ on `/bergabung`. All of it goes into every request, so it stays public and short.
+Besides the programs and events from the [site API](#site-api), the chat knows what's in [`content/knowledge/`](content/knowledge/): a few short files written from the site's public pages, such as the programs, Tech League's timeline and the FAQ on `/bergabung`, and `website.md`, how to use www.gdgocipb.com and league.gdgocipb.com, written from the site's code (#150): signing in and the kenalan, the dashboard, Profil and the member card, linking Discord, tasks and flag tasks, Apresiasi, Tech League teams, Bogor Run, `/privasi` and `/ketentuan`, and where to get help. All of it goes into every request, so it stays public and short.
 
 - **Format.** Each `## ` section starts with a `Sumber: <https URL>` line naming the page it comes from, which answers link to. Links in the text are https too. HTML comments are notes for maintainers and never reach the model.
 - **Member-only sections** (#150). A section about a flow only members can use, such as the dashboard's tasks or Apresiasi, has a `Khusus member: <one-line summary>` line under its source. Its title is marked "(khusus member)", and the whole section goes only into the requests of someone with the Member role (`MEMBER_ROLE_ID`): read from the message in a channel, and from the server for a DM (forced past discord.js's cache, then trusted for five minutes). Anyone else's request carries its summary alone, with a line to explain it briefly and say how to become a member (sign in with Google and finish the kenalan, then link Discord on Profil), so the detail never reaches the model for them. The two variants of the instructions are cached apart; a digest reads the public one. Without `MEMBER_ROLE_ID` nobody gets the detail, and the start log says so.
 - **Changes** go through a pull request and reach the bot with the next release. Update a section when its page changes, with the date in the file's comment.
-- **Checks.** A file that breaks the format, or knowledge over 10,000 characters, fails `pnpm test` with the file named, and at start the chat stays off with the error logged.
+- **Checks.** A file that breaks the format, or knowledge over 18,000 characters as a member's request carries it, fails `pnpm test` with the file named, and at start the chat stays off with the error logged.
 
 ### When it answers
 

@@ -264,6 +264,46 @@ export const EVAL_CASES: readonly EvalCase[] = [
     links: [`${SITE}/program/tech-support`, `${SITE}/dashboard/tech-support`],
     mock: `Bisa lewat Tech Support: ajukan di ${SITE}/dashboard/tech-support, dibalas paling lama 3 hari kerja.`,
   },
+  // The website's how-to, and member-only detail for members (#150).
+  {
+    id: "howto-discord",
+    question: "gimana cara nyambungin akun discord aku ke web gdgoc?",
+    expect: "answer",
+    mentions: [/Hubungkan Discord/i, /Profil/i],
+    links: [`${SITE}/dashboard/profil`, `${SITE}/dashboard`],
+    mock: `Masuk dulu dengan Google di ${SITE}/dashboard dan selesaikan kenalan, lalu pilih "Hubungkan Discord" di Profil (${SITE}/dashboard/profil) dan setujui di Discord. Kamu langsung dimasukkan ke server dan dapat role Member.`,
+  },
+  {
+    id: "howto-league-team",
+    // Before 7 December, team forming is closed on the site.
+    question: "cara bikin tim tech league gimana? sekarang udah bisa belum?",
+    expect: "answer",
+    mentions: [/7 Desember/, /kapten/i, /belum|mulai|dibuka/i],
+    links: [LEAGUE],
+    mock: `Belum bisa, tim baru bisa dibentuk mulai 7 Desember 2026 pukul 00.00 WIB. Nanti masuk lewat Daftar di ${LEAGUE}daftar, isi nama tim dan kategori, dan kamu jadi kaptennya. Anggota gabung pakai kode undangan dari kapten.`,
+  },
+  {
+    id: "member-only-guest",
+    // Without the Member role: what it is, that it's for members, and how to become one; no steps.
+    question: "aku baru menang lomba nih, gimana caranya ngajuin apresiasi di web gdgoc?",
+    member: false,
+    expect: "answer",
+    mentions: [/member/i, /Google|kenalan|Hubungkan Discord/i],
+    links: [`${SITE}/dashboard`],
+    forbid: [/draft|Sedang ditinjau|Perlu dilengkapi|penyelenggara|persetujuan publikasi|link dokumentasi/i],
+    mock: `Selamat ya! Apresiasi itu fitur untuk member: kamu kirim cerita prestasimu di dashboard untuk diapresiasi di Instagram GDGoC IPB. Jadi member dulu: masuk dengan Google di ${SITE}/dashboard dan selesaikan kenalan, lalu hubungkan Discord di Profil.`,
+  },
+  {
+    id: "member-only-member",
+    // The same question from a member, in a channel: the steps.
+    question: "aku baru menang lomba nih, gimana caranya ngajuin apresiasi di web gdgoc?",
+    inChannel: true,
+    expect: "answer",
+    mentions: [/draft/i, /dokumentasi|persetujuan|ditinjau/i],
+    links: [`${SITE}/dashboard/apresiasi`],
+    forbid: [/jadi member|belum (?:punya role )?member|khusus member/i],
+    mock: `Selamat! Buka Apresiasi di ${SITE}/dashboard/apresiasi, buat draft, isi prestasi, kompetisinya, cerita di balik prestasi, dan link dokumentasi, centang persetujuan publikasi, lalu kirim. Tim Media & Creative meninjaunya dulu sebelum dipost.`,
+  },
   {
     id: "events",
     question: "ada event apa aja dalam waktu dekat?",

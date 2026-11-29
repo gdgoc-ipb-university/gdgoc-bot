@@ -32,7 +32,7 @@ describe("the repository's knowledge", () => {
     const sections = new Map((await readKnowledge()).sections.map((section) => [section.title, section.text]));
     expect(sections.get("Pertanyaan umum soal bergabung")).toContain("Jawaban ini hanya untuk keanggotaan dan Catalyst, bukan untuk Tech League");
     expect(sections.get("Tech League")).toContain("Biaya pendaftaran Tech League belum dicantumkan");
-    expect(sections.get("Tugas flag")).toContain("https://www.gdgocipb.com/dashboard/tugas");
+    expect(sections.get("Tugas dan tugas flag")).toContain("https://www.gdgocipb.com/dashboard/tugas");
   });
 
   it("covers the programs, Tech League's timeline and the FAQ on /bergabung", async () => {
@@ -40,6 +40,27 @@ describe("the repository's knowledge", () => {
     expect(titles).toEqual(
       expect.arrayContaining(["Program GDGoC IPB", "Pertanyaan umum soal bergabung", "Tech League", "Jadwal Tech League 2026/27"]),
     );
+  });
+});
+
+describe("the website's how-to (#150)", () => {
+  it("covers every flow, the dashboard's member-only, each with its page", async () => {
+    const sections = new Map((await readKnowledge()).sections.map((section) => [section.title, section]));
+    const memberOnly = ["Profil dan kartu anggota", "Tugas dan tugas flag", "Apresiasi"];
+    const everyone = ["Masuk dan kenalan", "Dashboard member", "Menghubungkan Discord", "Tim Tech League", "Bogor Run dan papan skornya", "Privasi dan syarat penggunaan", "Bantuan soal website"];
+    for (const title of memberOnly) expect(sections.get(title)?.summary, title).toBeTruthy();
+    for (const title of everyone) expect(sections.get(title)?.summary, title).toBeUndefined();
+    // Only these are for members: the rest of the knowledge is public.
+    expect([...sections.values()].filter((section) => section.summary).map((section) => section.title)).toEqual(memberOnly);
+    expect(sections.get("Tim Tech League")?.text).toContain("7 Desember 2026 pukul 00.00 WIB sampai akhir 6 Januari 2027");
+    expect(sections.get("Menghubungkan Discord")?.text).toContain("role Member");
+    expect(sections.get("Privasi dan syarat penggunaan")?.text).toContain("https://www.gdgocipb.com/ketentuan");
+  });
+
+  it("keeps flags and a member-only flow's steps out of what a non-member's request carries", async () => {
+    const text = formatKnowledge(await readKnowledge(), false);
+    for (const detail of ["Kesempatan menebak 5 kali", "Simpan foto", "paling banyak 10 draft", "Ganti QR"]) expect(text).not.toContain(detail);
+    expect(text).toContain("Tugas dan tugas flag (khusus member)");
   });
 });
 
@@ -109,7 +130,7 @@ describe("readKnowledge", () => {
   it("refuses no knowledge, and too much of it", async () => {
     await expect(readKnowledge(await dirWith({}))).rejects.toThrow(KnowledgeError);
     const long = `## Panjang\nSumber: https://www.example.com/\n${"a".repeat(KNOWLEDGE_LIMIT)}`;
-    await expect(readKnowledge(await dirWith({ "a.md": long }))).rejects.toThrow(/more than 10000/);
+    await expect(readKnowledge(await dirWith({ "a.md": long }))).rejects.toThrow(`more than ${KNOWLEDGE_LIMIT}`);
   });
 });
 

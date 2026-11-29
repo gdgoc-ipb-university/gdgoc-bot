@@ -6,8 +6,12 @@ import { fileURLToPath } from "node:url";
 const ROOT = new URL("../../", import.meta.url);
 const KNOWLEDGE_DIR = new URL("content/knowledge/", ROOT);
 
-/** All of it goes into every request, so it stays short: about 2,500 tokens. */
-export const KNOWLEDGE_LIMIT = 10_000;
+/**
+ * All of it goes into every request, so it stays short: about 5,000 tokens. Raised from 10,000
+ * for the website's how-to (#150), which covers every flow on the site; it sits in the cached
+ * part of the instructions, read at a tenth of the price after the first request.
+ */
+export const KNOWLEDGE_LIMIT = 18_000;
 
 /** A section of `content/knowledge/*.md`: what one public page says, and that page. */
 export interface KnowledgeSection {
