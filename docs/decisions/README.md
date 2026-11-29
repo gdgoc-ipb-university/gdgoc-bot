@@ -39,3 +39,4 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0016](0016-gogo-syncs-with-the-website.md) | Gogo syncs its memory and settings with the website (proposed); partly superseded by [0017](0017-private-test-channels-stay-with-the-env.md) | 2026-11-24 |
 | [0017](0017-private-test-channels-stay-with-the-env.md) | A private test channel stays with `CHAT_CHANNEL_IDS` under the site's settings | 2026-11-29 |
 | [0018](0018-bot-runs-release-on-mitya.md) | The bot runs `release` on Mitya | 2026-11-26 |
+| [0019](0019-website-how-to-member-detail-no-plugs.md) | Gogo explains the website, member-only flows only to members, and plugs no event that isn't happening | 2026-11-30 |

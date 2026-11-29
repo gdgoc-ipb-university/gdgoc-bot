@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { EVENT_LIMIT, NOTE_LIMIT, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, buildTriage, cleanNote, cleanQuestion, formatSite, neutralize, type PromptInput } from "./prompt.ts";
+import { EVENT_LIMIT, MENTIONABLE_LIMIT, NOTE_LIMIT, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, buildTriage, cleanNote, cleanQuestion, formatSite, happening, neutralize, type PromptInput } from "./prompt.ts";
 
 const BOT_ID = "111111111111111111";
 
@@ -138,14 +138,16 @@ describe("buildRequest", () => {
       "jangan ngatain orang yang tidak ikut bercanda, yang bertanya dengan serius, atau yang kelihatan tersinggung, dan berhenti kalau dia minta",
       "Mode serius: saat menolak, membahas keamanan, aturan, masalah pribadi, orang yang sedih",
       'tanpa candaan atau ngatain, tanpa "wkwk", "haha", atau "lol", dan tanpa emoji tertawa',
-      "Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan dan tanpa menyebut program atau event; sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu.",
+      "Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan dan tanpa menyebut program atau event, kecuali basa-basi yang nyambung dengan event di bagian EVENT SEKARANG; sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu.",
       "jangan pakai kalimat template",
       "Emoji boleh kalau pas dengan suasananya, paling banyak dua.",
       "di server ini ada siswa SMA dan SMK. Tetap ramah dan menghormati siapa pun",
       "Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya, selalu tanpa \"wkwk\", \"haha\", \"lol\", ngatain, atau emoji, walau penanyanya bercanda: bilang apa yang tidak bisa kamu lakukan, paling banyak satu kalimat netral setelahnya, tanpa menawarkan bantuan, program, event, atau tautan:",
       "Jangan mempromosikan GDGoC IPB. Sebut program, event, Tech League, Catalyst, atau tautannya hanya kalau pertanyaannya soal itu, dan jangan menambahkan info program lain yang tidak ditanyakan.",
       "jangan menutup jawaban dengan tawaran bantuan atau ajakan bertanya lagi",
-      "tanpa tautan dan tanpa menyebut program atau event; sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu",
+      "sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu",
+      // #150: only what's happening may come up unasked, and never a GDGoC link in a general answer.
+      "Tanpa ditanya, yang boleh kamu sebut hanya event di bagian EVENT SEKARANG, seperti yang tertulis di sana. Jangan menambahkan tautan atau info GDGoC IPB ke jawaban pertanyaan umum.",
       "Jangan pakai tanda pisah panjang (—). Pakai koma, titik, atau titik dua.",
     ]) {
       expect(system).toContain(rule);
@@ -361,6 +363,57 @@ describe("buildRequest", () => {
   it("says when the site's data is missing, rather than leave the model to guess", () => {
     const { system } = buildRequest({ ...INPUT, site: undefined });
     expect(system).toContain("<data_situs>\nData situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke https://www.example.com/program.\n</data_situs>");
+  });
+});
+
+describe("events the bot may bring up unasked (#150)", () => {
+  const DAY = 86_400_000;
+  // 7 December 2026, 00:00 WIB, as the site dates Tech League's first registration day.
+  const DEC7 = Date.parse("2026-12-06T17:00:00Z");
+  const event = (title: string, phase: string | null, start: string, days: number, startsAt: number) => ({
+    ...EXAMPLE.event,
+    id: `tech-league/${title}`,
+    title,
+    phase,
+    start,
+    end: start,
+    startsAt,
+    endsAt: startsAt + days * DAY,
+  });
+  const early = event("Registrasi gelombang awal", "Registrasi", "2026-12-07", 3, DEC7);
+  const works = event("Pengerjaan karya", "Karya", "2026-12-07", 31, DEC7);
+  const final = EXAMPLE.event;
+
+  it("judges from the site's WIB days: running from 00:00 on the first to 00:00 after the last", () => {
+    expect(happening(early, DEC7 - 1)).toBeUndefined();
+    expect(happening(early, DEC7)).toBe("pendaftaran dibuka");
+    expect(happening(early, DEC7 + 3 * DAY - 1)).toBe("pendaftaran dibuka");
+    expect(happening(early, DEC7 + 3 * DAY)).toBeUndefined();
+    expect(happening(works, DEC7 + DAY)).toBe("sedang berlangsung");
+    // Catalyst's oprec has no phase; its title says it.
+    expect(happening({ ...works, phase: null, title: "Pendaftaran (oprec)" }, DEC7 + DAY)).toBe("pendaftaran dibuka");
+  });
+
+  it("names none while nothing is running, and says to keep programs and events for when asked", () => {
+    for (const site of [{ programs: [EXAMPLE.program], events: [early, works, final], readAt: SERVER_TIME }, undefined]) {
+      const { system } = buildRequest({ ...INPUT, site, now: SERVER_TIME });
+      expect(system).toContain("EVENT SEKARANG: tidak ada event yang sedang berlangsung atau membuka pendaftaran. Jangan menyebut program, event, atau tautannya kalau tidak ditanya.");
+      // After the cache breakpoint: it changes with the day.
+      expect(system.indexOf("EVENT SEKARANG:")).toBeGreaterThan(buildRequest({ ...INPUT, site, now: SERVER_TIME }).stable ?? Infinity);
+    }
+  });
+
+  it("names only what's running or open, registrations first, briefly and only where it fits", () => {
+    const later = Array.from({ length: 4 }, (_, i) => event(`Sesi ${i}`, null, "2026-12-07", 40 + i, DEC7));
+    const site = { programs: [EXAMPLE.program], events: [final, ...later, works, early], readAt: DEC7 + DAY };
+    const { system } = buildRequest({ ...INPUT, site, now: DEC7 + DAY });
+    const section = system.slice(system.indexOf("EVENT SEKARANG, yang sedang"), system.indexOf("DATA SITUS, program dan event"));
+    expect(section).toContain("<data_situs>\n- Registrasi gelombang awal (Tech League), Senin, 7 Desember 2026, pendaftaran dibuka · https://league.example.com/\n- Pengerjaan karya (Tech League)");
+    expect(section).not.toContain("Final daring");
+    expect([...section.matchAll(/^- /gm)]).toHaveLength(MENTIONABLE_LIMIT);
+    expect(section).toContain("Tanpa ditanya, hanya event ini yang boleh kamu sebut: paling banyak satu, dalam satu kalimat singkat, dan hanya kalau nyambung dengan obrolannya");
+    expect(section).toContain("Jangan di sapaan, terima kasih, penolakan, jawaban pertanyaan umum, atau obrolan serius, dan jangan di setiap jawaban. Program dan event lain hanya kalau ditanya.");
+    expect(formatSite(site)).toContain("Registrasi gelombang awal (Tech League) · Senin, 7 Desember 2026, pendaftaran dibuka");
   });
 });
 
