@@ -82,6 +82,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
         incidentWebhookUrl: config.incidentWebhookUrl,
         notesOpen: config.memberCommandsPublic,
         staffRoleIds: config.staffRoleIds,
+        memberRoleId: config.memberRoleId,
         siteSync: config.siteSync,
       })
     : undefined;

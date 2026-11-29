@@ -80,8 +80,10 @@ export interface FakeMessageOptions {
   embeds?: object[];
   /** The media of the message it replies to. */
   replyToAttachments?: object[];
-  /** The writer's roles, for `STAFF_ROLE_IDS` (#118). */
+  /** The writer's roles, for `STAFF_ROLE_IDS` (#118) and `MEMBER_ROLE_ID` (#150). */
   memberRoles?: string[];
+  /** For a DM: the writer's roles as the server gives them when asked, or the error asking throws; unset, the bot is in no server. */
+  serverRoles?: string[] | Error;
   /** Roles it mentions, such as the bot's own managed role. */
   roles?: { id: string; tags?: { botId?: string } }[];
 }
@@ -116,6 +118,11 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     const member = MEMBERS[id];
     if (!member) throw new Error("Unknown Member");
     return { nickname: member.nickname, user: { globalName: member.globalName } };
+  });
+  const serverRoles = options.serverRoles;
+  const fetchServerMember = vi.fn<(options: { user: string; force: boolean }) => Promise<{ roles: { cache: Map<string, object> } }>>(async () => {
+    if (serverRoles instanceof Error) throw serverRoles;
+    return { roles: { cache: new Map((serverRoles ?? []).map((id) => [id, {}])) } };
   });
   const message = {
     id: options.id ?? `10000000000000${String(++lastId).padStart(4, "0")}`,
@@ -157,9 +164,9 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
       replies.push(reply);
       return options.replyId ? { id: options.replyId } : {};
     }),
-    client: { user: { id: IDS.bot, displayName: "Gogo" } },
+    client: { user: { id: IDS.bot, displayName: "Gogo" }, guilds: { cache: new Map(serverRoles === undefined ? [] : [[IDS.guild, { members: { fetch: fetchServerMember } }]]) } },
   };
-  return { message: message as unknown as Message, raw: message, replies, reactions, channel };
+  return { message: message as unknown as Message, raw: message, replies, reactions, channel, fetchServerMember };
 }
 
 export type FakeAnswer = string | Error | { text: string; finishReason?: string; note?: string; requests?: number; edits?: MemoryEdit[] };

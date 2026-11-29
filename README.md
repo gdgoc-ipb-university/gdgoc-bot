@@ -53,7 +53,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs every [staff action](#staff-commands), such as each `/umumkan` send: who did what, and where. Unset, they're only in the bot's log. |
 | `STAFF_ROLE_IDS` | No | Comma-separated roles whose members are staff for the [staff commands](#staff-commands), besides anyone with Manage Server: the Core Team role in the chapter server. Unset, only Manage Server is staff. |
 | `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
-| `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. |
+| `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. The chat explains member-only flows in full only to those with it, and to nobody while it's unset (#150). |
 | `ANNOUNCE_EVENTS_CHANNEL_ID` | No | Where the bot posts new events from the site (see [Announcements](#announcements)). Unset, events aren't posted. |
 | `ANNOUNCE_TASKS_CHANNEL_ID` | No | Where it posts new tasks whose cohort has no channel of its own. Unset, those aren't posted. |
 | `ANNOUNCE_EVENTS_PING_ROLE_ID` | No | A role pinged by each new event post. Unset, event posts ping no one. |

@@ -19,7 +19,7 @@ import { createAnthropicAlerts } from "./alerts.ts";
 import { createIncidentPoster } from "../incident.ts";
 import { createGemini, type ChatModel } from "./gemini.ts";
 import { createOpenRouter } from "./openrouter.ts";
-import { readKnowledge, type Knowledge } from "./knowledge.ts";
+import { hasMemberSections, readKnowledge, type Knowledge } from "./knowledge.ts";
 import { publicChannels, readChannelNotes, type PublicChannel } from "./channels.ts";
 
 /** How often exchanges older than a day are deleted from the store. */
@@ -72,6 +72,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     log.error("could not read the chat's knowledge, so the chat is off", { error });
     return undefined;
   }
+  if (hasMemberSections(knowledge) && !options.memberRoleId) log.info("the chat explains member-only flows in full to nobody: MEMBER_ROLE_ID isn't set");
   try {
     store = openStore(options.storeFile);
   } catch (error) {
