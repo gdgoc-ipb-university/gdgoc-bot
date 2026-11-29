@@ -1,6 +1,6 @@
 # Deploying the bot
 
-The bot runs on Evergarden, the chapter's production host, as systemd user units of `arisu`, the production user, built from the `release` branch ([ADR 0009](decisions/0009-bot-runs-release-on-evergarden.md)). It moved there from the staging VM, Tsukuru, on 13 November 2026 (#51). It is the only copy that uses the chapter's bot token: there is no staging bot, because two copies would answer every message twice.
+The bot runs on Mitya, the chapter's production host, as systemd user units of `arisu`, the production user, built from the `release` branch ([ADR 0018](decisions/0018-bot-runs-release-on-mitya.md)). It moved from the staging VM, Tsukuru, to Evergarden on 13 November 2026 (#51), and from Evergarden to Mitya on 26 November 2026 (#146), when production left Evergarden to free it for development work. It is the only copy that uses the chapter's bot token: there is no staging bot, because two copies would answer every message twice.
 
 ## How a release reaches the host
 
@@ -27,10 +27,10 @@ So a merged release pull request is live within about 5 minutes, plus the instal
 
 The orchestrator does this once on the host, as `arisu`. The `systemctl --user` and `journalctl --user` commands need `arisu`'s own user manager, which lingering keeps running (step 4): SSH in as `arisu`, or from an admin account run `sudo -iu arisu`, then `export XDG_RUNTIME_DIR=/run/user/$(id -u)`. Before starting:
 
-- **Node:** 24.20.0 is in `arisu`'s `~/.nvm`. Both service units put `~/.nvm/versions/node/v24.20.0/bin` on `PATH`, because nvm is not on a non-interactive `PATH`. Evergarden's system Node is another version, and the units don't use it.
+- **Node:** 24.20.0 is in `arisu`'s `~/.nvm`. Both service units put `~/.nvm/versions/node/v24.20.0/bin` on `PATH`, because nvm is not on a non-interactive `PATH`. Mitya's system Node is another version (24.22.3), and the units don't use it.
 - **pnpm:** it must be on that Node's `bin`. If `~/.nvm/versions/node/v24.20.0/bin/pnpm` doesn't exist, run `corepack enable pnpm` with that Node. Either way, pnpm switches to the version in `packageManager`.
 - **Tools:** `git`, `curl` and `flock` are on `/usr/bin`.
-- **systemd 254 or later** (`systemctl --version`) for the growing restart delay. Older versions ignore `RestartSteps` and `RestartMaxDelaySec` and restart every 15 seconds. Evergarden has 255.
+- **systemd 254 or later** (`systemctl --version`) for the growing restart delay. Older versions ignore `RestartSteps` and `RestartMaxDelaySec` and restart every 15 seconds. Mitya has 257.
 - **Port:** 3110 is free for the health endpoint (`ss -ltn 'sport = :3110'` prints only the header). Otherwise pick another port and set `HEALTH_PORT`.
 
 ### Credentials
@@ -40,7 +40,7 @@ Every credential on the chapter's hosts lives under `~/credentials/<project>/` o
 | File | What it is | Used through |
 | --- | --- | --- |
 | `env` | The environment file, with the bot token and the other keys, the chat's provider key included | `~/.config/gdgoc-bot/env`, a symlink to it, which `gdgoc-bot.service` and `update.sh` read |
-| `deploy-key` | The read-only deploy key, titled "Evergarden (read-only)" on GitHub | The checkout's `core.sshCommand` |
+| `deploy-key` | The read-only deploy key, titled after its host on GitHub (Mitya still uses Evergarden's; see [1. Deploy key](#1-deploy-key)) | The checkout's `core.sshCommand` |
 | `heartbeat` | The Uptime Kuma push URL | `gdgoc-bot-heartbeat.service` (see [6. Heartbeat](#6-heartbeat)) |
 
 Each host gets its own deploy key. Copy `env` and `heartbeat` only host to host, over SSH: never through a chat, an issue or a clipboard.
@@ -49,15 +49,17 @@ Each host gets its own deploy key. Copy `env` and `heartbeat` only host to host,
 
 ```sh
 install -d -m 700 ~/credentials ~/credentials/gdgoc-bot
-ssh-keygen -t ed25519 -N "" -C "evergarden gdgoc-bot read-only" -f ~/credentials/gdgoc-bot/deploy-key
+ssh-keygen -t ed25519 -N "" -C "$(uname -n) gdgoc-bot read-only" -f ~/credentials/gdgoc-bot/deploy-key
 cat ~/credentials/gdgoc-bot/deploy-key.pub
 ```
 
-Add the public key under **Settings → Deploy keys → Add deploy key** in `gdgoc-ipb-university/gdgoc-bot`, titled "Evergarden (read-only)", with **Allow write access** off. Or, from a machine where `gh` has admin rights on the repository:
+Add the public key under **Settings → Deploy keys → Add deploy key** in `gdgoc-ipb-university/gdgoc-bot`, titled after the host, like "Mitya (read-only)", with **Allow write access** off. Or, from a machine where `gh` has admin rights on the repository:
 
 ```sh
-gh repo deploy-key add deploy-key.pub -R gdgoc-ipb-university/gdgoc-bot -t "Evergarden (read-only)"
+gh repo deploy-key add deploy-key.pub -R gdgoc-ipb-university/gdgoc-bot -t "Mitya (read-only)"
 ```
+
+Mitya doesn't have a key of its own yet: the move of 26 November 2026 copied over the key made on Evergarden, titled "Evergarden (read-only)" on GitHub, and Evergarden still holds a copy. An old "Tsukuru staging VM (read-only deploy)" key is on GitHub too. Give Mitya its own key, switch the checkout's `core.sshCommand` to it, then delete the other two.
 
 ### 2. Checkout
 
@@ -131,7 +133,7 @@ systemctl --user enable --now gdgoc-bot-update.timer
 
 If it says `Linger=no`, an admin account runs `sudo loginctl enable-linger arisu` first.
 
-`MemoryMax` only works when the user manager has the memory controller. `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers` should list `memory`; on Evergarden it delegates `cpu memory pids`. `arisu`'s slice has CPU and memory reserved ahead of development sessions (gdgoc-ipb-university/gdgoc-web#278).
+`MemoryMax` only works when the user manager has the memory controller. `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers` should list `memory`; on Mitya it delegates `cpu memory pids`. On Evergarden, `arisu`'s slice had CPU and memory reserved ahead of development sessions (gdgoc-ipb-university/gdgoc-web#278); Mitya has no such reservation.
 
 ### 5. First run
 
@@ -205,13 +207,13 @@ A healthy push logs nothing of its own, and the monitor turns green. A `down` pu
 
 ## Moving to another host
 
-The bot moved from Tsukuru to Evergarden this way on 13 November 2026 (#51), and moves again, or back, the same way. Two copies must never run at once, so the old copy's updater stops first and the old bot is masked before the new one starts. The bot is offline for 2 to 5 minutes: slash commands during the gap fail, and Discord doesn't retry them. Pause the "Gogo bot" monitor in Kuma during the switch, or it alerts.
+The bot moved from Tsukuru to Evergarden this way on 13 November 2026 (#51), and from Evergarden to Mitya on 26 November 2026 (#146); it moves again, or back, the same way. In the move to Mitya, Evergarden's units were disabled but not masked: mask them as in step 2 of the switch. Two copies must never run at once, so the old copy's updater stops first and the old bot is masked before the new one starts. The bot is offline for 2 to 5 minutes: slash commands during the gap fail, and Discord doesn't retry them. Pause the "Gogo bot" monitor in Kuma during the switch, or it alerts.
 
 ### Preparing the new host
 
 As the new host's production user, follow the one-time setup, with these changes:
 
-- **Deploy key:** a new one, titled after the host, like "Evergarden (read-only)". The old host keeps its own until the rollback window ends.
+- **Deploy key:** a new one, titled after the host, like "Mitya (read-only)". The old host keeps its own until the rollback window ends.
 - **Credentials:** copy the environment file and the push URL file from the old host, host to host over SSH, into `~/credentials/gdgoc-bot/` as 0600 files, and link the environment file as in step 3. No values change in a move.
 - **Build by hand:** `cd ~/gdgoc-bot && pnpm install --frozen-lockfile && pnpm build`, with Node 24 on `PATH`. Don't run `update.sh` or start `gdgoc-bot-update.service` before the switch: `update.sh` restarts `gdgoc-bot.service`, which would start a second copy.
 - **Units:** install them as in steps 4 and 6, and run `daemon-reload`, but enable and start nothing yet.
@@ -239,11 +241,11 @@ Until the rollback window ends, 14 days after the move or at gdgoc-ipb-universit
 
 1. **New host, off:** switch steps 1 to 3 there: the updater off, then the bot and the heartbeat off, and the bot masked, its unit file renamed to `gdgoc-bot.service.moved-to-<old host>`.
 2. **Move the state back:** copy `~/.local/state/gdgoc-bot/` back to the old host.
-3. **Old host, on:** unmask the bot and rename its unit file back, then start the bot and the updater. On Tsukuru:
+3. **Old host, on:** unmask the bot and rename its unit file back, then start the bot and the updater:
 
    ```sh
    systemctl --user unmask gdgoc-bot.service
-   mv ~/.config/systemd/user/gdgoc-bot.service.moved-to-evergarden ~/.config/systemd/user/gdgoc-bot.service
+   mv ~/.config/systemd/user/gdgoc-bot.service.moved-to-<new host> ~/.config/systemd/user/gdgoc-bot.service
    systemctl --user daemon-reload
    systemctl --user enable --now gdgoc-bot.service gdgoc-bot-update.timer
    ```

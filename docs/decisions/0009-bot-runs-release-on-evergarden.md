@@ -1,6 +1,6 @@
 # 0009. The bot runs `release` on Evergarden, the chapter's production host
 
-- Status: Accepted
+- Status: Superseded by [0018](0018-bot-runs-release-on-mitya.md)
 - Date: 2026-11-13
 - Links: #51 (comment of 13 November 2026), decided by Aldio (Web Tech); gdgoc-ipb-university/gdgoc-web#278 (D3 and D7); supersedes [0004](0004-bot-runs-release-on-the-staging-vm.md)
 

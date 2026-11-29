@@ -25,7 +25,7 @@ const AT_ONCE = new Set<IncidentKind>(["key", "billing"]);
 const TEXT: Record<IncidentKind, { what: string; check: string; after: string }> = {
   key: {
     what: "Anthropic rejected the API key.",
-    check: "`ANTHROPIC_API_KEY` in `~/credentials/gdgoc-bot/env` on Evergarden, and that the key is still active under API keys in the Anthropic Console. Until then Gogo answers members with a short apology.",
+    check: "`ANTHROPIC_API_KEY` in `~/credentials/gdgoc-bot/env` on the bot's host (docs/DEPLOY.md names it), and that the key is still active under API keys in the Anthropic Console. Until then Gogo answers members with a short apology.",
     after: "the rejected key",
   },
   billing: {
@@ -40,7 +40,7 @@ const TEXT: Record<IncidentKind, { what: string; check: string; after: string }>
   },
   connection: {
     what: `Anthropic keeps timing out or can't be reached: ${ALERT_STREAK} or more failed calls in a row.`,
-    check: "Evergarden's network and status.anthropic.com. Meanwhile Gogo answers members with the busy reply or a short apology.",
+    check: "the network of the bot's host (docs/DEPLOY.md names it) and status.anthropic.com. Meanwhile Gogo answers members with the busy reply or a short apology.",
     after: "the timeouts or lost connections",
   },
 };
