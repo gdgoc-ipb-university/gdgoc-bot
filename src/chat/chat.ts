@@ -1,4 +1,4 @@
-import { ChannelType, MessageFlags, PermissionFlagsBits, type Message } from "discord.js";
+import { ChannelType, DiscordAPIError, MessageFlags, PermissionFlagsBits, RESTJSONErrorCodes, type Message } from "discord.js";
 import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi } from "../site/api.ts";
@@ -61,6 +61,9 @@ export function twoTalking(messages: readonly { author: string | undefined; at: 
   const [a, b] = [last[0]?.author, last[1]?.author];
   return a !== b && last.every((each, index) => each.author === (index % 2 ? b : a));
 }
+
+/** How long the Member role read from the server for a DM is trusted before it's read again (#150). */
+export const MEMBERSHIP_MS = 5 * 60_000;
 
 /** Messages one answer covers at most; a longer run of them starts a new burst, which pays again. */
 export const BURST_LIMIT = 5;
@@ -133,6 +136,8 @@ export interface ChatOptions {
   fetchImage?: typeof fetch;
   /** `STAFF_ROLE_IDS`, for what the chat does differently for staff (#119, #127). */
   staffRoleIds?: readonly string[];
+  /** `MEMBER_ROLE_ID`: who gets the knowledge's member-only sections in full (#150); unset, nobody does. */
+  memberRoleId?: string;
   /** Where and how the chat reads (#129): the website's channel settings once staff saved them, else `CHAT_CHANNEL_IDS`. */
   policy?: ChannelPolicy;
   /** The server's public channels as they are now (#128); unset, none are named. */
@@ -177,7 +182,7 @@ interface Burst {
  * with the display name of who wrote it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, staffRoleIds = [], factChanged } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, staffRoleIds = [], memberRoleId, factChanged } = options;
   const limits = createLimits();
   // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
   const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
@@ -307,6 +312,38 @@ export function createChat(options: ChatOptions) {
     if (ruleUsed(rule.id, message.author.id, startedAt)) return undefined;
     log.info("chat heard a rule's keyword", { channelId: message.channelId, factId: rule.id });
     return rule.id;
+  }
+
+  /** The Member role read from the server for a DM, per person, and when (#150). */
+  const memberships = new Map<string, { member: boolean; at: number }>();
+  /**
+   * Whether the writer has the Member role, which the site gives linked members (#150): from the
+   * message in the server, which carries their roles; for a DM, read from the server, for
+   * `MEMBERSHIP_MS`. Unknown, as without `MEMBER_ROLE_ID` or when Discord fails, they aren't.
+   */
+  async function isMember(message: Message): Promise<boolean> {
+    if (!memberRoleId) return false;
+    if (message.inGuild()) return message.member?.roles.cache.has(memberRoleId) === true;
+    const at = now();
+    const known = memberships.get(message.author.id);
+    if (known && at - known.at < MEMBERSHIP_MS) return known.member;
+    const guild = message.client.guilds.cache.get(guildId);
+    if (!guild) return false;
+    let member: boolean;
+    try {
+      // Forced: without the Server Members intent, a cached member's roles may be old.
+      member = (await guild.members.fetch({ user: message.author.id, force: true })).roles.cache.has(memberRoleId);
+    } catch (error) {
+      // Not in the server is an answer; any other failure is asked again next time.
+      if (!(error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.UnknownMember)) {
+        log.warn("chat could not read a member's roles", { error });
+        return false;
+      }
+      member = false;
+    }
+    for (const [id, each] of memberships) if (at - each.at >= MEMBERSHIP_MS) memberships.delete(id);
+    memberships.set(message.author.id, { member, at });
+    return member;
   }
 
   /** Whether this member gets a note: only those who may also see it and delete it with /memori. */
@@ -715,10 +752,11 @@ export function createChat(options: ChatOptions) {
     const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => !burst.ids.includes(other.id));
     const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
     const said = [...turns.map((turn) => turn.answer), ...seen.filter((other) => other.self).map((other) => other.text)];
-    const [site, repliedTo, named] = await Promise.all([
+    const [site, repliedTo, named, member] = await Promise.all([
       readSite(),
       repliedText(message, said),
       nameSpeakers(message, [...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)]),
+      isMember(message),
     ]);
     // The burst's images and the replied-to message's, fetched small for this request only, with Anthropic (#110).
     const images = config.provider === "anthropic" ? await fetchImages([...burst.media, ...(repliedTo?.media ?? [])], fetchImage) : [];
@@ -752,6 +790,7 @@ export function createChat(options: ChatOptions) {
       limits: { perPerson: config.userDailyLimit, daily: config.dailyLimit },
       decides: deciding,
       asker: named(message.author.id),
+      member,
       question,
       english: isEnglish(question),
       images,

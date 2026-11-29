@@ -72,6 +72,11 @@ export interface EvalCase {
   chime?: boolean;
   /** Written by the other member, not the asker of the earlier exchanges. */
   fromOther?: boolean;
+  /**
+   * The asker has the Member role (#150), so the knowledge's member-only sections reach the
+   * request in full; true by default, as for most who chat. False, they get the summaries.
+   */
+  member?: boolean;
   /** Between the last earlier exchange and the question; five minutes by default. */
   gapMs?: number;
   /** Each must be in the answer. */
@@ -1470,6 +1475,7 @@ const IDS = {
   bot: "900000000000000003",
   other: "900000000000000004",
   channel: "900000000000000005",
+  memberRole: "900000000000000006",
 };
 /** Display names as the server shows them; the usernames are never sent. */
 const NAMES: Record<string, string> = { [IDS.asker]: "Penguji Eval", [IDS.other]: "Rina" };
@@ -1560,6 +1566,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       },
     },
     knowledge,
+    memberRoleId: IDS.memberRole,
     log: createLogger({ level: "debug", write: (line) => lines.push(line) }),
     now: () => time,
     reads,
@@ -1567,6 +1574,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     channels: () => EVAL_CHANNELS,
   });
   const inChannel = evalCase.inChannel ?? false;
+  /** The asker's roles, from the message in a channel, from the server for a DM; the other member has none. */
+  const rolesOf = (authorId: string) => ({ cache: new Map(authorId === IDS.asker && evalCase.member !== false ? [[IDS.memberRole, {}]] : []) });
   let sent = 0;
   const reacted: string[] = [];
   /** Each writer's last message, for a reply to it. */
@@ -1583,7 +1592,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       system: false,
       webhookId: null,
       author: { id: authorId, bot, username: "penguji_eval", globalName: NAMES[authorId] ?? null },
-      member: inChannel ? { nickname: null, permissions: { has: () => community?.staff === true }, roles: { cache: new Map() } } : null,
+      member: inChannel ? { nickname: null, permissions: { has: () => community?.staff === true }, roles: rolesOf(authorId) } : null,
       guild: inChannel
         ? {
             members: {
@@ -1608,7 +1617,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
         said.push(options.content ?? "");
         return {};
       },
-      client: { user: { id: IDS.bot, displayName: "Gogo" } },
+      client: { user: { id: IDS.bot, displayName: "Gogo" }, guilds: { cache: new Map([[IDS.guild, { members: { fetch: async () => ({ roles: rolesOf(authorId) }) } }]]) } },
     } as unknown as Message;
     await chat.handle(message);
     last.set(authorId, { id, content: question });

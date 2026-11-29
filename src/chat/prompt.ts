@@ -2,7 +2,7 @@ import type { ChatProvider } from "../config.ts";
 import type { CommunityFact, NoteMode } from "../store/store.ts";
 import type { SiteEvent, SiteProgram } from "../site/api.ts";
 import { formatDateTime, formatDays } from "../wib.ts";
-import { formatKnowledge, type Knowledge } from "./knowledge.ts";
+import { MEMBERS_MARK, formatKnowledge, hasMemberSections, type Knowledge } from "./knowledge.ts";
 import type { ImageInput } from "./media.ts";
 import { formatChannels, type PublicChannel } from "./channels.ts";
 import { LIMITS } from "./limits.ts";
@@ -99,6 +99,11 @@ export interface PromptInput {
   decides?: Deciding;
   /** Who is asking now, named like the speakers in the history. */
   asker: string;
+  /**
+   * The asker has the Member role (#150): only then does the knowledge carry its member-only
+   * sections in full; anyone else's request has their summaries alone.
+   */
+  member?: boolean;
   /** The member's message, cleaned by `cleanQuestion`. */
   question: string;
   /** The message reads as English (#126): the last line before the answer says so. */
@@ -281,7 +286,7 @@ export function systemInstructions(input: PromptInput): string {
 }
 
 /** The instructions and the knowledge: the same for every request while the bot runs, so they can be cached. */
-function stableInstructions({ name, siteUrl, knowledge, reads = false, triages = false, provider = "gemini", limits, memory, community, channels }: PromptInput): string {
+function stableInstructions({ name, siteUrl, knowledge, reads = false, triages = false, provider = "gemini", limits, memory, community, channels, member = false }: PromptInput): string {
   return `Kamu ${name}, bot Discord GDGoC IPB University: asisten yang bisa membantu soal apa saja, dan juga paham soal GDGoC IPB. Kamu menjawab orang di server Discord GDGoC IPB yang menyebut kamu, membalas pesanmu, atau mengirim DM ke kamu.
 
 Gaya bicara:
@@ -363,8 +368,18 @@ Tentang dirimu, untuk dijawab jujur kalau ditanya; ini fakta yang pasti, bukan t
       : ""
   }${reads && triages ? "\n- Di channel chat kamu membaca pesan walau tidak disebut, dan menanggapinya hanya kalau pesannya untukmu." : ""}
 ${memory ? `\n${NOTE_RULES}\n` : ""}${community ? `\n${COMMUNITY_RULES}\n` : ""}
-PENGETAHUAN, dari halaman publik situs. Setiap bagian menyebut sumbernya:
-${fence("pengetahuan", formatKnowledge(knowledge))}${channels ? `\n\nCHANNEL DISCORD, channel publik di server GDGoC IPB yang bisa dilihat semua member:\n${fence("channel", formatChannels(channels))}` : ""}`;
+PENGETAHUAN, dari halaman publik situs. Setiap bagian menyebut sumbernya:${hasMemberSections(knowledge) ? ` ${membersLine(siteUrl, member)}` : ""}
+${fence("pengetahuan", formatKnowledge(knowledge, member))}${channels ? `\n\nCHANNEL DISCORD, channel publik di server GDGoC IPB yang bisa dilihat semua member:\n${fence("channel", formatChannels(channels))}` : ""}`;
+}
+
+/**
+ * What the asker gets of the member-only sections (#150): in full for a member; for anyone
+ * else, their summaries, with how to become a member.
+ */
+function membersLine(siteUrl: string, member: boolean): string {
+  return member
+    ? `Orang yang bertanya punya role Member di server ini, jadi bagian bertanda ${MEMBERS_MARK} boleh kamu jelaskan lengkap.`
+    : `Bagian bertanda ${MEMBERS_MARK} hanya berisi ringkasannya, karena orang yang bertanya belum punya role Member di server ini. Kalau dia menanyakan cara memakainya, jelaskan singkat apa itu dari ringkasannya dan bahwa itu untuk member, tanpa menebak langkah-langkahnya, lalu cara jadi member: masuk dengan akun Google di ${siteUrl}/dashboard dan selesaikan kenalan singkatnya, lalu hubungkan Discord di halaman Profil (${siteUrl}/dashboard/profil) supaya dapat role Member.`;
 }
 
 /**

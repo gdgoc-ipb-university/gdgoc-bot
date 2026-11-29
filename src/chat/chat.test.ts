@@ -1,11 +1,11 @@
-import { MessageFlags, type Message } from "discord.js";
+import { DiscordAPIError, MessageFlags, RESTJSONErrorCodes, type Message } from "discord.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
 import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS } from "./facts.ts";
-import { CHAT_TEXT, CHAT_TEXT_EN, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, CHAT_TEXT_EN, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
 import { channelPolicy } from "./policy.ts";
@@ -25,6 +25,8 @@ function base(
     notesOpen?: boolean;
     fetchImage?: typeof fetch;
     staffRoleIds?: string[];
+    memberRoleId?: string;
+    knowledge?: Parameters<typeof createChat>[0]["knowledge"];
     channels?: Parameters<typeof createChat>[0]["channels"];
     policy?: Parameters<typeof createChat>[0]["policy"];
     factChanged?: Parameters<typeof createChat>[0]["factChanged"];
@@ -49,11 +51,12 @@ function base(
     siteApi,
     store,
     model,
-    knowledge: KNOWLEDGE,
+    knowledge: options.knowledge ?? KNOWLEDGE,
     reads: options.reads,
     notesOpen: options.notesOpen,
     fetchImage: options.fetchImage,
     staffRoleIds: options.staffRoleIds,
+    memberRoleId: options.memberRoleId,
     channels: options.channels,
     policy: options.policy,
     factChanged: options.factChanged,
@@ -74,6 +77,66 @@ const said = (fake: { replies: { content?: string }[] }) => fake.replies.map((re
 /** After a message in a channel, the reminder that the model decides first. */
 /** A mention gets words, with no decision line after it (#108). */
 const DECIDE = "";
+
+describe("member-only knowledge (#150)", () => {
+  const MEMBER_ROLE = "123456789012345678";
+  const knowledge = {
+    sections: [...KNOWLEDGE.sections, { title: "Tugas", source: "https://www.example.com/dashboard/tugas", summary: "Member mengerjakan tugas di dashboard.", text: "Buka Tugas, lalu kirim jawabanmu." }],
+    links: KNOWLEDGE.links,
+  };
+  const full = (system = "") => system.includes("Buka Tugas, lalu kirim jawabanmu.");
+  const summary = (system = "") => system.includes("Member mengerjakan tugas di dashboard.") && !full(system);
+
+  it("gives a member writing in a channel the whole section, and anyone else its summary", async () => {
+    const { send, requests } = setup({ knowledge, memberRoleId: MEMBER_ROLE });
+    await send({ memberRoles: [MEMBER_ROLE] });
+    await send({ memberRoles: ["999999999999999999"] });
+    expect(full(requests[0]?.system)).toBe(true);
+    expect(summary(requests[1]?.system)).toBe(true);
+  });
+
+  it("gives nobody the whole section without MEMBER_ROLE_ID", async () => {
+    const { send, requests } = setup({ knowledge });
+    await send({ memberRoles: [MEMBER_ROLE] });
+    expect(summary(requests[0]?.system)).toBe(true);
+  });
+
+  it("reads a DM writer's roles from the server, forced, once in MEMBERSHIP_MS", async () => {
+    const { send, requests, advance } = setup({ knowledge, memberRoleId: MEMBER_ROLE, config: { dms: true } });
+    const first = await send({ dm: true, mention: false, serverRoles: [MEMBER_ROLE] });
+    expect(first.fetchServerMember).toHaveBeenCalledWith({ user: IDS.author, force: true });
+    advance(MEMBERSHIP_MS - 1);
+    // A later DM in the window isn't asked again, even if the role went meanwhile.
+    const second = await send({ dm: true, mention: false, serverRoles: [] });
+    expect(second.fetchServerMember).not.toHaveBeenCalled();
+    advance(1);
+    const third = await send({ dm: true, mention: false, serverRoles: [] });
+    expect(third.fetchServerMember).toHaveBeenCalledOnce();
+    expect([full(requests[0]?.system), full(requests[1]?.system), summary(requests[2]?.system)]).toEqual([true, true, true]);
+  });
+
+  it("gives a DM writer outside the server the summary, and remembers that", async () => {
+    const { send, requests } = setup({ knowledge, memberRoleId: MEMBER_ROLE, config: { dms: true } });
+    const unknown = new DiscordAPIError({ code: RESTJSONErrorCodes.UnknownMember, message: "Unknown Member" }, RESTJSONErrorCodes.UnknownMember, 404, "GET", "/guilds/x/members/y", {});
+    await send({ dm: true, mention: false, serverRoles: unknown });
+    const again = await send({ dm: true, mention: false, serverRoles: [MEMBER_ROLE] });
+    expect(again.fetchServerMember).not.toHaveBeenCalled();
+    expect(requests.map((request) => summary(request.system))).toEqual([true, true]);
+  });
+
+  it("gives the summary when Discord fails, and asks again next time", async () => {
+    const { send, requests, entries } = setup({ knowledge, memberRoleId: MEMBER_ROLE, config: { dms: true } });
+    await send({ dm: true, mention: false, serverRoles: new Error("Discord is down") });
+    const again = await send({ dm: true, mention: false, serverRoles: [MEMBER_ROLE] });
+    expect(again.fetchServerMember).toHaveBeenCalledOnce();
+    expect([summary(requests[0]?.system), full(requests[1]?.system)]).toEqual([true, true]);
+    expect(entries().some((entry) => entry.msg === "chat could not read a member's roles")).toBe(true);
+    // Without a server to ask, nobody is a member.
+    const { send: sendNoServer, requests: noServer } = setup({ knowledge, memberRoleId: MEMBER_ROLE, config: { dms: true } });
+    await sendNoServer({ dm: true, mention: false });
+    expect(summary(noServer[0]?.system)).toBe(true);
+  });
+});
 
 describe("when the chat answers", () => {
   it("answers a mention in an allowed channel, pinging no one and without link previews", async () => {
