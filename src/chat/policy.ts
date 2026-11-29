@@ -5,6 +5,10 @@ import type { ChannelSetting } from "../site/sync.ts";
  * channel settings on the website; from then on the pulled settings decide, per channel:
  * whether Gogo reads it, may chime in there, how lively it is, and a pause. The settings only
  * ever open a channel @everyone can view now, never one made private since.
+ *
+ * A private channel with no setting from the site, which it never gets because only public
+ * channels reach the site's list, stays with `CHAT_CHANNEL_IDS`: a staff test channel such as
+ * #bot-testing keeps working as it did before the settings (#143, ADR 0017).
  */
 export type Liveliness = "quiet" | "normal" | "lively";
 
@@ -33,17 +37,21 @@ export function channelPolicy(
   isPublic: (channelId: string) => boolean = () => true,
 ): ChannelPolicy {
   const setting = (channelId: string) => settings()?.get(channelId);
-  const reads = (channelId: string, now: number) => {
+  /** Whether `CHAT_CHANNEL_IDS` decides for this channel: before the settings, or for a private channel they never set. */
+  const envDecides = (channelId: string) => {
     const configured = settings();
-    if (!configured) return channelIds.includes(channelId);
-    const each = configured.get(channelId);
+    return !configured || (!configured.has(channelId) && !isPublic(channelId));
+  };
+  const reads = (channelId: string, now: number) => {
+    if (envDecides(channelId)) return channelIds.includes(channelId);
+    const each = setting(channelId);
     return each !== undefined && each.reads && !pausedNow(each, now) && isPublic(channelId);
   };
-  const liveliness = (channelId: string, now: number): Liveliness => (settings() && reads(channelId, now) ? (setting(channelId)?.liveliness ?? "normal") : "normal");
+  const liveliness = (channelId: string, now: number): Liveliness => (!envDecides(channelId) && reads(channelId, now) ? (setting(channelId)?.liveliness ?? "normal") : "normal");
   return {
     reads,
     chimes: (channelId, now) => {
-      if (!settings()) return true;
+      if (envDecides(channelId)) return true;
       return reads(channelId, now) && setting(channelId)?.chimes === true && liveliness(channelId, now) !== "quiet";
     },
     liveliness,

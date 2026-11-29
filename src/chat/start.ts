@@ -139,7 +139,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       channelsChanged: () => log.info("chat's channel settings changed on the site", { configured: syncLoop?.channels() !== undefined }),
       afterRound: () => reports?.send() ?? Promise.resolve(),
     });
-  // Where and how the chat reads: the site's settings once staff saved them, only in public channels, else CHAT_CHANNEL_IDS.
+  // Where and how the chat reads: the site's settings once staff saved them, only in public channels, else CHAT_CHANNEL_IDS;
+  // a private channel the settings never set, like a staff test channel, stays with CHAT_CHANNEL_IDS (#143).
   const policy = channelPolicy(config.channelIds, () => syncLoop?.channels(), (channelId) => publicIds.has(channelId));
   const chat = createChat({ ...options, store, model, knowledge, factChanged, channels: () => channels, policy });
   syncLoop?.start();
