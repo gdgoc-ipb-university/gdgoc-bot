@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
-import { KNOWLEDGE_LIMIT, KnowledgeError, formatKnowledge, linksIn, parseKnowledge, readKnowledge } from "./knowledge.ts";
+import { KNOWLEDGE_LIMIT, KnowledgeError, formatKnowledge, hasMemberSections, linksIn, parseKnowledge, readKnowledge } from "./knowledge.ts";
 
 async function dirWith(files: Record<string, string>): Promise<URL> {
   const dir = await mkdtemp(join(tmpdir(), "knowledge-"));
@@ -17,11 +17,11 @@ describe("the repository's knowledge", () => {
   it("is short, public, and links each section to a page of the site", async () => {
     const knowledge = await readKnowledge();
     expect(knowledge.sections.length).toBeGreaterThan(5);
-    expect(formatKnowledge(knowledge).length).toBeLessThanOrEqual(KNOWLEDGE_LIMIT);
+    expect(formatKnowledge(knowledge, true).length).toBeLessThanOrEqual(KNOWLEDGE_LIMIT);
     for (const { source } of knowledge.sections) {
       expect(["www.gdgocipb.com", "league.gdgocipb.com"]).toContain(new URL(source).hostname);
     }
-    const text = formatKnowledge(knowledge);
+    const text = formatKnowledge(knowledge, true);
     // Public only: no email addresses, phone numbers or Discord ids.
     expect(text).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
     expect(text).not.toMatch(/\d{8,}/);
@@ -52,6 +52,18 @@ describe("parseKnowledge", () => {
     ]);
   });
 
+  it("reads a member-only section's summary, which may link", () => {
+    const markdown = "## Apresiasi\nSumber: https://www.example.com/dashboard/apresiasi\nKhusus member: Member menceritakan prestasinya di https://www.example.com/dashboard/apresiasi.\n\nBuka Apresiasi, lalu buat draft.";
+    expect(parseKnowledge(markdown)).toEqual([
+      {
+        title: "Apresiasi",
+        source: "https://www.example.com/dashboard/apresiasi",
+        summary: "Member menceritakan prestasinya di https://www.example.com/dashboard/apresiasi.",
+        text: "Buka Apresiasi, lalu buat draft.",
+      },
+    ]);
+  });
+
   it.each([
     ["text before the first section", `Halo\n${SECTION}`, "it has text before its first ## section"],
     ["no section", "<!-- only a note -->", "it has no ## sections"],
@@ -59,6 +71,9 @@ describe("parseKnowledge", () => {
     ["an http source", "## Program\nSumber: http://www.example.com/\nTeks.", `"Program" has a source that isn't an https URL`],
     ["nothing after the source", "## Program\nSumber: https://www.example.com/\n", `"Program" has nothing after its source`],
     ["an http link", "## Program\nSumber: https://www.example.com/\nLihat http://www.example.com/x", `"Program" has a link that isn't an https URL`],
+    ["a member-only line without a summary", "## Tugas\nSumber: https://www.example.com/\nKhusus member:  \nTeks.", `"Tugas" has a "Khusus member:" line without a summary`],
+    ["nothing after the summary", "## Tugas\nSumber: https://www.example.com/\nKhusus member: Tugas member.\n", `"Tugas" has nothing after its summary`],
+    ["an http link in the summary", "## Tugas\nSumber: https://www.example.com/\nKhusus member: Lihat http://www.example.com/x\nTeks.", `"Tugas" has a link that isn't an https URL`],
   ])("refuses %s", (_, markdown, message) => {
     expect(() => parseKnowledge(markdown)).toThrow(new KnowledgeError(message));
   });
@@ -74,10 +89,16 @@ describe("readKnowledge", () => {
     const knowledge = await readKnowledge(dir);
     expect(knowledge.sections.map((section) => section.title)).toEqual(["Program", "Kedua"]);
     expect(knowledge.links).toEqual(["https://www.example.com/program", "https://www.example.com/b"]);
-    expect(formatKnowledge(knowledge)).toBe(
+    expect(formatKnowledge(knowledge, false)).toBe(
       "### Program\nSumber: https://www.example.com/program\nStudy Jam terbuka untuk umum.\n\n" +
         "### Kedua\nSumber: https://www.example.com/b\nLihat https://www.example.com/program.",
     );
+  });
+
+  it("lists a summary's links, and counts a member's knowledge, the longest, against the limit", async () => {
+    const tugas = "## Tugas\nSumber: https://www.example.com/a\nKhusus member: Lihat https://www.example.com/dashboard.\n";
+    expect((await readKnowledge(await dirWith({ "a.md": `${tugas}Teks.` }))).links).toEqual(["https://www.example.com/a", "https://www.example.com/dashboard"]);
+    await expect(readKnowledge(await dirWith({ "a.md": `${tugas}${"a".repeat(KNOWLEDGE_LIMIT)}` }))).rejects.toThrow(KnowledgeError);
   });
 
   it("names the file that breaks the format", async () => {
@@ -89,6 +110,34 @@ describe("readKnowledge", () => {
     await expect(readKnowledge(await dirWith({}))).rejects.toThrow(KnowledgeError);
     const long = `## Panjang\nSumber: https://www.example.com/\n${"a".repeat(KNOWLEDGE_LIMIT)}`;
     await expect(readKnowledge(await dirWith({ "a.md": long }))).rejects.toThrow(/more than 10000/);
+  });
+});
+
+describe("formatKnowledge", () => {
+  const knowledge = {
+    sections: [
+      { title: "Program", source: "https://www.example.com/program", text: "Study Jam terbuka untuk umum." },
+      { title: "Tugas", source: "https://www.example.com/dashboard/tugas", summary: "Member mengerjakan tugas di dashboard.", text: "Buka Tugas, pilih tugasnya, lalu kirim jawabanmu." },
+    ],
+    links: [],
+  };
+
+  it("gives a member every section in full, the member-only one marked", () => {
+    expect(formatKnowledge(knowledge, true)).toBe(
+      "### Program\nSumber: https://www.example.com/program\nStudy Jam terbuka untuk umum.\n\n" +
+        "### Tugas (khusus member)\nSumber: https://www.example.com/dashboard/tugas\nBuka Tugas, pilih tugasnya, lalu kirim jawabanmu.",
+    );
+  });
+
+  it("gives anyone else a member-only section's summary, never its text", () => {
+    const text = formatKnowledge(knowledge, false);
+    expect(text).toBe(
+      "### Program\nSumber: https://www.example.com/program\nStudy Jam terbuka untuk umum.\n\n" +
+        "### Tugas (khusus member)\nSumber: https://www.example.com/dashboard/tugas\nMember mengerjakan tugas di dashboard.",
+    );
+    expect(text).not.toContain("kirim jawabanmu");
+    expect(hasMemberSections(knowledge)).toBe(true);
+    expect(hasMemberSections({ sections: knowledge.sections.slice(0, 1), links: [] })).toBe(false);
   });
 });
 
