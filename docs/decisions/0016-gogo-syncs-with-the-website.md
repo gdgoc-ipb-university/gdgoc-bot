@@ -1,6 +1,6 @@
 # 0016. Gogo syncs its memory and settings with the website
 
-- Status: Proposed
+- Status: Proposed; partly superseded by [0017](0017-private-test-channels-stay-with-the-env.md) (private channels the settings never set)
 - Date: 2026-11-24
 - Links: #129, #134, decided by Aldio (Web Tech); the site side is gdgoc-web#401 and its ADR 0014; extends [0015](0015-community-memory.md)
 

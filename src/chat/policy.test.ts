@@ -38,6 +38,17 @@ describe("channelPolicy (#129)", () => {
     expect(channelPolicy(["222"], () => undefined, () => false).reads("222", AT)).toBe(true);
   });
 
+  it("keeps reading a private test channel CHAT_CHANNEL_IDS lists, which the settings never set (#143)", () => {
+    // 777 is private and listed (like #bot-testing), 888 private and not listed, 999 public and listed but not set.
+    const settings = new Map([["222", setting("222", { chimes: false, liveliness: "quiet" })]]);
+    const policy = channelPolicy(["777", "999"], () => settings, (id) => id === "222" || id === "999");
+    expect(["777", "888", "999", "222"].map((id) => policy.reads(id, AT))).toEqual([true, false, false, true]);
+    // As before the settings: it may chime in, at normal liveliness.
+    expect([policy.chimes("777", AT), policy.liveliness("777", AT)]).toEqual([true, "normal"]);
+    expect([policy.chimes("222", AT), policy.liveliness("222", AT)]).toEqual([false, "quiet"]);
+    expect(policy.configured()).toBe(true);
+  });
+
   it("keeps a paused channel silent until the pause ends, or for good without an end", () => {
     const settings = new Map([
       ["222", setting("222", { paused: true, pausedUntil: AT + 60_000 })],

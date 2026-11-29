@@ -36,4 +36,5 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0013](0013-chat-answers-general-questions.md) | The chat answers general questions, with GDGoC IPB knowledge on top (proposed) | 2026-11-23 |
 | [0014](0014-chat-reads-images.md) | The chat reads images, stickers and GIFs, not video (proposed) | 2026-11-23 |
 | [0015](0015-community-memory.md) | Gogo learns facts about the community (proposed) | 2026-11-23 |
-| [0016](0016-gogo-syncs-with-the-website.md) | Gogo syncs its memory and settings with the website (proposed) | 2026-11-24 |
+| [0016](0016-gogo-syncs-with-the-website.md) | Gogo syncs its memory and settings with the website (proposed); partly superseded by [0017](0017-private-test-channels-stay-with-the-env.md) | 2026-11-24 |
+| [0017](0017-private-test-channels-stay-with-the-env.md) | A private test channel stays with `CHAT_CHANNEL_IDS` under the site's settings | 2026-11-29 |
