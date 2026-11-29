@@ -162,34 +162,6 @@ describe("formatKnowledge", () => {
   });
 });
 
-describe("formatKnowledge", () => {
-  const knowledge = {
-    sections: [
-      { title: "Program", source: "https://www.example.com/program", text: "Study Jam terbuka untuk umum." },
-      { title: "Tugas", source: "https://www.example.com/dashboard/tugas", summary: "Member mengerjakan tugas di dashboard.", text: "Buka Tugas, pilih tugasnya, lalu kirim jawabanmu." },
-    ],
-    links: [],
-  };
-
-  it("gives a member every section in full, the member-only one marked", () => {
-    expect(formatKnowledge(knowledge, true)).toBe(
-      "### Program\nSumber: https://www.example.com/program\nStudy Jam terbuka untuk umum.\n\n" +
-        "### Tugas (khusus member)\nSumber: https://www.example.com/dashboard/tugas\nBuka Tugas, pilih tugasnya, lalu kirim jawabanmu.",
-    );
-  });
-
-  it("gives anyone else a member-only section's summary, never its text", () => {
-    const text = formatKnowledge(knowledge, false);
-    expect(text).toBe(
-      "### Program\nSumber: https://www.example.com/program\nStudy Jam terbuka untuk umum.\n\n" +
-        "### Tugas (khusus member)\nSumber: https://www.example.com/dashboard/tugas\nMember mengerjakan tugas di dashboard.",
-    );
-    expect(text).not.toContain("kirim jawabanmu");
-    expect(hasMemberSections(knowledge)).toBe(true);
-    expect(hasMemberSections({ sections: knowledge.sections.slice(0, 1), links: [] })).toBe(false);
-  });
-});
-
 describe("linksIn", () => {
   it("finds links without the punctuation after them", () => {
     expect(linksIn("Lihat https://www.example.com/program. Atau (https://league.example.com/#jadwal), ya!")).toEqual([
