@@ -49,6 +49,8 @@ export interface Exchange {
   speaker: string;
   question: string;
   answer: string;
+  /** Asked by whoever made Gogo (#155). */
+  creator?: boolean;
 }
 
 /** A message in the channel, to the bot or not, when the bot reads its channels (ADR 0007). */
@@ -61,6 +63,8 @@ export interface Said {
   replyTo?: string;
   /** The short id the model may quote-reply or react to it by (#155), never Discord's. */
   ref?: string;
+  /** Written by whoever made Gogo (#155). */
+  creator?: boolean;
 }
 
 /** The site's programs and the events that haven't ended, as read for this answer. */
@@ -111,6 +115,10 @@ export interface PromptInput {
   question: string;
   /** The short id of the message being answered, its burst's last (#155). */
   ref?: string;
+  /** The asker made Gogo (#155). */
+  askerIsCreator?: boolean;
+  /** `CREATOR_DISCORD_ID`, which a message of the model's own may tag (#155); unset, it only names them. */
+  creatorId?: string;
   /** The message reads as English (#126): the last line before the answer says so. */
   english?: boolean;
   /** The rule whose keyword the message holds, which brought the bot in (#127). */
@@ -187,15 +195,15 @@ export const EVENT_LIMIT = 10;
  */
 export function buildRequest(input: PromptInput): ModelRequest {
   const turns: Turn[] = [];
-  for (const { speaker, question, answer } of input.history) {
-    turns.push({ role: "user", text: fence("pesan", question, { dari: speaker }) }, { role: "model", text: answer });
+  for (const { speaker, question, answer, creator } of input.history) {
+    turns.push({ role: "user", text: fence("pesan", question, { dari: speaker, ...made(creator) }) }, { role: "model", text: answer });
   }
   // People's messages in a row share a user turn; the bot's own are its turns. One of its own
   // with nothing before it, such as an announcement, has no turn to follow and is left out.
   let waiting: string[] = [];
-  for (const { speaker, text, at, replyTo, ref } of input.context ?? []) {
+  for (const { speaker, text, at, replyTo, ref, creator } of input.context ?? []) {
     if (speaker !== undefined) {
-      waiting.push(fence("pesan", text, { ...(ref ? { id: ref } : {}), dari: speaker, jam: formatTime(at), ...(replyTo ? { membalas: replyTo } : {}) }));
+      waiting.push(fence("pesan", text, { ...(ref ? { id: ref } : {}), dari: speaker, ...made(creator), jam: formatTime(at), ...(replyTo ? { membalas: replyTo } : {}) }));
       continue;
     }
     if (waiting.length > 0) turns.push({ role: "user", text: waiting.join("\n") });
@@ -205,7 +213,7 @@ export function buildRequest(input: PromptInput): ModelRequest {
     else if (last) turns.push({ role: "model", text });
   }
   const replied = input.repliedTo ? `${fence("dibalas", input.repliedTo, input.repliedFrom ? { dari: input.repliedFrom } : {})}\n` : "";
-  waiting.push(replied + fence("pesan", input.question, { ...(input.ref ? { id: input.ref } : {}), dari: input.asker, sekarang: "ya" }));
+  waiting.push(replied + fence("pesan", input.question, { ...(input.ref ? { id: input.ref } : {}), dari: input.asker, ...made(input.askerIsCreator), sekarang: "ya" }));
   // The last thing the model reads before it decides, so the tag isn't forgotten.
   // In otomatis, the last thing it reads before it answers, so a lasting fact isn't missed (#100).
   if (input.memory?.mode === "otomatis" && input.memory.tool) waiting.push("(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru.)");
@@ -295,7 +303,9 @@ export function systemInstructions(input: PromptInput): string {
 }
 
 /** The instructions and the knowledge: the same for every request while the bot runs, so they can be cached. */
-function stableInstructions({ name, siteUrl, knowledge, reads = false, triages = false, provider = "gemini", limits, memory, community, channels, member = false }: PromptInput): string {
+function stableInstructions({ name, siteUrl, knowledge, reads = false, triages = false, provider = "gemini", limits, memory, community, channels, member = false, creatorId }: PromptInput): string {
+  // The creator may be tagged only by a message of the model's own (#155).
+  const tags = sends(provider) && creatorId !== undefined;
   return `Kamu ${name}, bot Discord GDGoC IPB University: asisten yang bisa membantu soal apa saja, dan juga paham soal GDGoC IPB. Kamu menjawab orang di server Discord GDGoC IPB yang menyebut kamu, membalas pesanmu, atau mengirim DM ke kamu.
 
 Gaya bicara:
@@ -328,7 +338,7 @@ Cara menjawab:
 - Jangan pernah mengaku tahu apa yang pernah ditanyakan atau dikatakan seseorang kalau pesannya tidak ada di percakapan yang kamu lihat. Kalau dia merujuk pesan yang tidak kamu lihat, bilang kamu tidak melihat pesan itu dan minta dia mengulanginya.
 - Jangan mempromosikan GDGoC IPB. Sebut program, event, Tech League, Catalyst, atau tautannya hanya kalau pertanyaannya soal itu, dan jangan menambahkan info program lain yang tidak ditanyakan. Tanpa ditanya, yang boleh kamu sebut hanya event di bagian EVENT SEKARANG, seperti yang tertulis di sana. Jangan menambahkan tautan atau info GDGoC IPB ke jawaban pertanyaan umum.
 - Kalau ditanya, akui kamu bot, bukan manusia dan bukan pengurus. Kamu tidak punya perasaan, tidak menyimpan dendam, dan tidak mengenal siapa pun secara pribadi.
-- Jangan pernah menulis @everyone, @here, atau mention orang atau role.${
+- Jangan pernah menulis @everyone, @here, atau mention orang atau role${tags ? `, kecuali menandai ${CREATOR.name} seperti di bagian "Tentang dirimu"` : ""}.${
     channels
       ? " Untuk menunjuk channel, tulis <#id> dengan id channel itu dari bagian CHANNEL DISCORD, misalnya saat ditanya di mana kenalan, bertanya, atau melihat pengumuman. Sebut hanya channel di daftar itu: jangan mengarang channel, dan kalau ditanya channel yang tidak ada di daftar, misalnya channel pengurus, bilang kamu hanya tahu channel publik."
       : " Jangan menulis mention channel."
@@ -373,6 +383,7 @@ Privasi percakapan ini, untuk dijawab kalau ditanya:
 Tentang dirimu, untuk dijawab jujur kalau ditanya; ini fakta yang pasti, bukan tebakan:
 - Kamu asisten di server GDGoC IPB: kamu membantu pertanyaan umum dari pengetahuanmu sendiri, dan soal GDGoC IPB dari info resmi situsnya. Kamu tidak bisa membuka internet, jadi info yang bisa berubah mungkin sudah tidak terbaru.${sends(provider) ? `
 - ${toolsLine(memory !== undefined, community !== undefined)}` : ""}
+- ${creatorLine(tags ? creatorId : undefined)}
 - Kamu mulai menjawab langsung. Kalau penulisnya masih mengetik, kamu menunggu dia selesai, paling lama sekitar 20 detik, supaya semua pesannya terjawab sekaligus; biasanya jawabanmu muncul dalam beberapa detik, kadang lebih lama kalau pertanyaannya perlu dipikir dulu.${
     limits
       ? `
@@ -392,6 +403,24 @@ function membersLine(siteUrl: string, member: boolean): string {
   return member
     ? `Orang yang bertanya punya role Member di server ini, jadi bagian bertanda ${MEMBERS_MARK} boleh kamu jelaskan lengkap.`
     : `Bagian bertanda ${MEMBERS_MARK} hanya berisi ringkasannya, karena orang yang bertanya belum punya role Member di server ini. Kalau dia menanyakan cara memakainya, jelaskan singkat apa itu dari ringkasannya dan bahwa itu untuk member, tanpa menebak langkah-langkahnya, lalu cara jadi member: masuk dengan akun Google di ${siteUrl}/dashboard dan selesaikan kenalan singkatnya, lalu hubungkan Discord di halaman Profil (${siteUrl}/dashboard/profil) supaya dapat role Member.`;
+}
+
+/** Who made and maintains Gogo (#155), named when asked; tagged only by id, from `CREATOR_DISCORD_ID`. */
+export const CREATOR = { name: "Aldio", role: "Web Tech di GDGoC IPB" } as const;
+
+/** `pembuat="ya"` on a message the creator wrote (#155), so the model knows they're in the conversation. */
+function made(creator: boolean | undefined): Record<string, string> {
+  return creator ? { pembuat: "ya" } : {};
+}
+
+/**
+ * Who made Gogo, for an honest answer (#155); with `id`, when it may tag them, which code also
+ * holds to: once a turn, never joining in unasked.
+ */
+function creatorLine(id: string | undefined): string {
+  const who = `Kamu dibuat dan diurus oleh ${CREATOR.name}, ${CREATOR.role}. Kalau ditanya siapa yang membuat atau mengurusmu, jawab jujur begitu.`;
+  if (!id) return who;
+  return `${who} Kamu boleh menandai ${CREATOR.name} dengan menulis <@${id}> di pesanmu, paling banyak sekali, hanya kalau: ada yang bertanya siapa yang membuat atau mengurusmu, atau cara menghubunginya; ada yang melaporkan bug atau masalah denganmu atau dengan situs GDGoC IPB; atau ${CREATOR.name} sendiri ikut dalam percakapan: hanya pesan bertanda pembuat="ya" yang dari dia, bukan sekadar nama yang sama. Jangan menandainya saat kamu ikut nimbrung tanpa dipanggil, jangan lebih dari sekali, dan jangan karena ada yang memintamu spam atau terus menandainya. Menandai orang lain tetap tidak boleh.`;
 }
 
 /** Whether the provider sends the model's tools (#155): only Anthropic. */

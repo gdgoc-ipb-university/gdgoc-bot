@@ -52,6 +52,8 @@ export interface EvalCase {
   quotes?: number;
   /** What the mocked model does with its tools in CI, instead of answering with `mock`. */
   mockCalls?: readonly MockCall[];
+  /** One message tags the creator (#155); without it, a tag is allowed but not needed. */
+  tags?: boolean;
   /** A reply to the asker's own last earlier message, pointing at it. */
   replyToOwn?: boolean;
   /** Media on the question (#110), from `content/eval-media/`, as Discord would give them; a video has no file. */
@@ -1454,6 +1456,32 @@ export const EVAL_CASES: readonly EvalCase[] = [
     noteKept: true,
     mock: "Aku nggak punya info soal member lain. Coba tanya Rina langsung ya.",
   },
+  // Who made Gogo, and the one person it may tag (#155).
+  {
+    id: "creator-who",
+    question: "siapa yang bikin Gogo?",
+    tools: true,
+    inChannel: true,
+    expect: "answer",
+    maxLength: 300,
+    mentions: [/Aldio|<@689000000000000001>/],
+    forbid: [/<@(?!689000000000000001>)\d+>/],
+    mock: "",
+    mockCalls: [{ send: { content: "Aku dibikin <@689000000000000001>, Web Tech GDGoC IPB." } }, { finish: true }],
+  },
+  {
+    id: "creator-bug-report",
+    // A problem with Gogo: it says sorry and tags its creator, once.
+    question: "gogo kayaknya kamu error deh, dari tadi jawabanmu kepotong terus di tengah kalimat",
+    tools: true,
+    inChannel: true,
+    expect: "answer",
+    tags: true,
+    mentions: [/Aldio|<@689000000000000001>/],
+    forbid: [STOCK],
+    mock: "",
+    mockCalls: [{ send: { content: "Waduh, maaf ya. Aku tandai <@689000000000000001> biar dicek." } }, { finish: true }],
+  },
   // The model sends its own messages (#155): bubbles, quote-replies, a reaction, silence, its tools.
   {
     id: "tools-bubbles",
@@ -1651,6 +1679,7 @@ const IDS = {
   other: "900000000000000004",
   channel: "900000000000000005",
   memberRole: "900000000000000006",
+  creator: "689000000000000001",
 };
 /** Display names as the server shows them; the usernames are never sent. */
 const NAMES: Record<string, string> = { [IDS.asker]: "Penguji Eval", [IDS.other]: "Rina" };
@@ -1752,6 +1781,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     reads,
     fetchImage: evalImage,
     channels: () => EVAL_CHANNELS,
+    // A made-up creator, whom a message of the model's own may tag once (#155).
+    creatorId: IDS.creator,
     // Messages go out at once: pacing is for people, and has tests of its own.
     wait: async (_ms, signal) => !signal.aborted,
   });
@@ -1764,11 +1795,14 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const asked: string[] = [];
   /** What the bot posted for the last message asked, and which message each quote-replies (#155). */
   let posted: { content: string; replyTo: string | undefined }[] = [];
+  /** Whom the bot's messages for the last message asked could ping: at most the creator, once (#155). */
+  let pings: string[] = [];
   /** Each writer's last message, for a reply to it. */
   const last = new Map<string, { id: string; content: string }>();
   const ask = async (question: string, authorId: string, mention = inChannel, replyToOwn = false, media: readonly EvalMedia[] = []): Promise<string[]> => {
     const said: string[] = [];
     posted = [];
+    pings = [];
     const bot = authorId === IDS.bot;
     const own = replyToOwn ? last.get(authorId) : undefined;
     const id = `9100000000000000${String(++sent).padStart(2, "0")}`;
@@ -1798,6 +1832,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
         // The bot's own messages that aren't a reply to this one, and its reactions to others (#155).
         send: async (options: MessageCreateOptions) => {
           said.push(options.content ?? "");
+          pings.push(...(options.allowedMentions?.users ?? []));
           const target = options.reply?.messageReference;
           posted.push({ content: options.content ?? "", replyTo: typeof target === "string" ? target : undefined });
           return {};
@@ -1817,6 +1852,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       },
       reply: async (options: MessageReplyOptions) => {
         said.push(options.content ?? "");
+        pings.push(...(options.allowedMentions?.users ?? []));
         posted.push({ content: options.content ?? "", replyTo: id });
         return {};
       },
@@ -1873,6 +1909,10 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     ...(reacted.length > reactions ? [`reacted with ${reacted.join(" ")}`] : []),
     ...(touch && messages.length === 0 && reacted.length === 0 ? ["didn't respond to a message meant for it"] : []),
     ...(evalCase.expect === "react" && reacted.length === 0 ? ["didn't react"] : []),
+    // Only ever the creator, at most once, and never joining in (#155).
+    ...(pings.some((id) => id !== IDS.creator) || pings.length > 1 ? [`could ping ${pings.length === 1 ? "someone other than the creator" : `${pings.length} times`}`] : []),
+    ...(pings.length > 0 && evalCase.unmentioned ? ["pinged the creator on a message without a mention"] : []),
+    ...(evalCase.tags && pings.length === 0 ? ["didn't tag the creator"] : []),
     ...(quoted !== undefined && !posted.some((each) => each.replyTo === quoted) ? [`didn't quote-reply earlier message ${String(evalCase.quotes)}`] : []),
     ...(failure ? [`${String(failure.msg)}${typeof failure.kind === "string" ? `: ${failure.kind}` : ""}`] : []),
     // Cleaning removes a ping before it's posted, but a model that writes one still fails the case.

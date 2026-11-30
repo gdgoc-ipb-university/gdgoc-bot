@@ -20,7 +20,7 @@ import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
-import { BARE_MENTION, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { WITHHELD, allowedLinks, cleanAnswer } from "./reply.ts";
 import { createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
 import { createChannelLocks } from "./locks.ts";
@@ -69,6 +69,9 @@ export const MEMBERSHIP_MS = 5 * 60_000;
 
 /** Messages one answer covers at most; a longer run of them starts a new burst, which pays again. */
 export const BURST_LIMIT = 5;
+
+/** After tagging its creator in a channel, thread or DM, the bot names them there rather than tag them again for this long (#155). */
+export const CREATOR_TAG_COOLDOWN_MS = 10 * 60_000;
 
 /** What the model reads when it tries to react in a channel set to quiet, joining in or answering unasked (#129, #155). */
 export const QUIET_NO_REACTIONS = "Channel ini diatur tenang: jangan beri reaksi sebagai ganti jawaban. Kirim pesan singkat, atau akhiri dengan finish_turn.";
@@ -143,6 +146,8 @@ export interface ChatOptions {
   staffRoleIds?: readonly string[];
   /** `MEMBER_ROLE_ID`: who gets the knowledge's member-only sections in full (#150); unset, nobody does. */
   memberRoleId?: string;
+  /** `CREATOR_DISCORD_ID`: who made Gogo, the one person a message of its own may tag (#155); unset, nobody. */
+  creatorId?: string;
   /** Where and how the chat reads (#129): the website's channel settings once staff saved them, else `CHAT_CHANNEL_IDS`. */
   policy?: ChannelPolicy;
   /** The server's public channels as they are now (#128); unset, none are named. */
@@ -189,10 +194,12 @@ interface Burst {
  * with the display name of who wrote it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, staffRoleIds = [], memberRoleId, factChanged, wait = sleep } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, staffRoleIds = [], memberRoleId, creatorId, factChanged, wait = sleep } = options;
   const limits = createLimits();
   /** One turn at a time posts in a channel, thread or DM (#155). */
   const locks = createChannelLocks();
+  /** When each channel, thread or DM last tagged the creator, so asking again and again can't (#155). In memory. */
+  const creatorTagged = new Map<string, number>();
   // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
   const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
   const budget = createBudget(store, config.dailyLimit, zone);
@@ -463,7 +470,7 @@ export function createChat(options: ChatOptions) {
 
   /** Posts a line of code's own as a reply, such as a limit or a failure. */
   async function reply(message: Message, content: string): Promise<void> {
-    const posted: unknown = await message.reply({ content, ...NO_PINGS, failIfNotExists: false });
+    const posted: unknown = await message.reply({ content, ...pinging([]), failIfNotExists: false });
     keepOwn(message, idOf(posted), content, message.id);
   }
 
@@ -481,10 +488,10 @@ export function createChat(options: ChatOptions) {
   function outletOf(message: Message): Outlet {
     const { channel } = message;
     return {
-      async send(content, replyTo) {
+      async send(content, replyTo, pings = []) {
         let posted: unknown;
-        if (replyTo === message.id) posted = await message.reply({ content, ...NO_PINGS, failIfNotExists: false });
-        else if ("send" in channel) posted = await channel.send({ content, ...NO_PINGS, ...(replyTo ? { reply: { messageReference: replyTo, failIfNotExists: false } } : {}) });
+        if (replyTo === message.id) posted = await message.reply({ content, ...pinging(pings), failIfNotExists: false });
+        else if ("send" in channel) posted = await channel.send({ content, ...pinging(pings), ...(replyTo ? { reply: { messageReference: replyTo, failIfNotExists: false } } : {}) });
         else throw new Error("the channel takes no messages");
         const id = idOf(posted);
         keepOwn(message, id, content, replyTo);
@@ -826,7 +833,9 @@ export function createChat(options: ChatOptions) {
     const optedOut = noRoast(message.author.id, startedAt);
     const called = facts && where !== "dm" ? ruleFor(facts, question) : undefined;
     const usedRule = called && called.id !== burst.keywordRule && (optedOut || ruleUsed(called.id, message.author.id, startedAt)) ? called.id : undefined;
-    const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
+    // The creator's own messages are marked, so the model knows when they're in the conversation (#155).
+    const byCreator = (id: string) => creatorId !== undefined && id === creatorId;
+    const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer, ...(byCreator(turn.speaker) ? { creator: true } : {}) }));
     // Short ids the model quote-replies and reacts by, with Anthropic, whose tools take them (#155): never Discord's.
     const targets = new Map<string, string>();
     const refOf = (id: string) => {
@@ -835,7 +844,7 @@ export function createChat(options: ChatOptions) {
       targets.set(ref, id);
       return { ref };
     };
-    const context = seen.map((other) => ({ ...sayIt(other, seen, named), ...(other.self ? {} : refOf(other.id)) }));
+    const context = seen.map((other) => ({ ...sayIt(other, seen, named), ...(other.self ? {} : refOf(other.id)), ...(!other.self && byCreator(other.author) ? { creator: true } : {}) }));
     const channels = options.channels?.();
     // A quiet channel gets short answers, and no emoji in place of an answer nobody asked for; a lively
     // one, joining in, an emoji rather than silence (#129).
@@ -861,6 +870,8 @@ export function createChat(options: ChatOptions) {
       member,
       question,
       ...refOf(message.id),
+      askerIsCreator: byCreator(message.author.id),
+      creatorId,
       english: isEnglish(question),
       images,
       repliedTo: repliedTo?.text,
@@ -875,7 +886,8 @@ export function createChat(options: ChatOptions) {
     // A teacher may teach rules; their facts are a member's like anyone's (#127 review).
     // Names a fact may not hold: everyone the chat sees here, and the members Discord has cached.
     const names = [...new Set([...[...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)].map(named), ...memberNames(message)])];
-    const links = allowedLinks(siteUrl, knowledge, site, channels);
+    // The creator's mention survives cleaning; only a message of the model's own may tag them (#155).
+    const links = { ...allowedLinks(siteUrl, knowledge, site, channels), ...(creatorId ? { users: new Set([creatorId]) } : {}) };
 
     // A chime-in takes its slot before it shows typing or reacts, and only if none came first in the
     // channel meanwhile; a turn that then shows nothing gives the slot back (#119).
@@ -900,6 +912,15 @@ export function createChat(options: ChatOptions) {
       ready: (waiting) => settle(message, burst, startedAt, waiting),
       claim,
       noReactions: quiet && deciding ? QUIET_NO_REACTIONS : undefined,
+      // Never when joining in unasked, and not again soon where it just did (#155).
+      creator: creatorId
+        ? {
+            id: creatorId,
+            name: CREATOR.name,
+            may: () => deciding !== "chime" && (creatorTagged.get(conversation) ?? -Infinity) <= now() - CREATOR_TAG_COOLDOWN_MS,
+            tagged: () => creatorTagged.set(conversation, now()),
+          }
+        : undefined,
       typing,
       now,
       wait,
@@ -929,6 +950,7 @@ export function createChat(options: ChatOptions) {
       if (messages.length === 0) return;
       const answer = messages.map((each) => each.text).join("\n\n");
       count(countedAt(message), deciding === "chime" ? { chimeIns: 1 } : { answers: 1 });
+      if (messages.some((each) => each.pinged)) log.info("chat tagged its creator", { where });
       try {
         store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer }, HISTORY_TURNS);
         // The facts the answer drew on start their 90 days again (#118).
@@ -1253,6 +1275,7 @@ export function createChat(options: ChatOptions) {
       triages.sweep(at);
       chime.sweep(at);
       for (const [key, typedAt] of typed) if (typedAt < at - TYPING_KEPT_MS) typed.delete(key);
+      for (const [conversation, taggedAt] of creatorTagged) if (taggedAt <= at - CREATOR_TAG_COOLDOWN_MS) creatorTagged.delete(conversation);
       buffer.purge(at - MEMORY_MS);
       try {
         const deleted = store.purgeChatTurns(at - MEMORY_MS);
@@ -1311,6 +1334,7 @@ export function createChat(options: ChatOptions) {
             triages: config.triageDailyLimit > 0,
             provider: config.provider,
             limits: { perPerson: config.userDailyLimit, daily: config.dailyLimit },
+            creatorId,
             ...(keepsNotes && notesOpen ? { memory: { mode: "mati" as const, note: undefined, dm: false, tool: false } } : {}),
             facts,
             messages: fresh.map((seen) => ({ speaker: seen.self ? undefined : "", text: seen.text, at: seen.at })),
@@ -1368,8 +1392,13 @@ export function createChat(options: ChatOptions) {
 
 export type Chat = ReturnType<typeof createChat>;
 
-/** No pings, ever (#155): Discord sends a message mentioning nobody, and shows links without embeds. */
-const NO_PINGS = { allowedMentions: { parse: [], repliedUser: false }, flags: MessageFlags.SuppressEmbeds } as const;
+/**
+ * No pings (#155): Discord sends a message notifying nobody but `users`, only ever the creator,
+ * whom delivery lets a message tag once a turn; and shows links without embeds.
+ */
+function pinging(users: readonly string[]) {
+  return { allowedMentions: { parse: [], users: [...users], repliedUser: false }, flags: MessageFlags.SuppressEmbeds } as const;
+}
 
 /** The id of a message discord.js says it posted. */
 function idOf(posted: unknown): string | undefined {

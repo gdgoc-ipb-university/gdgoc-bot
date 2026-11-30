@@ -5,7 +5,7 @@ import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS } from "./facts.ts";
-import { CHAT_TEXT, CHAT_TEXT_EN, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, CHAT_TEXT_EN, CREATOR_TAG_COOLDOWN_MS, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
 import { channelPolicy } from "./policy.ts";
@@ -26,6 +26,7 @@ function base(
     fetchImage?: typeof fetch;
     staffRoleIds?: string[];
     memberRoleId?: string;
+    creatorId?: string;
     knowledge?: Parameters<typeof createChat>[0]["knowledge"];
     channels?: Parameters<typeof createChat>[0]["channels"];
     policy?: Parameters<typeof createChat>[0]["policy"];
@@ -57,6 +58,7 @@ function base(
     fetchImage: options.fetchImage,
     staffRoleIds: options.staffRoleIds,
     memberRoleId: options.memberRoleId,
+    creatorId: options.creatorId,
     channels: options.channels,
     policy: options.policy,
     factChanged: options.factChanged,
@@ -149,7 +151,7 @@ describe("when the chat answers", () => {
     expect(fake.replies).toEqual([
       {
         content: "everyone Final daring 17 Januari 2027: https://league.example.com/ (bukan)",
-        allowedMentions: { parse: [], repliedUser: false },
+        allowedMentions: { parse: [], users: [], repliedUser: false },
         flags: MessageFlags.SuppressEmbeds,
         failIfNotExists: false,
       },
@@ -1636,8 +1638,8 @@ describe("the model's own messages (#155)", () => {
     expect(requests[0]?.turns.at(-1)?.text).toContain('<pesan id="m1" dari="Budi Santoso" sekarang="ya">');
     expect(said(fake)).toEqual(["Halo, everyone!", "Finalnya 17 Januari 2027."]);
     // A message of its own goes to the channel; a quote-reply to the one it answers is a reply to it.
-    expect(fake.sent).toEqual([{ content: "Halo, everyone!", allowedMentions: { parse: [], repliedUser: false }, flags: MessageFlags.SuppressEmbeds }]);
-    expect(fake.raw.reply).toHaveBeenCalledWith(expect.objectContaining({ content: "Finalnya 17 Januari 2027.", allowedMentions: { parse: [], repliedUser: false } }));
+    expect(fake.sent).toEqual([{ content: "Halo, everyone!", allowedMentions: { parse: [], users: [], repliedUser: false }, flags: MessageFlags.SuppressEmbeds }]);
+    expect(fake.raw.reply).toHaveBeenCalledWith(expect.objectContaining({ content: "Finalnya 17 Januari 2027.", allowedMentions: { parse: [], users: [], repliedUser: false } }));
     expect(results.map((result) => result.content)).toEqual(["Terkirim.", "Terkirim.", "Giliran selesai."]);
     expect(store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.answer)).toEqual(["Halo, everyone!\n\nFinalnya 17 Januari 2027."]);
     expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ messages: 2 });
@@ -1757,5 +1759,60 @@ describe("edited and deleted messages (#155)", () => {
       return other;
     })();
     expect(said(kept)).toHaveLength(1);
+  });
+});
+
+describe("its creator (#155)", () => {
+  const CREATOR_ID = "689108865857355930";
+  const tag = `<@${CREATOR_ID}>`;
+  const tooled = (answers: FakeAnswer[], options: Parameters<typeof base>[0] = {}) => base({ creatorId: CREATOR_ID, ...options, config: { provider: "anthropic", ...options.config }, answers });
+  const users = (fake: ReturnType<typeof fakeMessage>) => fake.replies.map((reply) => reply.allowedMentions?.users ?? []);
+
+  it("tags its creator once a turn, only in a message of its own, and names them where it just did", async () => {
+    const { send, advance, requests } = tooled([
+      { text: "", calls: [{ send: { content: `Aku dibikin ${tag}.` } }, { send: { content: `Kalau ada bug, kabari ${tag} ya.` } }] },
+      { text: "", calls: [{ send: { content: `Tanya ${tag} aja.` } }] },
+      { text: "", calls: [{ send: { content: `Tanya ${tag} aja.` } }] },
+    ]);
+    const first = await send({ content: `<@${IDS.bot}> siapa yang bikin kamu?` });
+    expect(said(first)).toEqual([`Aku dibikin ${tag}.`, "Kalau ada bug, kabari Aldio ya."]);
+    expect(users(first)).toEqual([[CREATOR_ID], []]);
+    expect(requests[0]?.system).toContain(`Kamu boleh menandai Aldio dengan menulis ${tag} di pesanmu, paling banyak sekali`);
+    // Asked again soon in the same channel: named, not tagged.
+    advance(60_000);
+    const soon = await send({ content: `<@${IDS.bot}> siapa yang bikin kamu sih?`, author: { id: IDS.other } });
+    expect([said(soon), users(soon)]).toEqual([["Tanya Aldio aja."], [[]]]);
+    advance(CREATOR_TAG_COOLDOWN_MS);
+    const later = await send({ content: `<@${IDS.bot}> yang bikin kamu siapa?` });
+    expect(users(later)).toEqual([[CREATOR_ID]]);
+  });
+
+  it("tags its creator once when two people's turns in a channel both would", async () => {
+    const { chat, now } = tooled([{ text: "", calls: [{ send: { content: `Lapor ke ${tag}.` } }] }]);
+    const fakes = [fakeMessage({ at: now() }), fakeMessage({ at: now(), author: { id: IDS.other } })];
+    await Promise.all(fakes.map((fake) => chat.handle(fake.message)));
+    expect(fakes.flatMap((fake) => users(fake))).toEqual([[CREATOR_ID], []]);
+  });
+
+  it("never tags its creator when joining in unasked, nor in plain text", async () => {
+    const chiming = tooled([{ text: "", calls: [{ send: { content: `Ini mungkin bug, coba lapor ${tag}.` } }] }], { config: { chimeDailyLimit: 30 }, reads: true, triage: ["[ikut]"] });
+    const fake = await chiming.send({ content: "eh situsnya error ya?", mention: false, author: { id: IDS.other } });
+    expect([said(fake), users(fake)]).toEqual([["Ini mungkin bug, coba lapor Aldio."], [[]]]);
+
+    const plain = tooled([`Coba lapor ke ${tag} ya.`]);
+    const reply = await plain.send();
+    expect([said(reply), users(reply)]).toEqual([["Coba lapor ke Aldio ya."], [[]]]);
+  });
+
+  it("names its creator without an id, tagging no one, and marks the creator's own messages", async () => {
+    const unset = base({ config: { provider: "anthropic" }, answers: [{ text: "", calls: [{ send: { content: `Yang bikin aku ${tag}.` } }] }] });
+    const fake = await unset.send();
+    expect([said(fake), users(fake)]).toEqual([["Yang bikin aku."], [[]]]);
+    expect(unset.requests[0]?.system).toContain("Kamu dibuat dan diurus oleh Aldio, Web Tech di GDGoC IPB.");
+    expect(unset.requests[0]?.system).not.toContain("Kamu boleh menandai");
+
+    const asked = tooled(["Halo!"]);
+    await asked.send({ author: { id: CREATOR_ID }, names: { nickname: null, globalName: "Aldio" } });
+    expect(asked.requests[0]?.turns.at(-1)?.text).toContain('dari="Aldio" pembuat="ya" sekarang="ya"');
   });
 });

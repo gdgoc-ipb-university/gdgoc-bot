@@ -16,6 +16,8 @@ export interface AllowedLinks {
   links: ReadonlySet<string>;
   /** Public channels the answer may mention as `<#id>` (#128). */
   channels?: ReadonlySet<string>;
+  /** People whose mention `<@id>` survives cleaning: only the creator, whom a message of the model's own may tag (#155). */
+  users?: ReadonlySet<string>;
 }
 
 /** The site's own hosts are those of `SITE_URL` and of the knowledge's sources, such as Tech League's. */
@@ -54,7 +56,7 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks, limit = ANSWE
   // Code blocks keep their spacing and characters; only the text around them is tidied (#107).
   const text = answer
     .split(/(```[\s\S]*?(?:```|$))/)
-    .map((part, index) => (index % 2 === 1 ? stripMentions(part, () => "").replace(/@(everyone|here)\b/gi, "$1") : tidy(part, allowed)))
+    .map((part, index) => (index % 2 === 1 ? stripMentions(part, () => "", () => false).replace(/@(everyone|here)\b/gi, "$1") : tidy(part, allowed)))
     .join("")
     .replace(/\n{3,}/g, "\n\n")
     .trim()
@@ -67,7 +69,7 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks, limit = ANSWE
 
 /** Text outside code: no mentions or pings, only allowed links, no em dashes, tidy spacing. */
 function tidy(part: string, allowed: AllowedLinks): string {
-  return stripMentions(part, (match, id) => (allowed.channels?.has(id) ? match : ""))
+  return stripMentions(part, (match, id) => (allowed.channels?.has(id) ? match : ""), (id) => allowed.users?.has(id) === true)
     // People and roles never; a channel only from the public list (#128).
 
     .replace(/@(everyone|here)\b/gi, "$1")
@@ -95,16 +97,19 @@ function cut(text: string, limit: number): string {
 }
 
 /**
- * Text without user and role mentions, and with only the channel mentions `keep` keeps, removed
- * again until nothing changes: removing one can join what's around it into another, as
- * `<#<#222>999>` becomes `<#999>`, which the next pass removes too.
+ * Text without role mentions, with only the user mentions `person` allows (as `<@id>`) and the
+ * channel mentions `keep` keeps, removed again until nothing changes: removing one can join
+ * what's around it into another, as `<#<#222>999>` becomes `<#999>`, which the next pass removes too.
  */
-function stripMentions(text: string, keep: (match: string, id: string) => string): string {
+function stripMentions(text: string, keep: (match: string, id: string) => string, person: (id: string) => boolean): string {
   let before: string;
   let after = text;
   do {
     before = after;
-    after = before.replace(/<@[!&]?\d+>/g, "").replace(/<#(\d+)>/g, keep);
+    after = before
+      .replace(/<@&\d+>/g, "")
+      .replace(/<@!?(\d+)>/g, (_, id: string) => (person(id) ? `<@${id}>` : ""))
+      .replace(/<#(\d+)>/g, keep);
   } while (after !== before);
   return after;
 }

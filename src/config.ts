@@ -34,6 +34,8 @@ export interface Config {
   memberCommandsPublic: boolean;
   /** The Member role the site gives linked members; unset, /profil can't tell who has it. */
   memberRoleId: string | undefined;
+  /** `CREATOR_DISCORD_ID`: whoever made and maintains Gogo, the one person its chat may tag (#155); unset, it names them and tags nobody. */
+  creatorId: string | undefined;
   announce: AnnounceConfig;
   remind: RemindConfig;
   /** Answers when mentioned, replied to or sent a DM (#6); unset, the chat is off. */
@@ -268,6 +270,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const staffRoleIds = idList("STAFF_ROLE_IDS");
 
   const memberRoleId = snowflake("MEMBER_ROLE_ID", optional("MEMBER_ROLE_ID"));
+  const creatorId = snowflake("CREATOR_DISCORD_ID", optional("CREATOR_DISCORD_ID"));
   const publicSwitch = optional("MEMBER_COMMANDS_PUBLIC")?.toLowerCase() ?? "false";
   if (publicSwitch !== "true" && publicSwitch !== "false") problems.push("MEMBER_COMMANDS_PUBLIC is not true or false");
 
@@ -393,6 +396,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     staffRoleIds,
     memberCommandsPublic: publicSwitch === "true",
     memberRoleId,
+    creatorId,
     announce,
     remind,
     chat:

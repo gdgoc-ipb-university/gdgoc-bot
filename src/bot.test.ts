@@ -28,6 +28,7 @@ const config: Config = {
   staffRoleIds: [],
   memberCommandsPublic: false,
   memberRoleId: undefined,
+  creatorId: undefined,
   announce: {
     eventsChannelId: undefined,
     tasksChannelId: undefined,
