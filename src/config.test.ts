@@ -5,7 +5,9 @@ import {
   DEFAULT_CHAT_DAILY_LIMIT,
   DEFAULT_CHAT_USER_DAILY_LIMIT,
   DEFAULT_ANTHROPIC_DAILY_LIMIT,
+  DEFAULT_ANTHROPIC_THINKING_LEVEL,
   DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT,
+  DEFAULT_ANTHROPIC_USER_DAILY_LIMIT,
   DEFAULT_CHIME_DAILY_LIMIT,
   DEFAULT_DIGEST_DAILY_LIMIT,
   DEFAULT_ANTHROPIC_MODEL,
@@ -225,9 +227,9 @@ describe("loadConfig", () => {
       "OPENROUTER_API_KEY contains a space",
       "OPENROUTER_MODELS is not a comma-separated list of free models (ending in :free, or openrouter/free)",
       "ANTHROPIC_API_KEY contains a space",
-      "ANTHROPIC_MODEL is not a model name such as claude-haiku-5-5",
+      "ANTHROPIC_MODEL is not a model name such as claude-sonnet-5-5",
       "GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite",
-      "GEMINI_THINKING_LEVEL is not one of minimal, low, medium, high",
+      "GEMINI_THINKING_LEVEL is not one of minimal, low, medium, high, auto",
       "CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids",
       "CHAT_DMS is not true or false",
       "CHAT_FOLLOW is not true or false",
@@ -296,17 +298,27 @@ describe("loadConfig", () => {
       });
     });
 
-    it("thinks at the low level unless told otherwise", () => {
+    it("thinks at the low level with Gemini unless told otherwise", () => {
       expect(DEFAULT_GEMINI_THINKING_LEVEL).toBe("low");
       expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "" }).chat?.thinkingLevel).toBe("low");
       expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "minimal" }).chat?.thinkingLevel).toBe("minimal");
+      expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "Auto" }).chat?.thinkingLevel).toBe("auto");
     });
 
-    it("answers through Claude Haiku on Anthropic's API, under its own daily cap", () => {
+    it("reads CHAT_THINKING_LEVEL before GEMINI_THINKING_LEVEL, its older name, and names the one that is wrong (#154)", () => {
+      const env = { ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel };
+      expect(loadConfig({ ...env, CHAT_THINKING_LEVEL: "high", GEMINI_THINKING_LEVEL: "minimal" }).chat?.thinkingLevel).toBe("high");
+      expect(loadConfig({ ...env, CHAT_THINKING_LEVEL: "", GEMINI_THINKING_LEVEL: "minimal" }).chat?.thinkingLevel).toBe("minimal");
+      expect(problemsOf({ ...env, CHAT_THINKING_LEVEL: "max", GEMINI_THINKING_LEVEL: "low" })).toEqual(["CHAT_THINKING_LEVEL is not one of minimal, low, medium, high, auto"]);
+    });
+
+    it("answers through Claude Sonnet on Anthropic's API at auto, under its own daily caps (#154)", () => {
       const env = { ...valid, CHAT_PROVIDER: "Anthropic", ANTHROPIC_API_KEY: "sk-ant-test", CHAT_CHANNEL_IDS: channel };
-      expect(loadConfig(env).chat).toMatchObject({ provider: "anthropic", apiKey: "sk-ant-test", models: [DEFAULT_ANTHROPIC_MODEL], dailyLimit: DEFAULT_ANTHROPIC_DAILY_LIMIT });
-      expect(DEFAULT_ANTHROPIC_MODEL).toBe("claude-haiku-5-5");
-      expect(loadConfig(env).chat?.userDailyLimit).toBe(DEFAULT_CHAT_USER_DAILY_LIMIT);
+      expect(loadConfig(env).chat).toMatchObject({ provider: "anthropic", apiKey: "sk-ant-test", models: [DEFAULT_ANTHROPIC_MODEL], thinkingLevel: DEFAULT_ANTHROPIC_THINKING_LEVEL, dailyLimit: DEFAULT_ANTHROPIC_DAILY_LIMIT });
+      expect([DEFAULT_ANTHROPIC_MODEL, DEFAULT_ANTHROPIC_THINKING_LEVEL]).toEqual(["claude-sonnet-5-5", "auto"]);
+      expect([DEFAULT_ANTHROPIC_DAILY_LIMIT, DEFAULT_ANTHROPIC_USER_DAILY_LIMIT, DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT, DEFAULT_DIGEST_DAILY_LIMIT, DEFAULT_CHIME_DAILY_LIMIT]).toEqual([1_000, 50, 2_000, 12, 30]);
+      expect(loadConfig({ ...env, GEMINI_THINKING_LEVEL: "low" }).chat?.thinkingLevel).toBe("low");
+      expect(loadConfig(env).chat?.userDailyLimit).toBe(DEFAULT_ANTHROPIC_USER_DAILY_LIMIT);
       expect(loadConfig({ ...env, CHAT_USER_DAILY_LIMIT: "5" }).chat?.userDailyLimit).toBe(5);
       expect(loadConfig(env).chat?.triageDailyLimit).toBe(DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT);
       expect(loadConfig({ ...env, CHAT_TRIAGE_DAILY_LIMIT: "0" }).chat?.triageDailyLimit).toBe(0);
@@ -314,7 +326,7 @@ describe("loadConfig", () => {
       expect(loadConfig({ ...env, CHAT_DIGEST_DAILY_LIMIT: "0" }).chat?.digestDailyLimit).toBe(0);
       expect(loadConfig(env).chat?.chimeDailyLimit).toBe(DEFAULT_CHIME_DAILY_LIMIT);
       expect(loadConfig({ ...env, CHAT_CHIME_DAILY_LIMIT: "0" }).chat?.chimeDailyLimit).toBe(0);
-      expect(loadConfig({ ...env, ANTHROPIC_MODEL: "claude-sonnet-5-5", CHAT_DAILY_LIMIT: "100" }).chat).toMatchObject({ models: ["claude-sonnet-5-5"], dailyLimit: 100 });
+      expect(loadConfig({ ...env, ANTHROPIC_MODEL: "claude-haiku-5-5", CHAT_DAILY_LIMIT: "100" }).chat).toMatchObject({ models: ["claude-haiku-5-5"], dailyLimit: 100 });
       // Another provider's key doesn't answer through Anthropic.
       expect(problemsOf({ ...valid, CHAT_PROVIDER: "anthropic", OPENROUTER_API_KEY: "or-key", CHAT_CHANNEL_IDS: channel })).toEqual([
         "CHAT_CHANNEL_IDS or CHAT_DMS is set without ANTHROPIC_API_KEY",

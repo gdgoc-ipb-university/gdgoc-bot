@@ -140,22 +140,26 @@ export const DEFAULT_OPENROUTER_MODELS: readonly string[] = ["baidu/ernie-5.5-fl
  */
 export const DEFAULT_OPENROUTER_DAILY_LIMIT = 40;
 
-export const DEFAULT_ANTHROPIC_MODEL = "claude-haiku-5-5";
+/** Claude Sonnet 5.5, since Aldio's decision of 1 December 2026 (#154, ADR 0020); Claude Haiku 5.5 before (ADR 0010). */
+export const DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5-5";
 /**
- * A cost cap rather than a quota: about seven times the chat's 40 answers a day on
- * OpenRouter. At Haiku's price it stays a few dollars a month (#86).
+ * A guard against runaway use rather than a cost cap, since budget is not a concern (ADR 0020):
+ * several times the answers a day the chat gives, about 30 US dollars a day at most on Sonnet.
  */
-export const DEFAULT_ANTHROPIC_DAILY_LIMIT = 300;
+export const DEFAULT_ANTHROPIC_DAILY_LIMIT = 1_000;
 /** Above the 15 an hour a person gets anyway: a long conversation, but not the whole day's. */
 export const DEFAULT_CHAT_USER_DAILY_LIMIT = 20;
+/** With Anthropic (ADR 0020): a long day's conversations with Sonnet, still a twentieth of the day's answers. */
+export const DEFAULT_ANTHROPIC_USER_DAILY_LIMIT = 50;
 /**
- * Triage requests a day on Anthropic, about a thousand tokens each: at most about 10 US cents
- * a day (#92). On the free providers each would spend the free quota, so none by default.
+ * Triage requests a day on Anthropic, about a thousand tokens each without thinking: at most
+ * about 4 US dollars a day on Sonnet (#92, ADR 0020). On the free providers each would spend
+ * the free quota, so none by default.
  */
-export const DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT = 1_000;
-/** Digests a WIB day with Anthropic (#118): two an hour at most across the chat channels, about half a US cent a day. */
+export const DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT = 2_000;
+/** Digests a WIB day with Anthropic (#118): two an hour at most across the chat channels. */
 export const DEFAULT_DIGEST_DAILY_LIMIT = 12;
-/** Chime-ins a WIB day with Anthropic (#119): about three US cents a day at most. */
+/** Chime-ins a WIB day with Anthropic (#119): how often Gogo joins in uncalled, not what it costs. */
 export const DEFAULT_CHIME_DAILY_LIMIT = 30;
 
 /**
@@ -166,10 +170,15 @@ export function isFreeModel(id: string): boolean {
   return id === "openrouter/free" || /^[a-z0-9][\w.-]*\/[\w.-]+:free$/i.test(id);
 }
 
-/** The thinking levels Google documents for gemini-3.5-flash-lite, whose own default is minimal. */
-export const THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
+/**
+ * The thinking levels Google documents for gemini-3.5-flash-lite, whose own default is minimal,
+ * and `auto` (#154): no level in the request, so the model decides how much to think.
+ */
+export const THINKING_LEVELS = ["minimal", "low", "medium", "high", "auto"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export const DEFAULT_GEMINI_THINKING_LEVEL: ThinkingLevel = "low";
+/** Claude Sonnet 5.5 decides for itself how much to think (ADR 0020). */
+export const DEFAULT_ANTHROPIC_THINKING_LEVEL: ThinkingLevel = "auto";
 
 export function isThinkingLevel(value: string): value is ThinkingLevel {
   return (THINKING_LEVELS as readonly string[]).includes(value);
@@ -313,12 +322,14 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const anthropicApiKey = optional("ANTHROPIC_API_KEY");
   if (anthropicApiKey && /\s/.test(anthropicApiKey)) problems.push("ANTHROPIC_API_KEY contains a space");
   const anthropicModel = optional("ANTHROPIC_MODEL") ?? DEFAULT_ANTHROPIC_MODEL;
-  if (!/^claude-[a-z0-9.-]+$/.test(anthropicModel)) problems.push("ANTHROPIC_MODEL is not a model name such as claude-haiku-5-5");
+  if (!/^claude-[a-z0-9.-]+$/.test(anthropicModel)) problems.push("ANTHROPIC_MODEL is not a model name such as claude-sonnet-5-5");
   const geminiModel = optional("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL;
   // It becomes part of the request's path.
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(geminiModel)) problems.push("GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite");
-  const thinkingLevel = optional("GEMINI_THINKING_LEVEL")?.toLowerCase() ?? DEFAULT_GEMINI_THINKING_LEVEL;
-  if (!isThinkingLevel(thinkingLevel)) problems.push(`GEMINI_THINKING_LEVEL is not one of ${THINKING_LEVELS.join(", ")}`);
+  // CHAT_THINKING_LEVEL names it for every provider (#154); GEMINI_THINKING_LEVEL, its older name, still counts when it is unset.
+  const thinkingName = optional("CHAT_THINKING_LEVEL") !== undefined ? "CHAT_THINKING_LEVEL" : "GEMINI_THINKING_LEVEL";
+  const thinkingLevel = optional(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
+  if (!isThinkingLevel(thinkingLevel)) problems.push(`${thinkingName} is not one of ${THINKING_LEVELS.join(", ")}`);
   const chatChannelIds = idList("CHAT_CHANNEL_IDS");
   const dmSwitch = optional("CHAT_DMS")?.toLowerCase() ?? "false";
   if (dmSwitch !== "true" && dmSwitch !== "false") problems.push("CHAT_DMS is not true or false");
@@ -337,7 +348,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     problems.push("CHAT_DAILY_LIMIT is not a whole number from 1 to 10000");
   }
   const userLimit = optional("CHAT_USER_DAILY_LIMIT");
-  const userDailyLimit = userLimit !== undefined ? Number(userLimit) : DEFAULT_CHAT_USER_DAILY_LIMIT;
+  const userDailyLimit = userLimit !== undefined ? Number(userLimit) : provider === "anthropic" ? DEFAULT_ANTHROPIC_USER_DAILY_LIMIT : DEFAULT_CHAT_USER_DAILY_LIMIT;
   if (!Number.isInteger(userDailyLimit) || userDailyLimit < 1 || userDailyLimit > 1_000) {
     problems.push("CHAT_USER_DAILY_LIMIT is not a whole number from 1 to 1000");
   }

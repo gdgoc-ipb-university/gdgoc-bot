@@ -1,6 +1,6 @@
 # Deploying the bot
 
-The bot runs on Evergarden, the chapter's production host, as systemd user units of `arisu`, the production user, built from the `release` branch ([ADR 0009](decisions/0009-bot-runs-release-on-evergarden.md)). It moved there from the staging VM, Tsukuru, on 13 November 2026 (#51). It is the only copy that uses the chapter's bot token: there is no staging bot, because two copies would answer every message twice.
+The bot runs on Mitya, the chapter's production host, as systemd user units of `arisu`, the production user, built from the `release` branch ([ADR 0018](decisions/0018-bot-runs-release-on-mitya.md)). It moved from the staging VM, Tsukuru, to Evergarden on 13 November 2026 (#51), and from Evergarden to Mitya on 26 November 2026 (#146), when production left Evergarden to free it for development work. It is the only copy that uses the chapter's bot token: there is no staging bot, because two copies would answer every message twice.
 
 ## How a release reaches the host
 
@@ -27,10 +27,10 @@ So a merged release pull request is live within about 5 minutes, plus the instal
 
 The orchestrator does this once on the host, as `arisu`. The `systemctl --user` and `journalctl --user` commands need `arisu`'s own user manager, which lingering keeps running (step 4): SSH in as `arisu`, or from an admin account run `sudo -iu arisu`, then `export XDG_RUNTIME_DIR=/run/user/$(id -u)`. Before starting:
 
-- **Node:** 24.20.0 is in `arisu`'s `~/.nvm`. Both service units put `~/.nvm/versions/node/v24.20.0/bin` on `PATH`, because nvm is not on a non-interactive `PATH`. Evergarden's system Node is another version, and the units don't use it.
+- **Node:** 24.20.0 is in `arisu`'s `~/.nvm`. Both service units put `~/.nvm/versions/node/v24.20.0/bin` on `PATH`, because nvm is not on a non-interactive `PATH`. Mitya's system Node is another version (24.22.3), and the units don't use it.
 - **pnpm:** it must be on that Node's `bin`. If `~/.nvm/versions/node/v24.20.0/bin/pnpm` doesn't exist, run `corepack enable pnpm` with that Node. Either way, pnpm switches to the version in `packageManager`.
 - **Tools:** `git`, `curl` and `flock` are on `/usr/bin`.
-- **systemd 254 or later** (`systemctl --version`) for the growing restart delay. Older versions ignore `RestartSteps` and `RestartMaxDelaySec` and restart every 15 seconds. Evergarden has 255.
+- **systemd 254 or later** (`systemctl --version`) for the growing restart delay. Older versions ignore `RestartSteps` and `RestartMaxDelaySec` and restart every 15 seconds. Mitya has 257.
 - **Port:** 3110 is free for the health endpoint (`ss -ltn 'sport = :3110'` prints only the header). Otherwise pick another port and set `HEALTH_PORT`.
 
 ### Credentials
@@ -40,7 +40,7 @@ Every credential on the chapter's hosts lives under `~/credentials/<project>/` o
 | File | What it is | Used through |
 | --- | --- | --- |
 | `env` | The environment file, with the bot token and the other keys, the chat's provider key included | `~/.config/gdgoc-bot/env`, a symlink to it, which `gdgoc-bot.service` and `update.sh` read |
-| `deploy-key` | The read-only deploy key, titled "Evergarden (read-only)" on GitHub | The checkout's `core.sshCommand` |
+| `deploy-key` | The read-only deploy key, titled after its host on GitHub (Mitya still uses Evergarden's; see [1. Deploy key](#1-deploy-key)) | The checkout's `core.sshCommand` |
 | `heartbeat` | The Uptime Kuma push URL | `gdgoc-bot-heartbeat.service` (see [6. Heartbeat](#6-heartbeat)) |
 
 Each host gets its own deploy key. Copy `env` and `heartbeat` only host to host, over SSH: never through a chat, an issue or a clipboard.
@@ -49,15 +49,17 @@ Each host gets its own deploy key. Copy `env` and `heartbeat` only host to host,
 
 ```sh
 install -d -m 700 ~/credentials ~/credentials/gdgoc-bot
-ssh-keygen -t ed25519 -N "" -C "evergarden gdgoc-bot read-only" -f ~/credentials/gdgoc-bot/deploy-key
+ssh-keygen -t ed25519 -N "" -C "$(uname -n) gdgoc-bot read-only" -f ~/credentials/gdgoc-bot/deploy-key
 cat ~/credentials/gdgoc-bot/deploy-key.pub
 ```
 
-Add the public key under **Settings → Deploy keys → Add deploy key** in `gdgoc-ipb-university/gdgoc-bot`, titled "Evergarden (read-only)", with **Allow write access** off. Or, from a machine where `gh` has admin rights on the repository:
+Add the public key under **Settings → Deploy keys → Add deploy key** in `gdgoc-ipb-university/gdgoc-bot`, titled after the host, like "Mitya (read-only)", with **Allow write access** off. Or, from a machine where `gh` has admin rights on the repository:
 
 ```sh
-gh repo deploy-key add deploy-key.pub -R gdgoc-ipb-university/gdgoc-bot -t "Evergarden (read-only)"
+gh repo deploy-key add deploy-key.pub -R gdgoc-ipb-university/gdgoc-bot -t "Mitya (read-only)"
 ```
+
+Mitya doesn't have a key of its own yet: the move of 26 November 2026 copied over the key made on Evergarden, titled "Evergarden (read-only)" on GitHub, and Evergarden still holds a copy. An old "Tsukuru staging VM (read-only deploy)" key is on GitHub too. Give Mitya its own key, switch the checkout's `core.sshCommand` to it, then delete the other two.
 
 ### 2. Checkout
 
@@ -95,7 +97,7 @@ Then fill in `~/credentials/gdgoc-bot/env` with an editor, one `NAME=value` per 
 - `STAFF_LOG_CHANNEL_ID`: `#moderation-announcements` in Orang Dalam, where AutoMod alerts already go (decided on #7, 14 November 2026), so every staff action is logged there too. Leave it out to keep them in the journal only.
 - `STAFF_ROLE_IDS`: the Core Team role's id, so organizers can use the staff commands without Manage Server (decided on #7, 14 November 2026). Add BoD's role, comma-separated, once the site syncs it (gdgoc-ipb-university/gdgoc-web#243), and restart. Leave it out to keep the staff commands for Manage Server only.
 - `MEMBER_COMMANDS_PUBLIC`: leave it out, or `false`, while `SITE_API_URL` is the development deployment's, so `/event`, `/tugas` and `/profil` stay with Manage Server and staging data never reaches the whole server. Set `true` once the bot reads production.
-- `MEMBER_ROLE_ID=1570125291073048617`: "Member Team", the role the site manages, for `/profil`.
+- `MEMBER_ROLE_ID=1570125291073048617`: "Member Team", the role the site manages, for `/profil` and for who gets the chat's member-only knowledge in full (#150).
 - `ANNOUNCE_EVENTS_CHANNEL_ID=1570312647302320218` and `ANNOUNCE_TASKS_CHANNEL_ID=1570312647302320218`: `#bot-testing` for both while the bot reads the development deployment (decided on #4, 12 November 2026). Event posts move to `#「📢」announcements` (`1570108793042378853`) once it reads production; task posts go to their cohort's channel once the site creates them (gdgoc-ipb-university/gdgoc-web#244), without a change here.
 - `ANNOUNCE_EVENTS_PING_ROLE_ID` and `ANNOUNCE_TASKS_PING_ROLE_ID`: leave them out until there are roles to ping, such as the "Kabar …" roles.
 - `ANNOUNCE_INTERVAL_MINUTES`: only to poll the site more or less often than every 5 minutes. Reminders read the site at the same interval.
@@ -107,7 +109,9 @@ Then fill in `~/credentials/gdgoc-bot/env` with an editor, one `NAME=value` per 
 - `CHAT_DMS`: leave it out, or `false`, for the same reason. Set `true` once the bot reads production.
 - `GEMINI_MODEL` and `CHAT_DAILY_LIMIT`: only to change the model, or to follow the daily quota AI Studio shows for the project (the default 400 sits under 500).
 - `CHAT_FOLLOW`: leave it out. The chat then reads every message in its channels once **Message Content Intent** is on under **Bot** for the application in the Developer Portal ([ADR 0007](decisions/0007-chat-names-people-and-reads-its-channels.md)); until then it logs `the Message Content intent is off…` at start and reads only messages for it. Turn the intent on before you restart, or restart after. `false` stops the reading without touching the portal.
-- `GEMINI_THINKING_LEVEL`: leave it out for `low` ([ADR 0006](decisions/0006-chat-thinks-at-a-low-level.md)). `minimal` answers fastest, `medium` and `high` think longer and answer slower. A model that doesn't take the level answers every message with an error, so run `pnpm eval:chat` after changing either.
+- `CHAT_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, `ANTHROPIC_MODEL=claude-sonnet-5-5` and `CHAT_THINKING_LEVEL=auto`: the chat on Claude Sonnet 5.5, deciding for itself how much to think, since Aldio's decision of 1 December 2026 ([ADR 0020](decisions/0020-chat-on-claude-sonnet-auto-thinking.md)). Both are the defaults with Anthropic; set them anyway, so the file says what runs. Remove `GEMINI_THINKING_LEVEL` if it is there: `CHAT_THINKING_LEVEL` wins over it, but one name is clearer. To go back to Haiku, set `ANTHROPIC_MODEL=claude-haiku-5-5` and `CHAT_THINKING_LEVEL=low`, and restart.
+- `CHAT_DAILY_LIMIT=1000`, `CHAT_USER_DAILY_LIMIT=50` and `CHAT_TRIAGE_DAILY_LIMIT=2000`: the caps with Sonnet, sized against runaway use rather than cost since budget is not a concern (ADR 0020); they are also the defaults with Anthropic. Leave `CHAT_DIGEST_DAILY_LIMIT` (12) and `CHAT_CHIME_DAILY_LIMIT` (30) out: they limit how often Gogo speaks up uncalled, not what it costs. A spend limit on the Anthropic account stays the backstop.
+- `CHAT_THINKING_LEVEL` with Gemini or OpenRouter: leave it out for `low` ([ADR 0006](decisions/0006-chat-thinks-at-a-low-level.md)). `minimal` answers fastest, `medium` and `high` think longer and answer slower, `auto` leaves it to the model. A model that doesn't take the level answers every message with an error, so run `pnpm eval:chat` after changing either. `GEMINI_THINKING_LEVEL`, its older name, still works when `CHAT_THINKING_LEVEL` is unset.
 
 In each chat channel the bot needs View Channel, Send Messages and Read Message History, which a reply and reading the last messages after a start need, Send Messages in Threads to answer in its threads, and Add Reactions to react to a message without a mention. Without Add Reactions it logs `could not react` and stays silent instead.
 
@@ -131,7 +135,7 @@ systemctl --user enable --now gdgoc-bot-update.timer
 
 If it says `Linger=no`, an admin account runs `sudo loginctl enable-linger arisu` first.
 
-`MemoryMax` only works when the user manager has the memory controller. `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers` should list `memory`; on Evergarden it delegates `cpu memory pids`. `arisu`'s slice has CPU and memory reserved ahead of development sessions (gdgoc-ipb-university/gdgoc-web#278).
+`MemoryMax` only works when the user manager has the memory controller. `cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers` should list `memory`; on Mitya it delegates `cpu memory pids`. On Evergarden, `arisu`'s slice had CPU and memory reserved ahead of development sessions (gdgoc-ipb-university/gdgoc-web#278); Mitya has no such reservation.
 
 ### 5. First run
 
@@ -199,19 +203,19 @@ A healthy push logs nothing of its own, and the monitor turns green. A `down` pu
 - **Starting announcements over.** Stop the bot and delete `~/.local/state/gdgoc-bot/store.db`. The next start posts nothing that already exists and no longer edits the earlier posts. The reminders are scheduled again from the open tasks, and those whose time has passed aren't sent. Delete it when the bot switches from the development deployment to production, so staging items are forgotten. Keep it when `SITE_API_URL` only moves between production hosts, as at the Convex cutover: the data is the same, so nothing is posted twice.
 - **Chat.** At start the bot logs `chat on` with the model, thinking level and channels, or why the chat is off. Each answer logs `chat answered`, with its time in `ms` and its tokens, `thoughtTokens` included, and `followed` when nobody mentioned the bot; `chat triaged` with the `decision` on a message without a mention, and `the model did not triage` when that failed; `chat reacted` and `chat stayed silent` when the model chose an emoji or silence; `member note saved` and `member note cleared` when the model wrote a member's note, never its text (#100); `chat dropped a draft` when the writer's next message came before the answer was posted, and one answer covered both; `chat read the channel's last messages` with how many it `kept`, once per channel or thread after a start, or `could not read the channel's last messages`; `chat limited`, `chat resting` and `the model did not answer` say why one wasn't: `journalctl --user -u gdgoc-bot -o cat | grep chat`. Never a message's text. To turn the chat off, remove `CHAT_CHANNEL_IDS` and `CHAT_DMS` from the environment file and restart. To rotate the chat's key, create a new one with the provider (Anthropic's console for `ANTHROPIC_API_KEY`), set it in the environment file, restart, and delete the old one there. With `CHAT_PROVIDER=anthropic` every request is paid: `CHAT_DAILY_LIMIT` and `CHAT_USER_DAILY_LIMIT` cap the answers, `CHAT_TRIAGE_DAILY_LIMIT` the triage of messages without a mention, and a spend limit on the Anthropic account caps it again (ADR 0010). With `INCIDENT_WEBHOOK_URL` set, a rejected key, a billing problem, and rate limits, overload or timeouts that last are posted to the incident channel, and logged as `incident alert posted`; `chat on` says whether the alerts are on (`incidentAlerts`). Rotating the webhook on the site's side means copying the line here again and restarting.
 - **Forgetting the chat's conversations early.** The chat keeps the last 12 exchanges of each channel, thread or DM for at most 24 hours, each keyed `<channel id>:<user id>` by who asked. When someone asks staff to have theirs deleted sooner, delete theirs with their Discord user id, while the bot runs: `node -e 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.env.HOME + "/.local/state/gdgoc-bot/store.db"); console.log(db.prepare("DELETE FROM chat_turns WHERE conversation LIKE ?").run("%:" + process.argv[1]).changes, "deleted"); db.close()' <user id>`. To delete everyone's: `node -e 'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.env.HOME + "/.local/state/gdgoc-bot/store.db"); console.log(db.prepare("DELETE FROM chat_turns").run().changes, "deleted"); db.close()'`. Their next answers start without context, nothing else changes. What the provider already received can't be deleted from here: Anthropic deletes it within 30 days (ADR 0010).
-- **Checking the chat against its model.** The keys are only here, so `pnpm eval:chat` runs here: `cd ~/gdgoc-bot && node --env-file=$HOME/.config/gdgoc-bot/env scripts/eval-chat.ts`, with Node 24 on `PATH`, against the provider in `CHAT_PROVIDER`; with Anthropic, a full run of about 45 answers and 21 triage requests costs about 1.4 US cents, and prints the tokens, the time (mean, median and p90, per request and per case) and the cost. To compare OpenRouter's free models one by one, add `--model baidu/ernie-5.5-flash-preview:free` (with `CHAT_PROVIDER=openrouter` in front of the command if the file doesn't set it yet). It sends about 45 requests (`pnpm eval:chat follow-` about 12, for messages without a mention) from the same free quota as the bot, so under OpenRouter's 50 a day, which the bot shares, compare models with `core` (11 requests) or `follow-` (about 12) one model at a time until the account has bought 10 credits; it prints the free requests left today first, and prints the answers to its fixed questions, never a member's message. For a branch that isn't released yet, run it from a separate clone rather than in `~/gdgoc-bot`, which only the updater writes.
+- **Checking the chat against its model.** The keys are only here, so `pnpm eval:chat` runs here: `cd ~/gdgoc-bot && node --env-file=$HOME/.config/gdgoc-bot/env scripts/eval-chat.ts`, with Node 24 on `PATH`, against the provider in `CHAT_PROVIDER`; with Anthropic, a full run of about 45 answers and 21 triage requests cost about 1.4 US cents on Haiku and should stay under a dollar on Sonnet 5.5 at `auto`, and prints the tokens, the time (mean, median and p90, per request and per case) and the cost. To compare OpenRouter's free models one by one, add `--model baidu/ernie-5.5-flash-preview:free` (with `CHAT_PROVIDER=openrouter` in front of the command if the file doesn't set it yet). It sends about 45 requests (`pnpm eval:chat follow-` about 12, for messages without a mention) from the same free quota as the bot, so under OpenRouter's 50 a day, which the bot shares, compare models with `core` (11 requests) or `follow-` (about 12) one model at a time until the account has bought 10 credits; it prints the free requests left today first, and prints the answers to its fixed questions, never a member's message. For a branch that isn't released yet, run it from a separate clone rather than in `~/gdgoc-bot`, which only the updater writes.
 - **Who sent what.** Every `/umumkan` send logs `announcement sent` with the sender's id, the channel id and the message link: `journalctl --user -u gdgoc-bot -o cat | grep 'announcement sent'`.
 - **Commands missing in Discord.** If the bot's log says `could not register slash commands` with `Missing Access`, the bot was added without the `applications.commands` scope. Open `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands` and pick the chapter server again.
 
 ## Moving to another host
 
-The bot moved from Tsukuru to Evergarden this way on 13 November 2026 (#51), and moves again, or back, the same way. Two copies must never run at once, so the old copy's updater stops first and the old bot is masked before the new one starts. The bot is offline for 2 to 5 minutes: slash commands during the gap fail, and Discord doesn't retry them. Pause the "Gogo bot" monitor in Kuma during the switch, or it alerts.
+The bot moved from Tsukuru to Evergarden this way on 13 November 2026 (#51), and from Evergarden to Mitya on 26 November 2026 (#146); it moves again, or back, the same way. In the move to Mitya, Evergarden's units were disabled but not masked: mask them as in step 2 of the switch. Two copies must never run at once, so the old copy's updater stops first and the old bot is masked before the new one starts. The bot is offline for 2 to 5 minutes: slash commands during the gap fail, and Discord doesn't retry them. Pause the "Gogo bot" monitor in Kuma during the switch, or it alerts.
 
 ### Preparing the new host
 
 As the new host's production user, follow the one-time setup, with these changes:
 
-- **Deploy key:** a new one, titled after the host, like "Evergarden (read-only)". The old host keeps its own until the rollback window ends.
+- **Deploy key:** a new one, titled after the host, like "Mitya (read-only)". The old host keeps its own until the rollback window ends.
 - **Credentials:** copy the environment file and the push URL file from the old host, host to host over SSH, into `~/credentials/gdgoc-bot/` as 0600 files, and link the environment file as in step 3. No values change in a move.
 - **Build by hand:** `cd ~/gdgoc-bot && pnpm install --frozen-lockfile && pnpm build`, with Node 24 on `PATH`. Don't run `update.sh` or start `gdgoc-bot-update.service` before the switch: `update.sh` restarts `gdgoc-bot.service`, which would start a second copy.
 - **Units:** install them as in steps 4 and 6, and run `daemon-reload`, but enable and start nothing yet.
@@ -239,11 +243,11 @@ Until the rollback window ends, 14 days after the move or at gdgoc-ipb-universit
 
 1. **New host, off:** switch steps 1 to 3 there: the updater off, then the bot and the heartbeat off, and the bot masked, its unit file renamed to `gdgoc-bot.service.moved-to-<old host>`.
 2. **Move the state back:** copy `~/.local/state/gdgoc-bot/` back to the old host.
-3. **Old host, on:** unmask the bot and rename its unit file back, then start the bot and the updater. On Tsukuru:
+3. **Old host, on:** unmask the bot and rename its unit file back, then start the bot and the updater:
 
    ```sh
    systemctl --user unmask gdgoc-bot.service
-   mv ~/.config/systemd/user/gdgoc-bot.service.moved-to-evergarden ~/.config/systemd/user/gdgoc-bot.service
+   mv ~/.config/systemd/user/gdgoc-bot.service.moved-to-<new host> ~/.config/systemd/user/gdgoc-bot.service
    systemctl --user daemon-reload
    systemctl --user enable --now gdgoc-bot.service gdgoc-bot-update.timer
    ```

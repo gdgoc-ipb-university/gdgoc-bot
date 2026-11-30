@@ -29,8 +29,8 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0006](0006-chat-thinks-at-a-low-level.md) | The chat thinks at Gemini's low level before it answers | 2026-11-13 |
 | [0007](0007-chat-names-people-and-reads-its-channels.md) | The chat names people by display name, and reads its chat channels | 2026-11-13 |
 | [0008](0008-chat-on-openrouter-free-models.md) | The chat answers through OpenRouter's free models | 2026-11-13 |
-| [0009](0009-bot-runs-release-on-evergarden.md) | The bot runs `release` on Evergarden, the chapter's production host | 2026-11-13 |
-| [0010](0010-chat-on-claude-haiku.md) | The chat answers through Claude Haiku on Anthropic's API (proposed) | 2026-11-22 |
+| [0009](0009-bot-runs-release-on-evergarden.md) | The bot runs `release` on Evergarden, the chapter's production host; superseded by [0018](0018-bot-runs-release-on-mitya.md) | 2026-11-13 |
+| [0010](0010-chat-on-claude-haiku.md) | The chat answers through Claude Haiku on Anthropic's API (proposed); partly superseded by [0020](0020-chat-on-claude-sonnet-auto-thinking.md) | 2026-11-22 |
 | [0011](0011-the-model-decides-when-the-chat-replies.md) | The model decides when the chat replies, without a hold (proposed) | 2026-11-23 |
 | [0012](0012-opt-in-member-notes.md) | Gogo keeps an opt-in note per member (proposed) | 2026-11-23 |
 | [0013](0013-chat-answers-general-questions.md) | The chat answers general questions, with GDGoC IPB knowledge on top (proposed) | 2026-11-23 |
@@ -38,3 +38,6 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0015](0015-community-memory.md) | Gogo learns facts about the community (proposed) | 2026-11-23 |
 | [0016](0016-gogo-syncs-with-the-website.md) | Gogo syncs its memory and settings with the website (proposed); partly superseded by [0017](0017-private-test-channels-stay-with-the-env.md) | 2026-11-24 |
 | [0017](0017-private-test-channels-stay-with-the-env.md) | A private test channel stays with `CHAT_CHANNEL_IDS` under the site's settings | 2026-11-29 |
+| [0018](0018-bot-runs-release-on-mitya.md) | The bot runs `release` on Mitya | 2026-11-26 |
+| [0019](0019-website-how-to-member-detail-no-plugs.md) | Gogo explains the website, member-only flows only to members, and plugs no event that isn't happening | 2026-11-30 |
+| [0020](0020-chat-on-claude-sonnet-auto-thinking.md) | The chat answers through Claude Sonnet 5.5, deciding for itself how much to think | 2026-12-01 |

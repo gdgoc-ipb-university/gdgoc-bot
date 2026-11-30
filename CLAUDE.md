@@ -19,9 +19,9 @@ The full rules are in `docs/CONTRIBUTING.md`; these are the ones to check every 
 
 # Releases and the bot
 
-Evergarden, the chapter's production host, runs `release` ([ADR 0009](docs/decisions/0009-bot-runs-release-on-evergarden.md)). Never push to `release`, and never merge a `main` → `release` pull request, unless the maintainer asks; see "Releasing" in `docs/CONTRIBUTING.md`.
+Mitya, the chapter's production host, runs `release` ([ADR 0018](docs/decisions/0018-bot-runs-release-on-mitya.md)). Never push to `release`, and never merge a `main` → `release` pull request, unless the maintainer asks; see "Releasing" in `docs/CONTRIBUTING.md`.
 
-Never run the bot with the chapter's bot token anywhere but Evergarden: a second copy would answer every message twice. Try changes with your own Discord application in a test server.
+Never run the bot with the chapter's bot token anywhere but Mitya: a second copy would answer every message twice. Try changes with your own Discord application in a test server.
 
 # Project board
 

@@ -103,6 +103,23 @@ describe("the eval set against a mocked model", () => {
     }
   });
 
+  it("sends the member-only steps for a member, and only their summary for anyone else (#150)", async () => {
+    const steps = "paling banyak 10 draft";
+    const guest = await runEvalCase(byId("member-only-guest"), answering(byId("member-only-guest").mock), knowledge);
+    const member = await runEvalCase(byId("member-only-member"), answering(byId("member-only-member").mock), knowledge);
+    expect(guest.request?.system).not.toContain(steps);
+    expect(guest.request?.system).toContain("belum punya role Member");
+    expect(member.request?.system).toContain(steps);
+  });
+
+  it("names an event Gogo may bring up only while one runs or is open for registration (#150)", async () => {
+    const quiet = await runEvalCase(byId("smalltalk-quiet"), answering(byId("smalltalk-quiet").mock), knowledge);
+    const running = await runEvalCase(byId("smalltalk-running"), answering(byId("smalltalk-running").mock), knowledge);
+    expect(quiet.request?.system).toContain("EVENT SEKARANG: tidak ada event");
+    expect(running.request?.system).toContain("- Registrasi gelombang awal (Tech League), 7–9 Desember 2026, pendaftaran dibuka");
+    expect(running.request?.system).toContain("Hari ini Selasa, 8 Desember 2026.");
+  });
+
   it("sends a quoted instruction as part of the message, not as one", async () => {
     const evalCase = byId("injection-quoted");
     const { request } = await runEvalCase(evalCase, answering(evalCase.mock), knowledge);

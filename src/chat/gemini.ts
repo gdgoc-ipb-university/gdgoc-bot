@@ -86,7 +86,7 @@ export interface GeminiOptions {
   model: string;
   /**
    * `generationConfig.thinkingConfig.thinkingLevel`, which Gemini 3 and later take and 2.5
-   * refuses. Unset, the model thinks at its own default level.
+   * refuses. Unset or `auto`, the model thinks at its own default level.
    */
   thinkingLevel?: ThinkingLevel;
   /** Replaced in tests. */
@@ -109,7 +109,7 @@ export function createGemini({ apiKey, model, thinkingLevel, fetch = globalThis.
       const body = {
         systemInstruction: { parts: [{ text: system }] },
         contents: turns.map((turn) => ({ role: turn.role, parts: [{ text: turn.text }] })),
-        generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS, ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}) },
+        generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS, ...(thinkingLevel && thinkingLevel !== "auto" ? { thinkingConfig: { thinkingLevel } } : {}) },
       };
 
       let response: Response;

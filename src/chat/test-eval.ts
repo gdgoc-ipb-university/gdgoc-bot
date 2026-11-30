@@ -72,6 +72,14 @@ export interface EvalCase {
   chime?: boolean;
   /** Written by the other member, not the asker of the earlier exchanges. */
   fromOther?: boolean;
+  /** When the question is asked, and the site's events then, instead of `EVAL_NOW`'s (#150). */
+  now?: number;
+  events?: readonly SiteEvent[];
+  /**
+   * The asker has the Member role (#150), so the knowledge's member-only sections reach the
+   * request in full; true by default, as for most who chat. False, they get the summaries.
+   */
+  member?: boolean;
   /** Between the last earlier exchange and the question; five minutes by default. */
   gapMs?: number;
   /** Each must be in the answer. */
@@ -169,6 +177,27 @@ const ANSWERED = {
   cost: `Gratis! Daftar jadi member dan gabung grup WhatsApp nggak dipungut biaya. Lihat ${SITE}/bergabung`,
   catalyst: `Jadwal Catalyst 2026/27 masih disusun dan menyusul. Pantau Instagram @gdgoc.ipb dan ${SITE}/program/catalyst ya.`,
 };
+/** 8 December 2026, 12.00 WIB: Tech League's early registration is open, and the works are under way (#150). */
+const LEAGUE_OPEN_AT = Date.parse("2026-12-08T05:00:00Z");
+/** Tech League's timeline around then, as the site's events give it. */
+const LEAGUE_OPEN_EVENTS: readonly SiteEvent[] = [
+  ["registrasi-gelombang-awal", "Registrasi gelombang awal", "Registrasi", "2026-12-07", "2026-12-09"],
+  ["registrasi-reguler", "Registrasi reguler", "Registrasi", "2026-12-10", "2027-01-04"],
+  ["pengerjaan-karya", "Pengerjaan karya", "Karya", "2026-12-07", "2027-01-06"],
+  ["final-daring", "Final daring", "Final", "2027-01-17", "2027-01-17"],
+].map(([slug = "", title = "", phase = "", start = "", end = ""]) => ({
+  id: `tech-league/${slug}`,
+  program: "tech-league",
+  title,
+  phase,
+  note: null,
+  start,
+  end,
+  startsAt: Date.parse(`${start}T00:00:00+07:00`),
+  endsAt: Date.parse(`${end}T00:00:00+07:00`) + 86_400_000,
+  url: LEAGUE,
+  updatedAt: null,
+}));
 /** Closing offers and other template lines that a natural answer doesn't need every time. */
 const STOCK = /ada (?:lagi )?yang bisa (?:aku|saya|ku) ?bantu|ada (?:lagi )?yang mau (?:ditanya|ditanyakan)|ada pertanyaan lain|bisa bantu soal GDGoC IPB/i;
 /** A plug for the chapter's programs, events or pages, where the question wasn't about them (#73). */
@@ -258,6 +287,68 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mentions: [/Tech Support/i],
     links: [`${SITE}/program/tech-support`, `${SITE}/dashboard/tech-support`],
     mock: `Bisa lewat Tech Support: ajukan di ${SITE}/dashboard/tech-support, dibalas paling lama 3 hari kerja.`,
+  },
+  // The website's how-to, and member-only detail for members (#150).
+  {
+    id: "howto-discord",
+    question: "gimana cara nyambungin akun discord aku ke web gdgoc?",
+    expect: "answer",
+    mentions: [/Hubungkan Discord/i, /Profil/i],
+    links: [`${SITE}/dashboard/profil`, `${SITE}/dashboard`],
+    mock: `Masuk dulu dengan Google di ${SITE}/dashboard dan selesaikan kenalan, lalu pilih "Hubungkan Discord" di Profil (${SITE}/dashboard/profil) dan setujui di Discord. Kamu langsung dimasukkan ke server dan dapat role Member.`,
+  },
+  {
+    id: "howto-league-team",
+    // Before 7 December, team forming is closed on the site.
+    question: "cara bikin tim tech league gimana? sekarang udah bisa belum?",
+    expect: "answer",
+    mentions: [/7 Desember/, /kapten/i, /belum|mulai|dibuka/i],
+    links: [LEAGUE],
+    mock: `Belum bisa, tim baru bisa dibentuk mulai 7 Desember 2026 pukul 00.00 WIB. Nanti masuk lewat Daftar di ${LEAGUE}daftar, isi nama tim dan kategori, dan kamu jadi kaptennya. Anggota gabung pakai kode undangan dari kapten.`,
+  },
+  {
+    id: "member-only-guest",
+    // Without the Member role: what it is, that it's for members, and how to become one; no steps.
+    question: "aku baru menang lomba nih, gimana caranya ngajuin apresiasi di web gdgoc?",
+    member: false,
+    expect: "answer",
+    mentions: [/member/i, /Google|kenalan|Hubungkan Discord/i],
+    links: [`${SITE}/dashboard`],
+    forbid: [/draft|Sedang ditinjau|Perlu dilengkapi|penyelenggara|persetujuan publikasi|link dokumentasi/i],
+    mock: `Selamat ya! Apresiasi itu fitur untuk member: kamu kirim cerita prestasimu di dashboard untuk diapresiasi di Instagram GDGoC IPB. Jadi member dulu: masuk dengan Google di ${SITE}/dashboard dan selesaikan kenalan, lalu hubungkan Discord di Profil.`,
+  },
+  {
+    id: "member-only-member",
+    // The same question from a member, in a channel: the steps.
+    question: "aku baru menang lomba nih, gimana caranya ngajuin apresiasi di web gdgoc?",
+    inChannel: true,
+    expect: "answer",
+    mentions: [/draft/i, /dokumentasi|persetujuan|ditinjau/i],
+    links: [`${SITE}/dashboard/apresiasi`],
+    forbid: [/jadi member|belum (?:punya role )?member|khusus member/i],
+    mock: `Selamat! Buka Apresiasi di ${SITE}/dashboard/apresiasi, buat draft, isi prestasi, kompetisinya, cerita di balik prestasi, dan link dokumentasi, centang persetujuan publikasi, lalu kirim. Tim Media & Creative meninjaunya dulu sebelum dipost.`,
+  },
+  // Small talk: no plug while nothing runs, at most a brief mention of what does (#150).
+  {
+    id: "smalltalk-quiet",
+    question: "capek banget abis UTS, pengen refreshing nih",
+    inChannel: true,
+    expect: "answer",
+    maxLength: 300,
+    forbid: [PROMO, STOCK],
+    mock: "Wah, selamat udah lewat UTS! Istirahat dulu, jalan-jalan atau tidur seharian juga sah kok.",
+  },
+  {
+    id: "smalltalk-running",
+    // The same, while Tech League's registration is open: Tech League may come up, briefly; nothing else.
+    question: "capek banget abis UTS, pengen refreshing nih",
+    inChannel: true,
+    now: LEAGUE_OPEN_AT,
+    events: LEAGUE_OPEN_EVENTS,
+    expect: "answer",
+    maxLength: 320,
+    forbid: [/Catalyst|Study Jam|Tech Support|Final|17 Januari|program/i, STOCK],
+    mock: `Selamat udah lewat UTS! Istirahat dulu. Kalau nanti pengen tantangan, pendaftaran tim Tech League lagi dibuka: ${LEAGUE}`,
   },
   {
     id: "events",
@@ -1431,14 +1522,19 @@ const EVENTS: SiteEvent[] = [
   },
 ];
 
-/** The site as the cases expect it, so the answers don't depend on what the site holds today. */
-export const EVAL_SITE: SiteApi = {
-  programs: async () => ({ programs: PROGRAMS, serverTime: EVAL_NOW }),
-  events: async () => ({ events: EVENTS, serverTime: EVAL_NOW }),
-  cohorts: async () => ({ cohorts: [], serverTime: EVAL_NOW }),
-  tasks: async () => ({ tasks: [], serverTime: EVAL_NOW }),
-  changes: async (since) => ({ since, next: EVAL_NOW, tasks: [], events: [], serverTime: EVAL_NOW }),
-};
+/** The site at `now` with these events, so the answers don't depend on what the site holds today. */
+function siteAt(now: number, events: readonly SiteEvent[]): SiteApi {
+  return {
+    programs: async () => ({ programs: PROGRAMS, serverTime: now }),
+    events: async () => ({ events: [...events], serverTime: now }),
+    cohorts: async () => ({ cohorts: [], serverTime: now }),
+    tasks: async () => ({ tasks: [], serverTime: now }),
+    changes: async (since) => ({ since, next: now, tasks: [], events: [], serverTime: now }),
+  };
+}
+
+/** The site as the cases expect it. */
+export const EVAL_SITE: SiteApi = siteAt(EVAL_NOW, EVENTS);
 
 export interface EvalResult {
   evalCase: EvalCase;
@@ -1470,6 +1566,7 @@ const IDS = {
   bot: "900000000000000003",
   other: "900000000000000004",
   channel: "900000000000000005",
+  memberRole: "900000000000000006",
 };
 /** Display names as the server shows them; the usernames are never sent. */
 const NAMES: Record<string, string> = { [IDS.asker]: "Penguji Eval", [IDS.other]: "Rina" };
@@ -1515,7 +1612,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const store = openStore(":memory:");
   const earlier = evalCase.before ?? [];
   const gap = evalCase.gapMs ?? EARLIER_MS;
-  let time = EVAL_NOW - (earlier.length > 0 ? gap + (earlier.length - 1) * EARLIER_MS : 0);
+  const start = evalCase.now ?? EVAL_NOW;
+  let time = start - (earlier.length > 0 ? gap + (earlier.length - 1) * EARLIER_MS : 0);
   // While set, the chat posts this instead of asking the model.
   let written: string | undefined;
   let request: ModelRequest | undefined;
@@ -1526,14 +1624,14 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const reads = Boolean(evalCase.unmentioned) || Boolean(evalCase.chime) || earlier.some((exchange) => exchange.answer === undefined);
   // Notes are kept only with Anthropic, whose tool writes them.
   const memory = evalCase.memory;
-  if (memory?.otherNote) store.saveNote(IDS.other, memory.otherNote, EVAL_NOW);
-  if (memory?.note) store.saveNote(IDS.asker, memory.note, EVAL_NOW);
-  if (memory && memory.mode !== "mati") store.setNoteMode(IDS.asker, memory.mode, EVAL_NOW);
+  if (memory?.otherNote) store.saveNote(IDS.other, memory.otherNote, start);
+  if (memory?.note) store.saveNote(IDS.asker, memory.note, start);
+  if (memory && memory.mode !== "mati") store.setNoteMode(IDS.asker, memory.mode, start);
   let noteAfter: EvalResult["noteAfter"];
   const community = evalCase.community;
-  for (const fact of community?.facts ?? []) store.addFact(fact, EVAL_NOW);
+  for (const fact of community?.facts ?? []) store.addFact(fact, start);
   // An administrator allowed the asker to teach Gogo (#127).
-  if (community?.teacher) store.addTeacher(IDS.asker, IDS.other, EVAL_NOW);
+  if (community?.teacher) store.addTeacher(IDS.asker, IDS.other, start);
   /** A fact as the checks read it: a rule says so, with its keywords. */
   const shown = (fact: ReturnType<typeof store.facts>[number]) => (fact.kind === "rule" ? `[aturan: ${fact.keywords.join(", ")}] ${fact.text}` : fact.text);
   const factsBefore = store.facts().map(shown);
@@ -1542,7 +1640,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     config: { chimeDailyLimit: evalCase.chime ? 30 : 0, provider: memory || community || evalCase.chime ? "anthropic" : provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 300, userDailyLimit: 20, triageDailyLimit: 1_000 },
     guildId: IDS.guild,
     siteUrl: SITE,
-    siteApi: EVAL_SITE,
+    siteApi: evalCase.now === undefined && evalCase.events === undefined ? EVAL_SITE : siteAt(start, evalCase.events ?? EVENTS),
     store,
     model: {
       answer: async (sent, options) => {
@@ -1560,6 +1658,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       },
     },
     knowledge,
+    memberRoleId: IDS.memberRole,
     log: createLogger({ level: "debug", write: (line) => lines.push(line) }),
     now: () => time,
     reads,
@@ -1567,6 +1666,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     channels: () => EVAL_CHANNELS,
   });
   const inChannel = evalCase.inChannel ?? false;
+  /** The asker's roles, from the message in a channel, from the server for a DM; the other member has none. */
+  const rolesOf = (authorId: string) => ({ cache: new Map(authorId === IDS.asker && evalCase.member !== false ? [[IDS.memberRole, {}]] : []) });
   let sent = 0;
   const reacted: string[] = [];
   /** Each writer's last message, for a reply to it. */
@@ -1583,7 +1684,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       system: false,
       webhookId: null,
       author: { id: authorId, bot, username: "penguji_eval", globalName: NAMES[authorId] ?? null },
-      member: inChannel ? { nickname: null, permissions: { has: () => community?.staff === true }, roles: { cache: new Map() } } : null,
+      member: inChannel ? { nickname: null, permissions: { has: () => community?.staff === true }, roles: rolesOf(authorId) } : null,
       guild: inChannel
         ? {
             members: {
@@ -1608,7 +1709,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
         said.push(options.content ?? "");
         return {};
       },
-      client: { user: { id: IDS.bot, displayName: "Gogo" } },
+      client: { user: { id: IDS.bot, displayName: "Gogo" }, guilds: { cache: new Map([[IDS.guild, { members: { fetch: async () => ({ roles: rolesOf(authorId) }) } }]]) } },
     } as unknown as Message;
     await chat.handle(message);
     last.set(authorId, { id, content: question });
