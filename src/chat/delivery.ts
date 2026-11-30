@@ -128,6 +128,8 @@ export function createDelivery(options: DeliveryOptions) {
    * itself is never cut short, so what was sent is reported as sent.
    */
   async function post(text: string, replyTo: string | undefined, signal: AbortSignal): Promise<ToolResult> {
+    // Words are certain now: the bot shows itself typing while it waits for the writer and the channel too.
+    typing?.start();
     if (!readied) {
       if (options.ready && !(await options.ready(signal))) return stopped();
       readied = true;
@@ -139,7 +141,6 @@ export function createDelivery(options: DeliveryOptions) {
         return stopped();
       }
     }
-    typing?.start();
     const until = (lastAt ?? heardAt + READING_MS) + typingMs(text);
     if (!(await wait(Math.max(0, until - now()), signal))) return stopped();
     if (!current()) return superseded();

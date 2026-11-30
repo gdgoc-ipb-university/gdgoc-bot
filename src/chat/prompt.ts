@@ -58,6 +58,8 @@ export interface Said {
   at: number;
   /** Whom it replies to: a display name, or "kamu" for the bot. */
   replyTo?: string;
+  /** The short id the model may quote-reply or react to it by (#155), never Discord's. */
+  ref?: string;
 }
 
 /** The site's programs and the events that haven't ended, as read for this answer. */
@@ -106,6 +108,8 @@ export interface PromptInput {
   member?: boolean;
   /** The member's message, cleaned by `cleanQuestion`. */
   question: string;
+  /** The short id of the message being answered, its burst's last (#155). */
+  ref?: string;
   /** The message reads as English (#126): the last line before the answer says so. */
   english?: boolean;
   /** The rule whose keyword the message holds, which brought the bot in (#127). */
@@ -188,9 +192,9 @@ export function buildRequest(input: PromptInput): ModelRequest {
   // People's messages in a row share a user turn; the bot's own are its turns. One of its own
   // with nothing before it, such as an announcement, has no turn to follow and is left out.
   let waiting: string[] = [];
-  for (const { speaker, text, at, replyTo } of input.context ?? []) {
+  for (const { speaker, text, at, replyTo, ref } of input.context ?? []) {
     if (speaker !== undefined) {
-      waiting.push(fence("pesan", text, { dari: speaker, jam: formatTime(at), ...(replyTo ? { membalas: replyTo } : {}) }));
+      waiting.push(fence("pesan", text, { ...(ref ? { id: ref } : {}), dari: speaker, jam: formatTime(at), ...(replyTo ? { membalas: replyTo } : {}) }));
       continue;
     }
     if (waiting.length > 0) turns.push({ role: "user", text: waiting.join("\n") });
@@ -200,7 +204,7 @@ export function buildRequest(input: PromptInput): ModelRequest {
     else if (last) turns.push({ role: "model", text });
   }
   const replied = input.repliedTo ? `${fence("dibalas", input.repliedTo, input.repliedFrom ? { dari: input.repliedFrom } : {})}\n` : "";
-  waiting.push(replied + fence("pesan", input.question, { dari: input.asker, sekarang: "ya" }));
+  waiting.push(replied + fence("pesan", input.question, { ...(input.ref ? { id: input.ref } : {}), dari: input.asker, sekarang: "ya" }));
   // The last thing the model reads before it decides, so the tag isn't forgotten.
   // In otomatis, the last thing it reads before it answers, so a lasting fact isn't missed (#100).
   if (input.memory?.mode === "otomatis" && input.memory.tool) waiting.push("(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru.)");

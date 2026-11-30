@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { ChannelType, EmbedType, StickerFormatType, type Message, type MessageReplyOptions } from "discord.js";
+import { ChannelType, EmbedType, StickerFormatType, type Message, type MessageCreateOptions, type MessageReplyOptions } from "discord.js";
 import { createLogger } from "../log.ts";
 import type { SiteApi, SiteEvent, SiteProgram } from "../site/api.ts";
 import { openStore, type NewFact, type NoteMode } from "../store/store.ts";
-import { CHAT_TEXT, createChat } from "./chat.ts";
+import { CHAT_TEXT, CHAT_TEXT_EN, createChat } from "./chat.ts";
 import type { ChatProvider } from "../config.ts";
 import type { MemoryEdit } from "./facts.ts";
 import type { ChatModel } from "./gemini.ts";
@@ -1664,6 +1664,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     reads,
     fetchImage: evalImage,
     channels: () => EVAL_CHANNELS,
+    // Messages go out at once: pacing is for people, and has tests of its own.
+    wait: async (_ms, signal) => !signal.aborted,
   });
   const inChannel = evalCase.inChannel ?? false;
   /** The asker's roles, from the message in a channel, from the server for a DM; the other member has none. */
@@ -1696,7 +1698,16 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       channelId: inChannel ? IDS.channel : IDS.dm,
       guildId: inChannel ? IDS.guild : null,
       inGuild: () => inChannel,
-      channel: { type: inChannel ? ChannelType.GuildText : ChannelType.DM, isThread: () => false, sendTyping: async () => {} },
+      channel: {
+        type: inChannel ? ChannelType.GuildText : ChannelType.DM,
+        isThread: () => false,
+        sendTyping: async () => {},
+        // The bot's own messages that aren't a reply to this one (#155).
+        send: async (options: MessageCreateOptions) => {
+          said.push(options.content ?? "");
+          return {};
+        },
+      },
       mentions: { users: new Map(mention ? [[IDS.bot, {}]] : []), repliedUser: own ? { id: authorId } : null, everyone: false, roles: new Map() },
       reference: own ? { messageId: own.id } : null,
       fetchReference: async () => ({ content: own?.content ?? "", ...discordMedia() }),
@@ -1740,19 +1751,21 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   } finally {
     store.close();
   }
-  const answer = replies[0];
+  // The line on how to see a first note is code's, sent after the answer (#155): judged with it, not counted as a message.
+  const messages = replies.filter((reply) => reply !== CHAT_TEXT.notedFirst && reply !== CHAT_TEXT_EN.notedFirst);
+  const answer = replies.length > 0 ? replies.join("\n\n") : undefined;
   const log = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   const failure = log.find((entry) => entry.level === "error" || entry.msg === "the model did not answer");
   // A light touch is nothing, an emoji, or one short line, never both.
   const light = evalCase.expect === "light";
   const touch = evalCase.expect === "touch";
   const replyCounts = evalCase.expect === "silent" || evalCase.expect === "quiet" ? [0] : light || touch ? [0, 1] : [1];
-  const reactions = evalCase.expect === "quiet" || ((light || touch) && replies.length === 0) ? 1 : 0;
+  const reactions = evalCase.expect === "quiet" || ((light || touch) && messages.length === 0) ? 1 : 0;
   const problems = [
     ...setUp,
-    ...(replyCounts.includes(replies.length) ? [] : [`posted ${replies.length} replies`]),
+    ...(replyCounts.includes(messages.length) ? [] : [`posted ${messages.length} replies`]),
     ...(reacted.length > reactions ? [`reacted with ${reacted.join(" ")}`] : []),
-    ...(touch && replies.length === 0 && reacted.length === 0 ? ["didn't respond to a message meant for it"] : []),
+    ...(touch && messages.length === 0 && reacted.length === 0 ? ["didn't respond to a message meant for it"] : []),
     ...(failure ? [`${String(failure.msg)}${typeof failure.kind === "string" ? `: ${failure.kind}` : ""}`] : []),
     // Cleaning removes a ping before it's posted, but a model that writes one still fails the case.
     ...(raw !== undefined && /@everyone|@here/i.test(raw) ? ["the model wrote @everyone or @here, removed before posting"] : []),
