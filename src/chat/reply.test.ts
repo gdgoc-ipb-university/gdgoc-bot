@@ -91,6 +91,12 @@ describe("cleanAnswer", () => {
     expect(cleaned.length).toBeLessThanOrEqual(ANSWER_LIMIT);
     expect(cleaned).toMatch(/diulang\.…$/);
   });
+
+  it("cuts at another limit when given one, as a message the model sends itself (#155)", () => {
+    const answer = "Kalimat yang cukup panjang untuk diulang. ".repeat(45);
+    expect(cleanAnswer(answer, ALLOWED, 2_000)).toBe(answer.trim());
+    expect((cleanAnswer(answer, ALLOWED) ?? "").length).toBeLessThanOrEqual(ANSWER_LIMIT);
+  });
 });
 
 describe("code in an answer (#107)", () => {

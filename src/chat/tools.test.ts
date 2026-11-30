@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { REACTIONS } from "./prompt.ts";
+import { FINISH_TOOL, REACT_TOOL, SEND_TOOL, malformed, reactInput, sendInput } from "./tools.ts";
+
+describe("the tools' schemas", () => {
+  it("are strict: closed objects whose required fields they all know", () => {
+    for (const tool of [SEND_TOOL, REACT_TOOL, FINISH_TOOL]) {
+      expect(tool.input_schema.additionalProperties).toBe(false);
+      for (const field of tool.input_schema.required) expect(tool.input_schema.properties).toHaveProperty(field);
+      expect(tool.description).not.toMatch(/\d{8,}/);
+    }
+  });
+
+  it("offer only the bot's reactions", () => {
+    expect(REACT_TOOL.input_schema.properties.emoji).toMatchObject({ enum: [...REACTIONS] });
+  });
+});
+
+describe("sendInput", () => {
+  it("reads the content and the message it replies to", () => {
+    expect(sendInput({ content: "Halo!" })).toEqual({ content: "Halo!" });
+    expect(sendInput({ content: "Halo!", reply_to: " m3 " })).toEqual({ content: "Halo!", replyTo: "m3" });
+    expect(sendInput({ content: "Halo!", reply_to: "" })).toEqual({ content: "Halo!" });
+    expect(sendInput({ content: "Halo!", reply_to: null })).toEqual({ content: "Halo!" });
+  });
+
+  it("says what is wrong with malformed input", () => {
+    expect(sendInput("Halo")).toBe("input harus objek");
+    expect(sendInput({})).toMatch(/content/);
+    expect(sendInput({ content: "  " })).toMatch(/content/);
+    expect(sendInput({ content: "Halo", reply_to: 3 })).toMatch(/reply_to/);
+  });
+});
+
+describe("reactInput", () => {
+  it("reads one of the bot's reactions and the message it goes on", () => {
+    expect(reactInput({ emoji: "👍" })).toEqual({ emoji: "👍" });
+    expect(reactInput({ emoji: "🙏", message_id: "m2" })).toEqual({ emoji: "🙏", messageId: "m2" });
+  });
+
+  it("refuses any other emoji", () => {
+    expect(reactInput({ emoji: "🤡" })).toMatch(/emoji harus salah satu dari/);
+    expect(reactInput({ emoji: "👍", message_id: 2 })).toMatch(/message_id/);
+    expect(reactInput(null)).toBe("input harus objek");
+  });
+});
+
+describe("malformed", () => {
+  it("is an error that asks the model to call again", () => {
+    const result = malformed("send_message", "content harus teks");
+    expect(result.error).toBe(true);
+    expect(result.content).toMatch(/^Input send_message tidak valid: content harus teks\. Panggil lagi/);
+  });
+});
