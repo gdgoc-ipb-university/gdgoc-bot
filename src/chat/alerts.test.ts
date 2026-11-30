@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createIncidentPoster } from "../incident.ts";
 import { createLogger } from "../log.ts";
 import { ALERT_COOLDOWN_MS, ALERT_STREAK_GAP_MS, createAnthropicAlerts } from "./alerts.ts";
+import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { createAnthropic, type AnthropicClient, type Incident } from "./anthropic.ts";
 import { ModelError } from "./gemini.ts";
 
@@ -133,17 +134,19 @@ describe("createAnthropicAlerts", () => {
 
 describe("the alerts on the Anthropic model", () => {
   const request = { system: "Kamu Gogo.", turns: [{ role: "user" as const, text: "<pesan>\nKapan final Tech League?\n</pesan>" }] };
-  const answer = { id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: "Hai!", citations: null }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 2 } } as unknown as Anthropic.Message;
+  const answer = { id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: "Hai!", citations: null }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 2 } } as unknown as BetaMessage;
 
-  function model(results: (Anthropic.Message | Error)[], fetcher: typeof fetch) {
+  function model(results: (BetaMessage | Error)[], fetcher: typeof fetch) {
     const log = createLogger({ level: "error", write: () => undefined });
     const alerts = createAnthropicAlerts({ post: createIncidentPoster(WEBHOOK, log, fetcher), log });
     const client: AnthropicClient = {
-      messages: {
-        create: async () => {
-          const next = results.shift();
-          if (next instanceof Error) throw next;
-          return next!;
+      beta: {
+        messages: {
+          create: async () => {
+            const next = results.shift();
+            if (next instanceof Error) throw next;
+            return next!;
+          },
         },
       },
     };

@@ -70,10 +70,12 @@ describe("createOpenRouter", () => {
     expect(url).not.toContain(KEY);
   });
 
-  it("leaves the reasoning to each model when no level is set", async () => {
-    const { model, calls } = setup(200, answer("Hai!"), { thinkingLevel: undefined });
-    await model.answer(REQUEST);
-    expect(calls[0]?.init.body).not.toContain("reasoning");
+  it("leaves the reasoning to each model when no level is set, or at auto (#154)", async () => {
+    for (const thinkingLevel of [undefined, "auto" as const]) {
+      const { model, calls } = setup(200, answer("Hai!"), { thinkingLevel });
+      await model.answer(REQUEST);
+      expect(calls[0]?.init.body).not.toContain("reasoning");
+    }
   });
 
   it("returns the text, the model that answered and the tokens, reasoning apart", async () => {

@@ -60,11 +60,13 @@ describe("createGemini", () => {
     expect(url).not.toContain(KEY);
   });
 
-  it("leaves the thinking level to the model when none is set", async () => {
-    const { model, calls } = setup(200, answer([{ text: "Hai!" }]), { thinkingLevel: undefined });
-    await model.answer(REQUEST);
-    expect(JSON.parse(calls[0]?.init.body as string)).toMatchObject({ generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS } });
-    expect(calls[0]?.init.body).not.toContain("thinkingConfig");
+  it("leaves the thinking level to the model when none is set, or at auto (#154)", async () => {
+    for (const thinkingLevel of [undefined, "auto" as const]) {
+      const { model, calls } = setup(200, answer([{ text: "Hai!" }]), { thinkingLevel });
+      await model.answer(REQUEST);
+      expect(JSON.parse(calls[0]?.init.body as string)).toMatchObject({ generationConfig: { maxOutputTokens: MAX_OUTPUT_TOKENS } });
+      expect(calls[0]?.init.body).not.toContain("thinkingConfig");
+    }
   });
 
   it("returns the answer's text without thoughts, and its usage", async () => {

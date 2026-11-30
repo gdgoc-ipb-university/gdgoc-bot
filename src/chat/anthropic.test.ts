@@ -1,6 +1,23 @@
 import Anthropic from "@anthropic-ai/sdk";
+import type { BetaMessage, BetaToolResultBlockParam, BetaToolUseBlock, BetaUsage, MessageCreateParamsNonStreaming as BetaMessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { describe, expect, it, vi } from "vitest";
-import { ANTHROPIC_TIMEOUT_MS, BRIEF_MAX_TOKENS, DIGEST_MAX_TOKENS, MEMORY_EDITS_PER_ANSWER, MEMORY_EDITS_PER_DIGEST, MEMORY_TOOL, NOTE_TOOL, createAnthropic, incidentOf, type AnthropicClient, type AnthropicOptions, type AnthropicWatch } from "./anthropic.ts";
+import {
+  ANTHROPIC_TIMEOUT_MS,
+  BRIEF_MAX_TOKENS,
+  DIGEST_MAX_TOKENS,
+  FALLBACK_BETA,
+  MEMORY_EDITS_PER_ANSWER,
+  MEMORY_EDITS_PER_DIGEST,
+  MEMORY_TOOL,
+  NOTE_TOOL,
+  THINKING_MAX_TOKENS,
+  createAnthropic,
+  incidentOf,
+  quietOf,
+  type AnthropicClient,
+  type AnthropicOptions,
+  type AnthropicWatch,
+} from "./anthropic.ts";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
 
@@ -16,18 +33,18 @@ const REQUEST: ModelRequest = {
 };
 
 /** A stand-in for the SDK's client: the request it got, and the answer or the error it gives. */
-function setup(result: Partial<Anthropic.Message> | Error, options: Partial<AnthropicOptions> = {}) {
-  const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<Anthropic.Message> => {
+function setup(result: Partial<BetaMessage> | Error, options: Partial<AnthropicOptions> = {}) {
+  const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<BetaMessage> => {
     void body;
     void options;
     if (result instanceof Error) throw result;
     return message(result);
   });
-  const client: AnthropicClient = { messages: { create } };
+  const client: AnthropicClient = { beta: { messages: { create } } };
   return { model: createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client, ...options }), create };
 }
 
-function message(extra: Partial<Anthropic.Message>): Anthropic.Message {
+function message(extra: Partial<BetaMessage>): BetaMessage {
   return {
     id: "msg_1",
     type: "message",
@@ -38,7 +55,7 @@ function message(extra: Partial<Anthropic.Message>): Anthropic.Message {
     stop_sequence: null,
     usage: { input_tokens: 4200, output_tokens: 180, output_tokens_details: { thinking_tokens: 120 }, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
     ...extra,
-  } as Anthropic.Message;
+  } as BetaMessage;
 }
 
 /** The SDK's own error for a status, as it throws one: the subclass, the body and the headers. */
@@ -69,7 +86,7 @@ describe("createAnthropic", () => {
     expect(create).toHaveBeenCalledOnce();
     expect(create.mock.calls[0]?.[0]).toEqual({
       model: MODEL,
-      max_tokens: MAX_OUTPUT_TOKENS,
+      max_tokens: MAX_OUTPUT_TOKENS + THINKING_MAX_TOKENS,
       system: "Kamu Gogo.",
       messages: [
         { role: "user", content: "<pesan>\nHalo\n</pesan>" },
@@ -81,10 +98,10 @@ describe("createAnthropic", () => {
     });
   });
 
-  it("turns thinking off at the minimal level, and leaves it to the model when unset", async () => {
+  it("turns thinking off at the minimal level, with no room for it, and leaves it to the model when unset", async () => {
     const minimal = setup({}, { thinkingLevel: "minimal" });
     await minimal.model.answer(REQUEST);
-    expect(minimal.create.mock.calls[0]?.[0]).toMatchObject({ thinking: { type: "disabled" }, output_config: { effort: "low" } });
+    expect(minimal.create.mock.calls[0]?.[0]).toMatchObject({ max_tokens: MAX_OUTPUT_TOKENS, thinking: { type: "disabled" }, output_config: { effort: "low" } });
 
     const unset = setup({}, { thinkingLevel: undefined });
     await unset.model.answer(REQUEST);
@@ -97,6 +114,85 @@ describe("createAnthropic", () => {
     const { model, create } = setup({});
     await model.answer({ ...REQUEST, brief: true });
     expect(create.mock.calls[0]?.[0]).toMatchObject({ max_tokens: BRIEF_MAX_TOKENS, thinking: { type: "disabled" }, output_config: { effort: "low" } });
+  });
+
+  it("leaves the effort to the model at auto, with room for its thinking (#154)", async () => {
+    const { model, create } = setup({}, { thinkingLevel: "auto" });
+    await model.answer(REQUEST);
+    const body = create.mock.calls[0]?.[0];
+    expect(body).toMatchObject({ max_tokens: MAX_OUTPUT_TOKENS + THINKING_MAX_TOKENS, thinking: { type: "adaptive" } });
+    expect(body).not.toHaveProperty("output_config");
+  });
+
+  describe("by model (#154)", () => {
+    const quick = async (model: string, request: Partial<typeof REQUEST> & { brief?: boolean; digest?: boolean }) => {
+      const { model: chat, create } = setup({}, { model });
+      await chat.answer({ ...REQUEST, ...request });
+      return create.mock.calls[0]?.[0];
+    };
+
+    it("tells the model families apart", () => {
+      expect(quietOf("claude-sonnet-5-5")).toBe("between_tools");
+      for (const model of ["claude-opus-5-5", "claude-fable-5-2", "claude-fable-5", "claude-mythos-5-2"]) expect(quietOf(model)).toBe("always");
+      for (const model of ["claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5", "claude-opus-4-8"]) expect(quietOf(model)).toBe("disabled");
+    });
+
+    it("turns thinking off with between_tools on Sonnet 5.5, in the decision's few tokens, with the fallback", async () => {
+      const brief = await quick("claude-sonnet-5-5", { brief: true });
+      expect(brief).toEqual(expect.objectContaining({ max_tokens: BRIEF_MAX_TOKENS, thinking: { type: "between_tools" }, output_config: { effort: "low" }, betas: [FALLBACK_BETA], fallbacks: "default" }));
+      expect(brief).not.toHaveProperty("tools");
+      const digest = await quick("claude-sonnet-5-5", { digest: true, memoryTool: true });
+      expect(digest).toMatchObject({ max_tokens: DIGEST_MAX_TOKENS, thinking: { type: "between_tools" }, output_config: { effort: "low" }, fallbacks: "default" });
+    });
+
+    it("answers on Sonnet 5.5 at auto with adaptive thinking, the model's own effort and the fallback", async () => {
+      const { model, create } = setup({}, { model: "claude-sonnet-5-5", thinkingLevel: "auto" });
+      await model.answer({ ...REQUEST, noteTool: true });
+      const body = create.mock.calls[0]?.[0];
+      expect(body).toMatchObject({ model: "claude-sonnet-5-5", max_tokens: MAX_OUTPUT_TOKENS + THINKING_MAX_TOKENS, thinking: { type: "adaptive" }, tools: [NOTE_TOOL], betas: [FALLBACK_BETA], fallbacks: "default" });
+      expect(body).not.toHaveProperty("output_config");
+    });
+
+    it("leaves thinking out on models that always think, at effort low, with room for it", async () => {
+      for (const model of ["claude-opus-5-5", "claude-fable-5-2"]) {
+        const brief = await quick(model, { brief: true });
+        expect(brief).toMatchObject({ max_tokens: BRIEF_MAX_TOKENS + THINKING_MAX_TOKENS, output_config: { effort: "low" }, fallbacks: "default" });
+        expect(brief).not.toHaveProperty("thinking");
+        const digest = await quick(model, { digest: true });
+        expect(digest).toMatchObject({ max_tokens: DIGEST_MAX_TOKENS + THINKING_MAX_TOKENS, output_config: { effort: "low" } });
+        expect(digest).not.toHaveProperty("thinking");
+      }
+    });
+
+    it("turns thinking off with disabled on the rest, and sends no fallback where the model has none", async () => {
+      for (const model of ["claude-haiku-5-5", "claude-sonnet-5"]) {
+        const brief = await quick(model, { brief: true });
+        expect(brief).toMatchObject({ max_tokens: BRIEF_MAX_TOKENS, thinking: { type: "disabled" }, output_config: { effort: "low" } });
+        expect(brief).not.toHaveProperty("betas");
+        expect(brief).not.toHaveProperty("fallbacks");
+      }
+      expect(await quick("claude-opus-5", { brief: true })).toMatchObject({ thinking: { type: "disabled" }, fallbacks: "default" });
+      expect(await quick("claude-mythos-5-2", { brief: true })).not.toHaveProperty("fallbacks");
+    });
+
+    it("reads a fallback's answer past its fallback block, naming the model that answered", async () => {
+      const { model } = setup(
+        {
+          model: "claude-sonnet-5",
+          content: [
+            { type: "fallback", from: { model: "claude-sonnet-5-5" }, to: { model: "claude-sonnet-5" }, trigger: { type: "refusal" } },
+            { type: "text", text: "Final daring 17 Januari 2027.", citations: null },
+          ] as unknown as BetaMessage["content"],
+        },
+        { model: "claude-sonnet-5-5" },
+      );
+      expect(await model.answer(REQUEST)).toMatchObject({ text: "Final daring 17 Januari 2027.", finishReason: "STOP", model: "claude-sonnet-5" });
+    });
+
+    it("still treats a refusal by the whole chain as blocked", async () => {
+      const refused = setup({ stop_reason: "refusal", content: [] }, { model: "claude-sonnet-5-5" });
+      expect((await failure(refused.model.answer(REQUEST))).kind).toBe("blocked");
+    });
   });
 
   it("passes the chat's signal on, and a request it cancels is no incident", async () => {
@@ -122,22 +218,22 @@ describe("createAnthropic", () => {
   });
 
   it("writes the note in one round, then answers without more tools, counting both requests' tokens", async () => {
-    const usage = { input_tokens: 100, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0, output_tokens: 40, output_tokens_details: { thinking_tokens: 10 } } as Anthropic.Usage;
+    const usage = { input_tokens: 100, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0, output_tokens: 40, output_tokens_details: { thinking_tokens: 10 } } as BetaUsage;
     const called = message({
       stop_reason: "tool_use",
       content: [
         { type: "thinking", thinking: "", signature: "sig" },
-        { type: "tool_use", id: "toolu_1", name: "update_note", input: { note: "Track Web." }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock,
+        { type: "tool_use", id: "toolu_1", name: "update_note", input: { note: "Track Web." }, caller: { type: "direct" } } as unknown as BetaToolUseBlock,
       ],
       usage,
     });
     const answered = message({ content: [{ type: "text", text: "Oke, sudah kucatat.", citations: null }], usage });
-    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }) => {
+    const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }) => {
       void body;
       void options;
       return create.mock.calls.length === 1 ? called : answered;
     });
-    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create } } } });
     const answer = await model.answer({ ...REQUEST, noteTool: true });
     expect(answer).toMatchObject({ text: "Oke, sudah kucatat.", note: "Track Web.", promptTokens: 2200, cacheReadTokens: 2000, thoughtTokens: 20, answerTokens: 60 });
     const second = create.mock.calls[1]?.[0];
@@ -147,18 +243,18 @@ describe("createAnthropic", () => {
   });
 
   it("keeps the note and the first response's words when the answer after the tool is empty, and closes the tool when told", async () => {
-    const usage = { input_tokens: 10, output_tokens: 5 } as Anthropic.Usage;
+    const usage = { input_tokens: 10, output_tokens: 5 } as BetaUsage;
     const called = message({
       stop_reason: "tool_use",
       content: [
         { type: "text", text: "Oke, kucatat.", citations: null },
-        { type: "tool_use", id: "toolu_1", name: "update_note", input: { note: "Track Web." }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock,
+        { type: "tool_use", id: "toolu_1", name: "update_note", input: { note: "Track Web." }, caller: { type: "direct" } } as unknown as BetaToolUseBlock,
       ],
       usage,
     });
     const empty = message({ content: [], usage });
-    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, create.mock.calls.length === 1 ? called : empty));
-    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming) => (void body, create.mock.calls.length === 1 ? called : empty));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create } } } });
     expect(await model.answer({ ...REQUEST, noteTool: true })).toMatchObject({ text: "Oke, kucatat.", note: "Track Web.", requests: 2 });
 
     const closed = setup({});
@@ -169,8 +265,8 @@ describe("createAnthropic", () => {
   it("asks once more when the answer ends with neither words nor a tool call, and counts it", async () => {
     const empty = message({ content: [] });
     const answered = message({ content: [{ type: "text", text: "Hai!", citations: null }] });
-    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, create.mock.calls.length === 1 ? empty : answered));
-    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming) => (void body, create.mock.calls.length === 1 ? empty : answered));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create } } } });
     expect(await model.answer(REQUEST)).toMatchObject({ text: "Hai!", requests: 2 });
     expect(create).toHaveBeenCalledTimes(2);
   });
@@ -196,7 +292,7 @@ describe("createAnthropic", () => {
         { type: "text", text: " Final daring ", citations: null },
         { type: "text", text: "17 Januari 2027. ", citations: null },
       ],
-      usage: { input_tokens: 300, cache_read_input_tokens: 3900, cache_creation_input_tokens: 0, output_tokens: 180, output_tokens_details: { thinking_tokens: 120 } } as Anthropic.Usage,
+      usage: { input_tokens: 300, cache_read_input_tokens: 3900, cache_creation_input_tokens: 0, output_tokens: 180, output_tokens_details: { thinking_tokens: 120 } } as BetaUsage,
     });
     expect(await model.answer(REQUEST)).toEqual({
       text: "Final daring 17 Januari 2027.",
@@ -247,14 +343,14 @@ describe("createAnthropic", () => {
     const called = message({
       stop_reason: "tool_use",
       content: [
-        { type: "tool_use", id: "toolu_1", name: "update_memory", input: { action: "save", text: "Ngumpul tiap Jumat.", topic: "kebiasaan" }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock,
-        { type: "tool_use", id: "toolu_2", name: "update_note", input: { note: "Track Web." }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock,
-        { type: "tool_use", id: "toolu_3", name: "update_memory", input: { action: "explode" }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock,
+        { type: "tool_use", id: "toolu_1", name: "update_memory", input: { action: "save", text: "Ngumpul tiap Jumat.", topic: "kebiasaan" }, caller: { type: "direct" } } as unknown as BetaToolUseBlock,
+        { type: "tool_use", id: "toolu_2", name: "update_note", input: { note: "Track Web." }, caller: { type: "direct" } } as unknown as BetaToolUseBlock,
+        { type: "tool_use", id: "toolu_3", name: "update_memory", input: { action: "explode" }, caller: { type: "direct" } } as unknown as BetaToolUseBlock,
       ],
     });
     const answered = message({ content: [{ type: "text", text: "Oke, aku ingat.", citations: null }] });
-    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, create.mock.calls.length === 1 ? called : answered));
-    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming) => (void body, create.mock.calls.length === 1 ? called : answered));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create } } } });
     const remember = vi.fn(() => "Ingatan #1 disimpan.");
     const answer = await model.answer({ ...REQUEST, noteTool: false, memoryTool: true }, { remember });
     expect(remember).toHaveBeenCalledExactlyOnceWith({ action: "save", text: "Ngumpul tiap Jumat.", topic: "kebiasaan" });
@@ -276,15 +372,15 @@ describe("createAnthropic", () => {
   });
 
   it("refuses memory changes past two in an answer and three in a digest (#118 review)", async () => {
-    const save = (n: number) => ({ type: "tool_use", id: `toolu_${n}`, name: "update_memory", input: { action: "save", text: `Fakta ${n}.` }, caller: { type: "direct" } }) as unknown as Anthropic.ToolUseBlock;
+    const save = (n: number) => ({ type: "tool_use", id: `toolu_${n}`, name: "update_memory", input: { action: "save", text: `Fakta ${n}.` }, caller: { type: "direct" } }) as unknown as BetaToolUseBlock;
     const called = message({ stop_reason: "tool_use", content: [1, 2, 3, 4].map(save) });
     const answered = message({ content: [{ type: "text", text: "Oke.", citations: null }] });
-    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, create.mock.calls.length % 2 === 1 ? called : answered));
-    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming) => (void body, create.mock.calls.length % 2 === 1 ? called : answered));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create } } } });
     const remember = vi.fn(() => "Ingatan disimpan.");
     await model.answer({ ...REQUEST, memoryTool: true }, { remember });
     expect(remember).toHaveBeenCalledTimes(MEMORY_EDITS_PER_ANSWER);
-    const results = create.mock.calls[1]?.[0].messages.at(-1)?.content as Anthropic.ToolResultBlockParam[];
+    const results = create.mock.calls[1]?.[0].messages.at(-1)?.content as BetaToolResultBlockParam[];
     expect(results.filter((result) => result.is_error)).toHaveLength(4 - MEMORY_EDITS_PER_ANSWER);
     remember.mockClear();
     create.mockClear();
@@ -295,10 +391,10 @@ describe("createAnthropic", () => {
   it("digests without thinking, keeps the facts, and asks for no answer after them (#118)", async () => {
     const called = message({
       stop_reason: "tool_use",
-      content: [{ type: "tool_use", id: "toolu_1", name: "update_memory", input: { action: "save", text: "Mabar tiap malam.", topic: "kebiasaan" }, caller: { type: "direct" } } as unknown as Anthropic.ToolUseBlock],
+      content: [{ type: "tool_use", id: "toolu_1", name: "update_memory", input: { action: "save", text: "Mabar tiap malam.", topic: "kebiasaan" }, caller: { type: "direct" } } as unknown as BetaToolUseBlock],
     });
-    const create = vi.fn(async (body: Anthropic.MessageCreateParamsNonStreaming) => (void body, called));
-    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { messages: { create } } });
+    const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming) => (void body, called));
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create } } } });
     const remember = vi.fn(() => "Ingatan #1 disimpan.");
     expect(await model.answer({ ...REQUEST, noteTool: false, memoryTool: true, digest: true }, { remember })).toMatchObject({ text: "" });
     expect(create).toHaveBeenCalledOnce();

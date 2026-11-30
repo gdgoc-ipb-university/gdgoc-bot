@@ -17,7 +17,7 @@ export interface OpenRouterOptions {
   apiKey: string;
   /** Free models only, in the order to try them; config refuses anything else. */
   models: readonly string[];
-  /** Sent as `reasoning.effort`, with the reasoning left out of the answer; a model without effort levels picks its own. */
+  /** Sent as `reasoning.effort`, with the reasoning left out of the answer; with `auto`, or a model without effort levels, it picks its own. */
   thinkingLevel?: ThinkingLevel;
   /** Replaced in tests. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
@@ -43,7 +43,7 @@ export function createOpenRouter({ apiKey, models, thinkingLevel, fetch = global
           ...turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text })),
         ],
         max_tokens: MAX_OUTPUT_TOKENS,
-        ...(thinkingLevel ? { reasoning: { effort: thinkingLevel, exclude: true } } : {}),
+        ...(thinkingLevel && thinkingLevel !== "auto" ? { reasoning: { effort: thinkingLevel, exclude: true } } : {}),
       };
 
       let response: Response;
