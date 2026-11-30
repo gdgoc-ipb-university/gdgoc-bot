@@ -14,6 +14,7 @@ import {
   NOTE_TOOL,
   THINKING_MAX_TOKENS,
   TOOLS,
+  TOOL_TIMEOUT_MS,
   createAnthropic,
   incidentOf,
   quietOf,
@@ -565,6 +566,7 @@ describe("the tool loop (#155)", () => {
     expect(results(three.create.mock.calls[2]?.[0]).every((result) => !result.is_error)).toBe(true);
     expect(MAX_CALLS).toBe(8);
     expect(MAX_ROUNDS).toBe(6);
+    expect(TOOL_TIMEOUT_MS).toBe(60_000);
   });
 
   it("refuses malformed input and an unknown tool with an error that says what to do, and takes a name in another case", async () => {
@@ -654,6 +656,37 @@ describe("the tool loop (#155)", () => {
       }),
     });
     expect(await model.answer(REQUEST, { signal: controller.signal, actions: cancelled })).toMatchObject({ text: "" });
+  });
+
+  it("runs no call after one that ended the turn in the same response, answering it all the same", async () => {
+    const { model, create } = script({ stop_reason: "tool_use", content: [use("toolu_1", "finish_turn", {}), use("toolu_2", "send_message", { content: "Telat." })] });
+    const actions = acting();
+    expect(await model.answer(REQUEST, { actions })).toMatchObject({ finished: true });
+    expect(actions.send).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("drops words written beside a message or a reaction in an earlier round, and keeps the last ones written beside the note", async () => {
+    const narrated = script({ stop_reason: "tool_use", content: [said("Aku kasih reaksi dulu ya."), use("toolu_1", "react", { emoji: "👍" })] }, { content: [] });
+    expect(await narrated.model.answer(REQUEST, { actions: acting() })).toMatchObject({ text: "" });
+    const ended = script({ stop_reason: "tool_use", content: [use("toolu_1", "react", { emoji: "🙏" })] }, { content: [said("Sama-sama!")] });
+    expect(await ended.model.answer(REQUEST, { actions: acting() })).toMatchObject({ text: "Sama-sama!" });
+  });
+
+  it("ends a turn that ran late after a message went out without a timeout, keeping its note", async () => {
+    const { create } = script({
+      stop_reason: "tool_use",
+      content: [use("toolu_1", "update_note", { note: "Track Web." }), use("toolu_2", "send_message", { content: "Satu." }), use("toolu_3", "send_message", { content: "Dua." })],
+    });
+    const actions = acting({
+      send: vi.fn<TurnActions["send"]>(async (input, waits) => {
+        if (input.content === "Satu.") return { content: "Terkirim." };
+        await new Promise((resolve) => waits.addEventListener("abort", resolve));
+        return { content: "Tidak terkirim: waktu giliran ini habis.", error: true, end: true };
+      }),
+    });
+    const late = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create } } }, turnMs: 20 });
+    expect(await late.answer({ ...REQUEST, noteTool: true }, { actions })).toMatchObject({ note: "Track Web.", text: "" });
   });
 
   it("ends as blocked when a later round is refused", async () => {

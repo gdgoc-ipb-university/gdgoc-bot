@@ -59,7 +59,8 @@ export const MEMORY_EDITS_PER_DIGEST = 3;
 export const MAX_ROUNDS = 6;
 export const MAX_CALLS = 8;
 export const TURN_BUDGET_MS = 90_000;
-export const TOOL_TIMEOUT_MS = 30_000;
+/** A message's or reaction's waits, the writer's typing and another turn holding the channel among them. */
+export const TOOL_TIMEOUT_MS = 60_000;
 /** What the model reads back from a tool it may not use on this message. */
 const CLOSED_TOOL = "Alat ini tidak tersedia di pesan ini.";
 /** What the model reads back after writing the note. */
@@ -68,6 +69,8 @@ const NOTE_SAVED = "Catatan disimpan. Sekarang jawab pesannya sepenuhnya, termas
 const FINISHED = "Giliran selesai.";
 /** A call past the turn's calls or time: not run, and the turn ends. */
 const SPENT = "Tidak dijalankan: giliran ini sudah sampai batasnya. Giliran selesai.";
+/** A call after one that ended the turn, in the same response: not run. */
+const ENDED = "Tidak dijalankan: giliran sudah selesai.";
 /** A tool that threw: a bug, which the model only hears of. */
 const BROKEN = "Alat ini gagal dijalankan.";
 
@@ -203,7 +206,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
       // The turn's time, and the chat's own cancellation, which ends it sooner.
       const budget = AbortSignal.timeout(turnMs);
       const turn = brief ? options?.signal : options?.signal ? AbortSignal.any([options.signal, budget]) : budget;
-      const tools: TurnTools = { noteTool, memoryTool, digest, edits: 0, note: undefined, finished: false, late: false };
+      const tools: TurnTools = { noteTool, memoryTool, digest, edits: 0, note: undefined, finished: false, late: false, acted: 0, delivered: 0 };
       const responses: BetaMessage[] = [];
       let calls = 0;
       try {
@@ -220,8 +223,8 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
           const results: BetaToolResultBlockParam[] = [];
           let ended = false;
           for (const use of uses) {
-            let result: ToolResult = { content: SPENT, error: true, end: true };
-            if (!turn?.aborted && calls < MAX_CALLS) {
+            let result: ToolResult = ended ? { content: ENDED, error: true } : { content: SPENT, error: true, end: true };
+            if (!ended && !turn?.aborted && calls < MAX_CALLS) {
               calls++;
               result = await run(use, tools, options, turn);
             }
@@ -244,11 +247,13 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
         throw failure(error);
       }
       tell((watch) => watch.answered());
-      // An action that ran out of time ended the turn: the chat keeps what went out, or says it's busy, rather than ask again.
-      if (tools.late) throw new ModelError("timeout", "ran out of time waiting to send", { provider: "anthropic" });
+      // An action ran out of time before anything went out: the chat says it's busy rather than ask again. After
+      // something went out, the turn just ends, and the chat keeps it.
+      if (tools.late && tools.delivered === 0) throw new ModelError("timeout", "ran out of time waiting to send", { provider: "anthropic" });
       const last = responses.at(-1) as BetaMessage;
-      // After tools, the answer may be empty: the last words written, or none, rather than a failure.
-      const spoken = calls > 0 || digest ? [...responses].reverse().find((each) => textOf(each) && each.stop_reason !== "refusal") : undefined;
+      // The text it ended with; after tools, possibly none. An earlier round's words only when it neither sent nor reacted,
+      // as after the note: words written beside a message or a reaction are not for anyone.
+      const spoken = (calls > 0 || digest) && tools.acted === 0 ? [...responses].reverse().find((each) => textOf(each) && each.stop_reason !== "refusal") : undefined;
       const answer = { ...read(last, calls > 0 || digest), ...(spoken && last.stop_reason !== "refusal" ? { text: textOf(spoken) } : {}) };
       return {
         ...addUsage(answer, responses.slice(0, -1)),
@@ -269,6 +274,9 @@ interface TurnTools {
   note: string | undefined;
   finished: boolean;
   late: boolean;
+  /** Messages and reactions the model asked for, and those that went out. */
+  acted: number;
+  delivered: number;
 }
 
 /** A tool call's name as the registry has it: one that differs only in case is the same tool. */
@@ -287,7 +295,9 @@ async function run(use: BetaToolUseBlock, turn: TurnTools, options: AnswerOption
   /** An action's waits end at the turn's time or the tool's; one that ended its turn that way ran late, not superseded. */
   const timed = async (act: (waits: AbortSignal) => Promise<ToolResult>): Promise<ToolResult> => {
     const waits = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(TOOL_TIMEOUT_MS)]);
+    turn.acted++;
     const result = await act(waits);
+    if (!result.error) turn.delivered++;
     if (result.end && waits.aborted && !options?.signal?.aborted) turn.late = true;
     return result;
   };
