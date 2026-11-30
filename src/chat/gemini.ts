@@ -1,6 +1,7 @@
 import type { ThinkingLevel } from "../config.ts";
 import type { MemoryEdit } from "./facts.ts";
 import type { ModelRequest } from "./prompt.ts";
+import type { TurnActions } from "./tools.ts";
 
 /**
  * The chat's model: Gemini's `generateContent` on the REST API, with an AI Studio key
@@ -11,7 +12,8 @@ export interface ChatModel {
   /**
    * `signal` cancels a request whose answer is no longer wanted, where the provider allows (#92).
    * `remember` applies a change to the community memory the model asked for with its tool,
-   * and returns what the model reads back (#118).
+   * and returns what the model reads back (#118). `actions` sends the model's own messages and
+   * reactions, where the provider has tools (#155); without them, its text is the answer.
    */
   answer(request: ModelRequest, options?: AnswerOptions): Promise<ModelAnswer>;
 }
@@ -19,6 +21,7 @@ export interface ChatModel {
 export interface AnswerOptions {
   signal?: AbortSignal;
   remember?: (edit: MemoryEdit) => string;
+  actions?: TurnActions;
 }
 
 export interface ModelAnswer {
@@ -38,6 +41,8 @@ export interface ModelAnswer {
   cacheWriteTokens?: number;
   /** The model that answered, when the provider says: with fallbacks, not always the first. */
   model?: string;
+  /** The model ended its turn with `finish_turn` (#155): whatever text is left is not for anyone. */
+  finished?: boolean;
 }
 
 export const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";

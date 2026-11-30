@@ -1,10 +1,11 @@
-import { ChannelType, type Message, type MessageReplyOptions } from "discord.js";
+import { ChannelType, type Message, type MessageCreateOptions, type MessageReplyOptions } from "discord.js";
 import { vi } from "vitest";
 import type { ChatConfig } from "../config.ts";
 import type { MemoryEdit } from "./facts.ts";
 import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
+import type { ReactInput, SendInput, ToolResult } from "./tools.ts";
 
 /** Made-up ids for the chat's tests. */
 export const IDS = {
@@ -98,21 +99,29 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
   const channelId = options.dm ? IDS.dm : options.thread ? IDS.thread : (options.channelId ?? IDS.channel);
   const replies: MessageReplyOptions[] = [];
   const reactions: string[] = [];
+  /** Messages the bot sent to the channel rather than as a reply to this one, also in `replies`, and reactions to other messages (#155). */
+  const sent: MessageCreateOptions[] = [];
+  const reactedTo: { id: string; emoji: string }[] = [];
+  const fetchEarlier = vi.fn(async () => {
+    if (options.earlier instanceof Error) throw options.earlier;
+    return new Map(((await options.earlier) ?? []).map((earlier) => [earlier.id, earlier]));
+  });
   const channel = {
     type: options.dm ? ChannelType.DM : options.thread ? ChannelType.PublicThread : ChannelType.GuildText,
     isThread: () => Boolean(options.thread),
     parentId: options.thread ? IDS.channel : null,
     sendTyping: vi.fn(async () => {}),
-    ...(options.earlier
-      ? {
-          messages: {
-            fetch: vi.fn(async () => {
-              if (options.earlier instanceof Error) throw options.earlier;
-              return new Map(((await options.earlier) ?? []).map((earlier) => [earlier.id, earlier]));
-            }),
-          },
-        }
-      : {}),
+    send: vi.fn(async (message: MessageCreateOptions) => {
+      sent.push(message);
+      replies.push(message);
+      return { id: `91000000000000${String(sent.length).padStart(4, "0")}` };
+    }),
+    messages: {
+      fetch: fetchEarlier,
+      react: vi.fn(async (id: string, emoji: string) => {
+        reactedTo.push({ id, emoji });
+      }),
+    },
   };
   const authorId = options.author?.id ?? IDS.author;
   const names = options.names ?? MEMBERS[authorId] ?? { nickname: null, globalName: null };
@@ -169,10 +178,16 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     }),
     client: { user: { id: IDS.bot, displayName: "Gogo" }, guilds: { cache: new Map(serverRoles === undefined ? [] : [[IDS.guild, { members: { fetch: fetchServerMember } }]]) } },
   };
-  return { message: message as unknown as Message, raw: message, replies, reactions, channel, fetchServerMember };
+  return { message: message as unknown as Message, raw: message, replies, reactions, sent, reactedTo, channel, fetchServerMember };
 }
 
-export type FakeAnswer = string | Error | { text: string; finishReason?: string; note?: string; requests?: number; edits?: MemoryEdit[] };
+/** A tool call the fake model makes through the turn's actions, as the Anthropic loop does (#155). */
+export type FakeCall = { send: SendInput } | { react: ReactInput } | { finish: true };
+
+export type FakeAnswer =
+  | string
+  | Error
+  | { text: string; finishReason?: string; note?: string; requests?: number; edits?: MemoryEdit[]; calls?: FakeCall[]; finished?: boolean; error?: Error };
 
 /**
  * A model that answers with the next text, or the last one again, or fails with an error.
@@ -186,6 +201,8 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
   const cancelled = { count: 0 };
   /** What the chat said back to each change to the community memory (#118). */
   const remembered: string[] = [];
+  /** What the turn's actions gave back to each tool call (#155). */
+  const results: ToolResult[] = [];
   const answer = vi.fn(async (request: ModelRequest, options?: AnswerOptions): Promise<ModelAnswer> => {
     const [sent, script] = request.brief ? [triages, triage] : [requests, answers];
     sent.push(request);
@@ -201,9 +218,18 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     }
     const next = script[Math.min(sent.length, script.length) - 1] ?? "";
     if (next instanceof Error) throw next;
-    const { text, finishReason = "STOP", note, requests: count, edits = [] } = typeof next === "string" ? { text: next } : next;
+    const { text, finishReason = "STOP", note, requests: count, edits = [], calls = [], finished, error } = typeof next === "string" ? { text: next } : next;
     for (const edit of edits) if (request.memoryTool && options?.remember) remembered.push(options.remember(edit));
-    return { text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test", ...(note === undefined ? {} : { note }), ...(count ? { requests: count } : {}) };
+    const actions = options?.actions;
+    const signal = options?.signal ?? new AbortController().signal;
+    for (const call of actions ? calls : []) {
+      const result = "send" in call ? await actions?.send(call.send, signal) : "react" in call ? await actions?.react(call.react, signal) : actions?.finish();
+      if (result) results.push(result);
+      if (result?.end) break;
+    }
+    if (error) throw error;
+    return {
+      ...(finished ? { finished } : {}), text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test", ...(note === undefined ? {} : { note }), ...(count ? { requests: count } : {}) };
   });
   /** Holds every request until the returned function is called. */
   const pause = () => {
@@ -214,5 +240,5 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
       release();
     };
   };
-  return { model: { answer } satisfies ChatModel, answer, requests, triages, pause, cancelled, remembered };
+  return { model: { answer } satisfies ChatModel, answer, requests, triages, pause, cancelled, remembered, results };
 }
