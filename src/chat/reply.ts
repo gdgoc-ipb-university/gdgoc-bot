@@ -39,10 +39,11 @@ export function isAllowed(link: string, allowed: AllowedLinks): boolean {
 
 /**
  * The model's answer as the bot may post it: no mentions or `@everyone`/`@here`, no link
- * the bot wasn't given, and no longer than `ANSWER_LIMIT`. An answer that looks like it
- * holds a flag or a code is replaced as a whole. Undefined when nothing is left.
+ * the bot wasn't given, and no longer than `limit`, `ANSWER_LIMIT` for a whole answer. An
+ * answer that looks like it holds a flag or a code is replaced as a whole. Undefined when
+ * nothing is left.
  */
-export function cleanAnswer(answer: string, allowed: AllowedLinks): string | undefined {
+export function cleanAnswer(answer: string, allowed: AllowedLinks, limit = ANSWER_LIMIT): string | undefined {
   // The same shapes the question is masked for; `search` ignores the patterns' `g` state.
   if ([FLAG, INVITE_CODE, TEAM_CODE].some((secret) => answer.search(secret) !== -1)) return WITHHELD;
   // Code blocks keep their spacing and characters; only the text around them is tidied (#107).
@@ -56,7 +57,7 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks): string | und
     .replace(/(?<=\S[.!?)\]]?)\s*(?:(?:kalau|kalo|klo|jika) (?:masih |kamu |memang )?)?(?:Ada (?:lagi )?yang (?:bisa (?:aku|ku|saya|Gogo) ?bantu|mau (?:kamu )?(?:ditanya(?:kan)?|dibahas))|Ada pertanyaan lain)[^.!?\n]*[.!?]*\s*$/i, "")
     .trim();
   if (!text) return undefined;
-  return text.length > ANSWER_LIMIT ? cut(text) : text;
+  return text.length > limit ? cut(text, limit) : text;
 }
 
 /** Text outside code: no mentions or pings, only allowed links, no em dashes, tidy spacing. */
@@ -81,10 +82,10 @@ function tidy(part: string, allowed: AllowedLinks): string {
 }
 
 /** Cuts at the last line or sentence end before the limit, so the answer doesn't stop mid-word, and closes a code block left open. */
-function cut(text: string): string {
-  const head = text.slice(0, ANSWER_LIMIT - 5);
+function cut(text: string, limit: number): string {
+  const head = text.slice(0, limit - 5);
   const end = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(". "));
-  const kept = `${(end > ANSWER_LIMIT / 2 ? head.slice(0, end + 1) : head).trimEnd()}…`;
+  const kept = `${(end > limit / 2 ? head.slice(0, end + 1) : head).trimEnd()}…`;
   return (kept.match(/```/g) ?? []).length % 2 === 1 ? `${kept}\n\`\`\`` : kept;
 }
 
