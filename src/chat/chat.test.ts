@@ -1620,3 +1620,42 @@ describe("channel settings and counts from the website (#129)", () => {
     expect(row).toMatchObject({ channelId: IDS.channel, answers: 1, reactions: 1, requests: 3 });
   });
 });
+
+describe("edited and deleted messages (#155)", () => {
+  it("drops a turn whose message is edited while it's answered, but not for an embed Discord added", async () => {
+    const { chat, now, pause, requests, entries } = setup();
+    const release = pause();
+    const fake = fakeMessage({ at: now() });
+    const handled = chat.handle(fake.message);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    chat.edit(fake.message, { partial: false, content: fake.message.content });
+    fake.raw.editedTimestamp = now();
+    chat.edit(fake.message, { partial: false, content: "sebelumnya" });
+    release();
+    await handled;
+    expect(said(fake)).toEqual([]);
+    expect(entries().find((entry) => entry.msg === "chat dropped a draft")).toMatchObject({ why: "edited" });
+  });
+
+  it("drops a turn whose message is deleted, in a channel it doesn't read too", async () => {
+    const { chat, now, pause, requests, store } = setup();
+    const release = pause();
+    const fake = fakeMessage({ at: now() });
+    const handled = chat.handle(fake.message);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    chat.forget(IDS.channel, [fake.message.id]);
+    release();
+    await handled;
+    expect(said(fake)).toEqual([]);
+    expect(store.chatTurns(IDS.channel, 0, 10)).toEqual([]);
+    // Another message's deletion leaves a turn alone.
+    const kept = await (async () => {
+      const other = fakeMessage({ at: now() });
+      const answered = chat.handle(other.message);
+      chat.forget(IDS.channel, ["100000000000009999"]);
+      await answered;
+      return other;
+    })();
+    expect(said(kept)).toHaveLength(1);
+  });
+});
