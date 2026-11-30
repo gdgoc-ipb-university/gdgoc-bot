@@ -82,3 +82,7 @@ Aldio asked for a Gogo that joins chats freely (#116). Triage may now also answe
 - **The prompt decides whether it should.** The triage and answer instructions rule out serious or sensitive talk, conflicts, announcements, calls to someone else, two members talking, and doubt.
 - **Caps.** `CHAT_CHIME_DAILY_LIMIT` chime-ins a quota day, 30 by default with Anthropic and 0 elsewhere, counted when one is posted, words or emoji. A chime-in is also an answer without a mention: it goes through the follow limits and counts in `CHAT_DAILY_LIMIT`, but not in the writer's own daily cap. The bot shows itself typing only once it knows it will post words. The day's count, the last chime-in and the pauses are kept in the store, so a restart forgets none of them.
 - **Cost.** At the default caps, 30 chime-ins a day cost about as much as 30 answers, under one US cent a day; triage already reads every message.
+
+## Amendment, 1 December 2026: the model sends its own messages (#155)
+
+With Anthropic, the answer after triage no longer starts with a decision tag: the model sends messages, reacts or ends the turn through its tools ([ADR 0021](0021-the-model-sends-its-own-messages.md)). Triage itself is unchanged. A message for the bot usually gets words, a reaction when that's enough, and silence only when it plainly needs nothing; code still claims a chime-in's slot before its first message or reaction, and refuses a reaction in place of an answer in a quiet channel. Gemini and OpenRouter keep the tags.
