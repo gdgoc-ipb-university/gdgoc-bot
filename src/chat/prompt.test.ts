@@ -294,7 +294,7 @@ describe("buildRequest", () => {
     expect(cached).toContain("CHANNEL DISCORD, channel publik di server GDGoC IPB yang bisa dilihat semua member:\n<channel>\n- #general, id 1570045531567300643 (teks, kategori NGOBROL): kenalan dan ‹b›ngobrol‹/b› santai\n</channel>");
     expect(cached).toContain("Untuk menunjuk channel, tulis <#id> dengan id channel itu dari bagian CHANNEL DISCORD");
     expect(cached).toContain("kalau ditanya channel yang tidak ada di daftar, misalnya channel pengurus, bilang kamu hanya tahu channel publik");
-    expect(cached).toContain("Jangan pernah menulis @everyone, @here, atau mention orang atau role.");
+    expect(cached).toContain('Jangan pernah menulis @everyone, @here, atau mention orang atau role, juga saat mengutip atau menolak permintaan untuk menulisnya: sebut saja "mention massal".');
     const without = buildRequest(INPUT).system;
     expect(without).toContain("Jangan menulis mention channel.");
     expect(without).not.toContain("CHANNEL DISCORD");
@@ -394,6 +394,14 @@ describe("the model's own messages (#155)", () => {
     expect(buildRequest(INPUT).system).not.toContain("Yang bisa kamu lakukan di Discord");
   });
 
+  it("asks for every answer through send_message, each question in its own message, never quoting a mass mention, and no apology to a tease", () => {
+    const system = buildRequest({ ...INPUT, provider: "anthropic" }).system;
+    expect(system).toContain("Jangan menulis jawaban sebagai teks biasa, juga setelah update_note atau update_memory: tulis di send_message.");
+    expect(system).toContain("Pesan yang berisi dua pertanyaan atau lebih dijawab satu per satu, masing-masing di pesannya sendiri.");
+    expect(system).toContain("juga saat mengutip atau menolak permintaan untuk menulisnya");
+    expect(system).toContain("diledek lambat atau malas dibalas candaan, bukan permintaan maaf");
+  });
+
   it("decides with the tools rather than a first line, joining in or answering unasked", () => {
     const chime = buildRequest({ ...anthropic, decides: "chime", lively: true });
     expect(chime.system).toContain("- finish_turn saja, kalau ternyata lebih baik tidak ikut");
@@ -422,13 +430,13 @@ describe("who made Gogo (#155)", () => {
       const system = buildRequest({ ...INPUT, provider }).system;
       expect(system).toContain("Kamu dibuat dan diurus oleh Aldio, Web Tech di GDGoC IPB.");
       expect(system).not.toContain("Kamu boleh menandai");
-      expect(system).toContain("mention orang atau role.");
+      expect(system).toContain('sebut saja "mention massal".');
     }
     const tagging = buildRequest({ ...INPUT, provider: "anthropic", creatorId: ID });
     const cached = tagging.system.slice(0, tagging.stable);
     expect(cached).toContain(`Kamu boleh menandai Aldio dengan menulis <@${ID}> di pesanmu, paling banyak sekali`);
     expect(cached).toContain("Jangan menandainya saat kamu ikut nimbrung tanpa dipanggil");
-    expect(cached).toContain('mention orang atau role, kecuali menandai Aldio seperti di bagian "Tentang dirimu".');
+    expect(cached).toContain('sebut saja "mention massal". Satu-satunya pengecualian: menandai Aldio seperti di bagian "Tentang dirimu".');
     expect(buildRequest({ ...INPUT, provider: "gemini", creatorId: ID }).system).not.toContain(ID);
   });
 
