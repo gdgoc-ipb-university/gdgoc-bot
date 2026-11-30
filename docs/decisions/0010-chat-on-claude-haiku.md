@@ -1,6 +1,6 @@
 # 0010. The chat answers through Claude Haiku on Anthropic's API
 
-- Status: Proposed
+- Status: Proposed; partly superseded by [0020](0020-chat-on-claude-sonnet-auto-thinking.md) (the model, the thinking level, the timeout and the budget)
 - Date: 2026-11-22
 - Links: #86, asked for by Aldio (Web Tech); supersedes part of [0008](0008-chat-on-openrouter-free-models.md) (the provider, the models and the budget)
 

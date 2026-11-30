@@ -236,6 +236,8 @@ describe("buildRequest", () => {
   it("tells its own limits truthfully, from the configuration", () => {
     const { system } = buildRequest({ ...INPUT, provider: "anthropic", limits: { perPerson: 20, daily: 300 } });
     expect(system).toContain("Kamu mulai menjawab langsung. Kalau penulisnya masih mengetik, kamu menunggu dia selesai, paling lama sekitar 20 detik");
+    // A model that decides how much to think can take longer on a hard question (#154).
+    expect(system).toContain("biasanya jawabanmu muncul dalam beberapa detik, kadang lebih lama kalau pertanyaannya perlu dipikir dulu.");
     expect(system).not.toContain("tanpa jeda");
     expect(system).toContain(
       "Batasmu: setiap orang paling banyak 20 pesan dijawab per hari, dan kamu menjawab paling banyak 300 pesan per hari untuk semua orang; hari dihitung mulai tengah malam WIB. Setiap orang juga paling banyak 3 pesan per menit dan 15 per jam. Kalau batasnya habis dan dia menyebut atau membalasmu, kamu bilang begitu; pesan yang tidak menyebutmu kamu lewati saja.",

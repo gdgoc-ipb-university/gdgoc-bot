@@ -17,7 +17,7 @@ import { memoryEditOf } from "./facts.ts";
 import { MAX_OUTPUT_TOKENS, ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 
 /**
- * The chat's model on Anthropic's Messages API, Claude Haiku by default (#86), through
+ * The chat's model on Anthropic's Messages API, Claude Sonnet by default (#86, #154), through
  * the official SDK's beta Messages endpoint, for the refusal fallback. Only this file knows
  * Anthropic's API. Errors name what went wrong, never the key, the request or Anthropic's
  * message, which may quote the member's text.
