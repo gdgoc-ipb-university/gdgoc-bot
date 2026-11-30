@@ -83,6 +83,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
         notesOpen: config.memberCommandsPublic,
         staffRoleIds: config.staffRoleIds,
         memberRoleId: config.memberRoleId,
+        creatorId: config.creatorId,
         siteSync: config.siteSync,
       })
     : undefined;

@@ -414,6 +414,39 @@ describe("the model's own messages (#155)", () => {
   });
 });
 
+describe("who made Gogo (#155)", () => {
+  const ID = "689108865857355930";
+
+  it("names its creator for every provider, and says when it may tag them only with tools and an id", () => {
+    for (const provider of ["gemini", "openrouter", "anthropic"] as const) {
+      const system = buildRequest({ ...INPUT, provider }).system;
+      expect(system).toContain("Kamu dibuat dan diurus oleh Aldio, Web Tech di GDGoC IPB.");
+      expect(system).not.toContain("Kamu boleh menandai");
+      expect(system).toContain("mention orang atau role.");
+    }
+    const tagging = buildRequest({ ...INPUT, provider: "anthropic", creatorId: ID });
+    const cached = tagging.system.slice(0, tagging.stable);
+    expect(cached).toContain(`Kamu boleh menandai Aldio dengan menulis <@${ID}> di pesanmu, paling banyak sekali`);
+    expect(cached).toContain("Jangan menandainya saat kamu ikut nimbrung tanpa dipanggil");
+    expect(cached).toContain('mention orang atau role, kecuali menandai Aldio seperti di bagian "Tentang dirimu".');
+    expect(buildRequest({ ...INPUT, provider: "gemini", creatorId: ID }).system).not.toContain(ID);
+  });
+
+  it("marks the creator's own messages, and never anyone else's", () => {
+    const request = buildRequest({
+      ...INPUT,
+      history: [{ speaker: "Aldio", question: "tes", answer: "Oke.", creator: true }],
+      context: [{ speaker: "Aldio", text: "halo", at: SERVER_TIME, creator: true }, { speaker: "Rina", text: "hai", at: SERVER_TIME }],
+      askerIsCreator: false,
+    });
+    expect(request.turns[0]?.text).toBe('<pesan dari="Aldio" pembuat="ya">\ntes\n</pesan>');
+    const last = request.turns.at(-1)?.text ?? "";
+    expect(last).toContain('<pesan dari="Aldio" pembuat="ya" jam=');
+    expect(last).toContain('<pesan dari="Rina" jam=');
+    expect(last).toContain('<pesan dari="Orang 1" sekarang="ya">');
+  });
+});
+
 describe("events the bot may bring up unasked (#150)", () => {
   const DAY = 86_400_000;
   // 7 December 2026, 00:00 WIB, as the site dates Tech League's first registration day.
