@@ -43,7 +43,7 @@ export const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 const FALLBACK_MODELS: ReadonlySet<string> = new Set(["claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-fable-5-1", "claude-fable-5-2"]);
 
 /** Anthropic's tool, strict, so the model's input always matches its schema (#155). */
-const toolOf = (spec: ToolSpec): BetaTool => ({ ...spec, input_schema: { ...spec.input_schema }, strict: true });
+const toolOf = ({ name, description, input_schema }: ToolSpec): BetaTool => ({ name, description, input_schema: { ...input_schema }, strict: true });
 /**
  * Every tool on every answer and digest, the same list, so the cached prefix is the same (#155):
  * a call a turn may not make is refused with an error result instead.
