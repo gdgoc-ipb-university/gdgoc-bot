@@ -643,6 +643,18 @@ export function createChat(options: ChatOptions) {
   }
 
   /**
+   * Drops the turn answering any of these messages, once edited or deleted (#155), even while it
+   * posts: what it already said stays, and nothing more goes out.
+   */
+  function drop(ids: readonly string[], why: "edited" | "deleted"): void {
+    for (const burst of bursts.values()) {
+      if (burst.superseded || !burst.ids.some((id) => ids.includes(id))) continue;
+      supersede(burst);
+      log.info("chat dropped a draft", { why });
+    }
+  }
+
+  /**
    * Shows the bot typing while it composes a reply it will post, again every
    * `TYPING_REPEAT_MS`, until the returned function stops it. Never while it only decides.
    */
@@ -1065,16 +1077,23 @@ export function createChat(options: ChatOptions) {
       }, TYPING_KEPT_MS).unref();
     },
 
-    /** An edited message in a chat channel, as Discord sends it. */
-    edit(message: Message): void {
+    /**
+     * An edited message, as Discord sends it: one being answered drops its turn (#155), and in a
+     * chat channel what the chat remembers of it changes. `before` tells a changed text from an
+     * embed Discord added, which is no edit.
+     */
+    edit(message: Message, before?: { partial: boolean; content: string | null }): void {
+      const changed = typeof message.editedTimestamp === "number" && (before === undefined || before.partial || before.content !== message.content);
+      if (changed) drop([message.id], "edited");
       if (!reads) return;
       const text = cleanQuestion(message.content, message.client.user.id);
       changedDuringRefill.get(message.channelId)?.edited.set(message.id, text);
       buffer.edit(message.channelId, message.id, text);
     },
 
-    /** Messages deleted in a channel leave what the chat remembers of it at once. */
+    /** Messages deleted in a channel leave what the chat remembers of it at once, and a turn answering one is dropped (#155). */
     forget(channelId: string, ids: readonly string[]): void {
+      drop(ids, "deleted");
       const changed = changedDuringRefill.get(channelId);
       for (const id of ids) changed?.deleted.add(id);
       buffer.forget(channelId, ids);
