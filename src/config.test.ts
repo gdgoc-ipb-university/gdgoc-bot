@@ -227,7 +227,7 @@ describe("loadConfig", () => {
       "ANTHROPIC_API_KEY contains a space",
       "ANTHROPIC_MODEL is not a model name such as claude-haiku-5-5",
       "GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite",
-      "GEMINI_THINKING_LEVEL is not one of minimal, low, medium, high",
+      "GEMINI_THINKING_LEVEL is not one of minimal, low, medium, high, auto",
       "CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids",
       "CHAT_DMS is not true or false",
       "CHAT_FOLLOW is not true or false",
@@ -296,10 +296,18 @@ describe("loadConfig", () => {
       });
     });
 
-    it("thinks at the low level unless told otherwise", () => {
+    it("thinks at the low level with Gemini unless told otherwise", () => {
       expect(DEFAULT_GEMINI_THINKING_LEVEL).toBe("low");
       expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "" }).chat?.thinkingLevel).toBe("low");
       expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "minimal" }).chat?.thinkingLevel).toBe("minimal");
+      expect(loadConfig({ ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel, GEMINI_THINKING_LEVEL: "Auto" }).chat?.thinkingLevel).toBe("auto");
+    });
+
+    it("reads CHAT_THINKING_LEVEL before GEMINI_THINKING_LEVEL, its older name, and names the one that is wrong (#154)", () => {
+      const env = { ...valid, GEMINI_API_KEY: "gemini-key", CHAT_CHANNEL_IDS: channel };
+      expect(loadConfig({ ...env, CHAT_THINKING_LEVEL: "high", GEMINI_THINKING_LEVEL: "minimal" }).chat?.thinkingLevel).toBe("high");
+      expect(loadConfig({ ...env, CHAT_THINKING_LEVEL: "", GEMINI_THINKING_LEVEL: "minimal" }).chat?.thinkingLevel).toBe("minimal");
+      expect(problemsOf({ ...env, CHAT_THINKING_LEVEL: "max", GEMINI_THINKING_LEVEL: "low" })).toEqual(["CHAT_THINKING_LEVEL is not one of minimal, low, medium, high, auto"]);
     });
 
     it("answers through Claude Haiku on Anthropic's API, under its own daily cap", () => {

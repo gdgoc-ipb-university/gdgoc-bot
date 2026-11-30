@@ -166,8 +166,11 @@ export function isFreeModel(id: string): boolean {
   return id === "openrouter/free" || /^[a-z0-9][\w.-]*\/[\w.-]+:free$/i.test(id);
 }
 
-/** The thinking levels Google documents for gemini-3.5-flash-lite, whose own default is minimal. */
-export const THINKING_LEVELS = ["minimal", "low", "medium", "high"] as const;
+/**
+ * The thinking levels Google documents for gemini-3.5-flash-lite, whose own default is minimal,
+ * and `auto` (#154): no level in the request, so the model decides how much to think.
+ */
+export const THINKING_LEVELS = ["minimal", "low", "medium", "high", "auto"] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 export const DEFAULT_GEMINI_THINKING_LEVEL: ThinkingLevel = "low";
 
@@ -317,8 +320,10 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const geminiModel = optional("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL;
   // It becomes part of the request's path.
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(geminiModel)) problems.push("GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite");
-  const thinkingLevel = optional("GEMINI_THINKING_LEVEL")?.toLowerCase() ?? DEFAULT_GEMINI_THINKING_LEVEL;
-  if (!isThinkingLevel(thinkingLevel)) problems.push(`GEMINI_THINKING_LEVEL is not one of ${THINKING_LEVELS.join(", ")}`);
+  // CHAT_THINKING_LEVEL names it for every provider (#154); GEMINI_THINKING_LEVEL, its older name, still counts when it is unset.
+  const thinkingName = optional("CHAT_THINKING_LEVEL") !== undefined ? "CHAT_THINKING_LEVEL" : "GEMINI_THINKING_LEVEL";
+  const thinkingLevel = optional(thinkingName)?.toLowerCase() ?? DEFAULT_GEMINI_THINKING_LEVEL;
+  if (!isThinkingLevel(thinkingLevel)) problems.push(`${thinkingName} is not one of ${THINKING_LEVELS.join(", ")}`);
   const chatChannelIds = idList("CHAT_CHANNEL_IDS");
   const dmSwitch = optional("CHAT_DMS")?.toLowerCase() ?? "false";
   if (dmSwitch !== "true" && dmSwitch !== "false") problems.push("CHAT_DMS is not true or false");
