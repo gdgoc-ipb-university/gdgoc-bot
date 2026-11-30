@@ -65,6 +65,42 @@ export const FINISH_TOOL: ToolSpec = {
   input_schema: { type: "object", properties: {}, required: [], additionalProperties: false },
 };
 
+/** The asker's note (#100): the whole new note, which the chat cleans and keeps once something was said. */
+export const NOTE_TOOL: ToolSpec = {
+  name: "update_note",
+  description:
+    "Simpan seluruh catatan baru tentang orang yang sedang bertanya, menggantikan yang lama. Kosongkan untuk melupakan semuanya. Pakai hanya seperti yang diizinkan bagian Memori.",
+  input_schema: {
+    type: "object",
+    properties: { note: { type: "string", description: "Seluruh catatan baru, paling panjang 600 karakter." } },
+    required: ["note"],
+    additionalProperties: false,
+  },
+};
+
+/** The community memory (#118): one fact per call, which the chat checks and keeps at once. */
+export const MEMORY_TOOL: ToolSpec = {
+  name: "update_memory",
+  description:
+    "Simpan satu fakta baru tentang komunitas server ini, atau perbarui fakta dari member, di ingatan komunitas. Pakai hanya seperti yang diizinkan bagian Ingatan komunitas; jangan untuk hal tentang orang tertentu atau info resmi GDGoC IPB.",
+  input_schema: {
+    type: "object",
+    properties: {
+      action: { type: "string", enum: ["save", "update"], description: "save untuk fakta baru, update untuk fakta dari member yang sudah ada." },
+      id: { type: "integer", description: "Nomor fakta yang diperbarui." },
+      text: { type: "string", description: "Faktanya, satu kalimat, paling panjang 200 karakter. Untuk save dan update." },
+      topic: { type: "string", description: "Topiknya, satu atau dua kata, misalnya kebiasaan, istilah, channel, atau acara komunitas." },
+      kind: { type: "string", enum: ["fact", "rule"], description: "fact untuk fakta; rule untuk aturan, candaan, atau ledekan ringan yang diajarkan pengajar. Bawaannya fact." },
+      keywords: { type: "array", items: { type: "string" }, description: "Untuk rule: kata kunci yang membuatmu ikut menanggapi kalau ada yang menulisnya, paling banyak 5." },
+    },
+    required: ["action"],
+    additionalProperties: false,
+  },
+};
+
+/** Every tool, in the order they're sent: the same on every answer and digest, whatever a turn may use. */
+export const TOOL_SPECS: readonly ToolSpec[] = [SEND_TOOL, REACT_TOOL, FINISH_TOOL, NOTE_TOOL, MEMORY_TOOL];
+
 /** What a tool call gives back to the model; `end` ends the turn after this round. */
 export interface ToolResult {
   content: string;
