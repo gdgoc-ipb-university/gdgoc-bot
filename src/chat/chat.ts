@@ -1043,7 +1043,9 @@ export function createChat(options: ChatOptions) {
       // Only the model's words, or a line that says what was done with the note.
       const forgetting = instruction === "forget" || instruction === "forget-all" || result.note === "";
       const noteLine = result.note !== undefined && writable ? (forgetting ? say.forgot : say.noted) : "";
-      const spoken = (result.finished ? "" : result.text) || noteLine;
+      // The model's words even after finish_turn, when it sent no message (#155): one that writes its answer and then
+      // finishes still answers. Joining in unasked, words beside finish_turn are its own aside, never posted.
+      const spoken = (result.finished && deciding === "chime" ? "" : result.text) || noteLine;
       const read = decide(spoken);
       // Words for a message for the bot, the fixed line if none came; for one triage judged is for it, words or an emoji, never silence.
       // Joining in, silence is a choice too (#119). Once the model reacted or finished, it chose already.
