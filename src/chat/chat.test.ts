@@ -1697,6 +1697,18 @@ describe("the model's own messages (#155)", () => {
     expect(order).toEqual(["A1", "A2", "B1", "B2"]);
   });
 
+  it("tells nobody of a failure when it joined in unasked, nor after it already spoke", async () => {
+    const chiming = tooled([new ModelError("unavailable", "answered 529")], { config: { chimeDailyLimit: 30 }, reads: true, triage: ["[ikut]"] });
+    const joined = await chiming.send({ content: "ada yang tau cara deploy gratis?", mention: false, author: { id: IDS.other } });
+    expect([said(joined), joined.reactions]).toEqual([[], []]);
+
+    const broken = tooled([{ text: "", calls: [{ send: { content: "Satu." } }], error: new Error("bug") }]);
+    const spoke = await broken.send();
+    expect(said(spoke)).toEqual(["Satu."]);
+    expect(broken.store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.answer)).toEqual(["Satu."]);
+    expect(broken.entries().find((entry) => entry.msg === "chat failed after acting")).toBeDefined();
+  });
+
   it("takes a chime-in's slot with its first reaction", async () => {
     const { send, entries } = tooled([{ text: "", calls: [{ react: { emoji: "🔥" } }, { finish: true }], finished: true }], { config: { chimeDailyLimit: 30 }, reads: true, triage: ["[ikut]"] });
     const fake = await send({ content: "akhirnya lolos final Tech League!", mention: false, author: { id: IDS.other } });

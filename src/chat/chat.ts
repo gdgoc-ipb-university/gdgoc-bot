@@ -967,9 +967,9 @@ export function createChat(options: ChatOptions) {
     } catch (error) {
       // What went out before it failed stays said, and kept, with no failure line after it (#155).
       if (delivery.acted()) {
-        log.warn("the model stopped after acting", { where, followed, kind: error instanceof ModelError ? error.kind : undefined, error });
+        if (error instanceof ModelError) log.warn("the model stopped after acting", { where, followed, kind: error.kind, error });
+        else log.error("chat failed after acting", { where, followed, error });
         await commit(undefined, { stopped: true });
-        if (!(error instanceof ModelError) && !burst.superseded) throw error;
         return;
       }
       // A later message of theirs took over: its answer covers this one.
@@ -979,8 +979,9 @@ export function createChat(options: ChatOptions) {
       if (error.kind === "quota") {
         const until = budget.rest(error, now());
         log.warn("chat resting after a quota error", { until: new Date(until).toISOString(), daily: error.daily });
-        if (!followed) await reply(message, error.daily ? say.restingToday(name) : say.resting(name));
-      } else if (!followed) {
+        // Only someone who asked hears of it: never a message without a mention, joined in or not.
+        if (!deciding) await reply(message, error.daily ? say.restingToday(name) : say.resting(name));
+      } else if (!deciding) {
         // Overload and slowness pass in a minute or two; say so rather than that something broke.
         const text = error.kind === "blocked" ? say.blocked : error.kind === "unavailable" || error.kind === "timeout" ? say.overloaded : say.failed;
         await reply(message, text);
