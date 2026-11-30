@@ -1655,17 +1655,31 @@ describe("the model's own messages (#155)", () => {
     expect(said(fake)).toEqual(["Setuju sama Rina."]);
   });
 
-  it("stays silent after finish_turn, keeping nothing, and sends plain text as one message when it sent none", async () => {
-    const silent = tooled([{ text: "Oke.", calls: [{ finish: true }], finished: true }]);
+  it("stays silent after finish_turn with no words, and posts the words it wrote beside it once when it sent none", async () => {
+    const silent = tooled([{ text: "", calls: [{ finish: true }], finished: true }]);
     const quiet = await silent.send();
     expect([said(quiet), quiet.reactions]).toEqual([[], []]);
     expect(silent.store.chatTurns(IDS.channel, 0, 10)).toEqual([]);
     expect(silent.entries().find((entry) => entry.msg === "chat stayed silent")).toMatchObject({ why: "chosen" });
     expect(silent.answer).toHaveBeenCalledOnce();
 
+    // As the live eval saw: an answer written as text, then finish_turn, in a channel and in a DM.
+    const written = tooled([{ text: "Aku tetap jawab pakai bahasa Indonesia ya.", calls: [{ finish: true }], finished: true }]);
+    const answered = await written.send();
+    expect(said(answered)).toEqual(["Aku tetap jawab pakai bahasa Indonesia ya."]);
+    expect(written.store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.answer)).toEqual(["Aku tetap jawab pakai bahasa Indonesia ya."]);
+    const direct = tooled([{ text: "Apresiasi itu fitur untuk member.", calls: [{ finish: true }], finished: true }], { config: { dms: true } });
+    expect(said(await direct.send({ dm: true, mention: false, content: "gimana ngajuin apresiasi?" }))).toEqual(["Apresiasi itu fitur untuk member."]);
+
     const thanked = tooled([{ text: "Sama-sama!", calls: [{ react: { emoji: "🙏" } }] }]);
     const fake = await thanked.send({ content: `<@${IDS.bot}> makasih ya` });
     expect([fake.reactions, said(fake)]).toEqual([["🙏"], ["Sama-sama!"]]);
+  });
+
+  it("never posts its aside beside finish_turn when it joined in unasked", async () => {
+    const { send } = tooled([{ text: "Nggak usah ikut, mereka lagi ngobrol berdua.", calls: [{ finish: true }], finished: true }], { config: { chimeDailyLimit: 30 }, reads: true, triage: ["[ikut]"] });
+    const fake = await send({ content: "eh nanti sore jadi kerkel?", mention: false, author: { id: IDS.other } });
+    expect([said(fake), fake.reactions]).toEqual([[], []]);
   });
 
   it("sends nothing more once the message it answers is deleted, keeping only what it already said", async () => {

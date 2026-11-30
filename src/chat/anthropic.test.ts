@@ -658,19 +658,41 @@ describe("the tool loop (#155)", () => {
     expect(await model.answer(REQUEST, { signal: controller.signal, actions: cancelled })).toMatchObject({ text: "" });
   });
 
-  it("runs no call after one that ended the turn in the same response, answering it all the same", async () => {
-    const { model, create } = script({ stop_reason: "tool_use", content: [use("toolu_1", "finish_turn", {}), use("toolu_2", "send_message", { content: "Telat." })] });
+  it("runs the rest of finish_turn's response, and none after a call that stopped the turn", async () => {
+    // As the live eval saw: the memory change after finish_turn in one response is still made.
+    const finishing = script({ stop_reason: "tool_use", content: [use("toolu_1", "finish_turn", {}), use("toolu_2", "update_memory", { action: "save", kind: "rule", text: "Ledek imphnen.", keywords: ["imphnen"] }), use("toolu_3", "send_message", { content: "Siap." })] });
     const actions = acting();
-    expect(await model.answer(REQUEST, { actions })).toMatchObject({ finished: true });
-    expect(actions.send).not.toHaveBeenCalled();
-    expect(create).toHaveBeenCalledOnce();
+    const remember = vi.fn(() => "Ingatan #1 disimpan.");
+    expect(await finishing.model.answer({ ...REQUEST, memoryTool: true }, { actions, remember })).toMatchObject({ finished: true });
+    expect(remember).toHaveBeenCalledOnce();
+    expect(actions.send).toHaveBeenCalledOnce();
+    expect(finishing.create).toHaveBeenCalledOnce();
+
+    const superseded = script({ stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Satu." }), use("toolu_2", "send_message", { content: "Dua." })] });
+    const stopping = acting({ send: vi.fn<TurnActions["send"]>(async () => ({ content: "turn_superseded: …", error: true, end: true })) });
+    await superseded.model.answer(REQUEST, { actions: stopping });
+    expect(stopping.send).toHaveBeenCalledOnce();
   });
 
-  it("drops words written beside a message or a reaction in an earlier round, and keeps the last ones written beside the note", async () => {
-    const narrated = script({ stop_reason: "tool_use", content: [said("Aku kasih reaksi dulu ya."), use("toolu_1", "react", { emoji: "👍" })] }, { content: [] });
-    expect(await narrated.model.answer(REQUEST, { actions: acting() })).toMatchObject({ text: "" });
-    const ended = script({ stop_reason: "tool_use", content: [use("toolu_1", "react", { emoji: "🙏" })] }, { content: [said("Sama-sama!")] });
-    expect(await ended.model.answer(REQUEST, { actions: acting() })).toMatchObject({ text: "Sama-sama!" });
+  it("answers with the last words written when it sent no message, from any round, and with none after a message", async () => {
+    const finished = script({ stop_reason: "tool_use", content: [said("Apresiasi itu fitur untuk member."), use("toolu_1", "finish_turn", {})] });
+    expect(await finished.model.answer(REQUEST, { actions: acting() })).toMatchObject({ text: "Apresiasi itu fitur untuk member.", finished: true });
+    const reacted = script({ stop_reason: "tool_use", content: [said("Sama-sama!"), use("toolu_1", "react", { emoji: "🙏" })] }, { content: [] });
+    expect(await reacted.model.answer(REQUEST, { actions: acting() })).toMatchObject({ text: "Sama-sama!" });
+    const sent = script({ stop_reason: "tool_use", content: [said("Aku kirim dulu."), use("toolu_1", "send_message", { content: "Halo!" })] }, { content: [] });
+    expect(await sent.model.answer(REQUEST, { actions: acting() })).toMatchObject({ text: "" });
+  });
+
+  it("asks for the answer through send_message after the note or a memory change, where it sends its own", async () => {
+    const { model, create } = script(
+      { stop_reason: "tool_use", content: [use("toolu_1", "update_note", { note: "Track Web." }), use("toolu_2", "update_memory", { action: "save", text: "Mabar tiap Jumat." })] },
+      { content: [] },
+    );
+    await model.answer({ ...REQUEST, noteTool: true, memoryTool: true }, { actions: acting(), remember: () => "Ingatan #1 disimpan." });
+    expect(results(create.mock.calls[1]?.[0]).map((result) => result.content)).toEqual([
+      "Catatan disimpan. Sekarang jawab pesannya sepenuhnya, termasuk pertanyaannya kalau ada; jangan hanya bilang sudah dicatat. Kirim jawabanmu lewat send_message.",
+      "Ingatan #1 disimpan. Kirim jawabanmu lewat send_message.",
+    ]);
   });
 
   it("ends a turn that ran late after a message went out without a timeout, keeping its note", async () => {
