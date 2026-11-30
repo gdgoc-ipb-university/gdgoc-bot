@@ -3,20 +3,21 @@
  * `pnpm eval:chat`, `pnpm eval:chat <case id>…` for some of it, or `pnpm eval:chat follow-`
  * for every case whose id starts so. `--model <id>` runs one model alone, to compare them.
  * It needs the provider's key, ANTHROPIC_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY, and
- * reads the models and GEMINI_THINKING_LEVEL as the bot does. With Anthropic it prints the
- * tokens and what the run cost at Claude Haiku's price. Each case goes through the whole chat, as a DM
+ * reads the models and CHAT_THINKING_LEVEL (or GEMINI_THINKING_LEVEL) as the bot does. With Anthropic
+ * it prints the tokens and what the run cost at the price of each model that answered. Each case goes through the whole chat, as a DM
  * or in a channel, with the site's data fixed; earlier exchanges of a follow-up have fixed
  * answers. About 45 requests, spaced 7 seconds apart. Exits 1 when a case fails.
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { readKnowledge } from "../src/chat/knowledge.ts";
 import { freeRequestsLeft } from "../src/chat/openrouter.ts";
-import { HAIKU_USD_PER_MTOK } from "../src/chat/cost.ts";
+import { costMicroUsd } from "../src/chat/cost.ts";
 import { createChatModel } from "../src/chat/start.ts";
 import { EVAL_CASES, decisionTag, evalArgs, runEvalCase, selectCases, summarize, type EvalResult } from "../src/chat/test-eval.ts";
 import {
   CHAT_PROVIDERS,
   DEFAULT_ANTHROPIC_MODEL,
+  DEFAULT_ANTHROPIC_THINKING_LEVEL,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_THINKING_LEVEL,
   DEFAULT_OPENROUTER_MODELS,
@@ -38,8 +39,9 @@ const provider = (env("CHAT_PROVIDER")?.toLowerCase() ?? "gemini") as ChatProvid
 if (!CHAT_PROVIDERS.includes(provider)) fail(`CHAT_PROVIDER is not one of ${CHAT_PROVIDERS.join(", ")}.`);
 const keyName = { anthropic: "ANTHROPIC_API_KEY", openrouter: "OPENROUTER_API_KEY", gemini: "GEMINI_API_KEY" }[provider];
 const apiKey = env(keyName) ?? fail(`${keyName} is not set. Put it in .env, or pass the bot's environment file with --env-file.`);
-const thinkingLevel = env("GEMINI_THINKING_LEVEL")?.toLowerCase() ?? DEFAULT_GEMINI_THINKING_LEVEL;
-if (!isThinkingLevel(thinkingLevel)) fail(`GEMINI_THINKING_LEVEL is not one of ${THINKING_LEVELS.join(", ")}.`);
+const thinkingName = env("CHAT_THINKING_LEVEL") !== undefined ? "CHAT_THINKING_LEVEL" : "GEMINI_THINKING_LEVEL";
+const thinkingLevel = env(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
+if (!isThinkingLevel(thinkingLevel)) fail(`${thinkingName} is not one of ${THINKING_LEVELS.join(", ")}.`);
 
 const args = evalArgs(process.argv.slice(2));
 const configured =
@@ -61,7 +63,7 @@ try {
 const knowledge = await readKnowledge();
 const asked = createChatModel({ provider, apiKey, models, thinkingLevel: thinkingLevel as (typeof THINKING_LEVELS)[number] });
 // Counts the tokens of every answer and every triage apart, for what each costs.
-const tallies = () => ({ requests: 0, prompt: 0, cacheRead: 0, cacheWrite: 0, output: 0, ms: 0, times: [] as number[] });
+const tallies = () => ({ requests: 0, prompt: 0, cacheRead: 0, cacheWrite: 0, output: 0, microUsd: 0, ms: 0, times: [] as number[] });
 const spent = { answers: tallies(), triage: tallies() };
 const model: typeof asked = {
   async answer(request, options) {
@@ -75,6 +77,7 @@ const model: typeof asked = {
     tally.cacheRead += answer.cacheReadTokens ?? 0;
     tally.cacheWrite += answer.cacheWriteTokens ?? 0;
     tally.output += (answer.answerTokens ?? 0) + (answer.thoughtTokens ?? 0);
+    tally.microUsd += costMicroUsd(answer);
     return answer;
   },
 };
@@ -85,13 +88,8 @@ const percentile = (times: readonly number[], at: number) => {
 };
 /** Per case, the time its message spent in requests, triage and the answer together; earlier exchanges have fixed answers. */
 const perCase: number[] = [];
-/** What the tokens cost at Claude Haiku's price, the cached ones at theirs. */
-const usd = (tally: ReturnType<typeof tallies>) =>
-  ((tally.prompt - tally.cacheRead - tally.cacheWrite) * HAIKU_USD_PER_MTOK.input +
-    tally.cacheWrite * HAIKU_USD_PER_MTOK.cacheWrite +
-    tally.cacheRead * HAIKU_USD_PER_MTOK.cacheRead +
-    tally.output * HAIKU_USD_PER_MTOK.output) /
-  1e6;
+/** What the tokens cost at the price of each model that answered, the cached ones at theirs. */
+const usd = (tally: ReturnType<typeof tallies>) => tally.microUsd / 1e6;
 const oneLine = (text: string) => text.replaceAll("\n", " / ");
 const results: EvalResult[] = [];
 const named = `${provider} ${models.join(" → ")}`;
@@ -139,7 +137,7 @@ for (const [what, tally] of [
   console.log(
     `${tally.requests} ${what}, on average ${per(tally.prompt)} prompt tokens (${per(tally.cacheRead)} read from the cache, ${tally.prompt ? Math.round((100 * tally.cacheRead) / tally.prompt) : 0}%), ${per(tally.output)} output tokens (thinking included), ${per(tally.ms)} ms; median ${percentile(tally.times, 0.5)} ms, p90 ${percentile(tally.times, 0.9)} ms.`,
   );
-  if (provider === "anthropic") console.log(`  At Claude Haiku's price: $${usd(tally).toFixed(4)} in all, $${(usd(tally) / tally.requests).toFixed(5)} each.`);
+  if (provider === "anthropic") console.log(`  At the answering models' prices: $${usd(tally).toFixed(4)} in all, $${(usd(tally) / tally.requests).toFixed(5)} each.`);
 }
 if (perCase.length > 0) console.log(`Per case, its requests took: median ${percentile(perCase, 0.5)} ms, p90 ${percentile(perCase, 0.9)} ms.`);
 if (provider === "anthropic") console.log(`This run cost $${(usd(spent.answers) + usd(spent.triage)).toFixed(4)}.`);

@@ -1,18 +1,39 @@
+import { DEFAULT_ANTHROPIC_MODEL } from "../config.ts";
 import type { ModelAnswer } from "./gemini.ts";
 
-/**
- * Claude Haiku 5.5's price per million tokens for prompts up to 100,000 tokens, from
- * https://platform.claude.com/docs/en/about-claude/pricing on 22 November 2026. Thinking is
- * billed as output; a 5-minute cache write costs 1.25 times the input price, a cache read 0.1 times.
- */
-export const HAIKU_USD_PER_MTOK = { input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5 };
+export interface Price {
+  input: number;
+  cacheWrite: number;
+  cacheRead: number;
+  output: number;
+}
 
-/** What an answer cost at Haiku's price, in millionths of a US dollar, for the daily counts (#129). */
-export function costMicroUsd(answer: Pick<ModelAnswer, "promptTokens" | "cacheReadTokens" | "cacheWriteTokens" | "answerTokens" | "thoughtTokens">): number {
+/**
+ * US dollars per million tokens for the chat's Claude models and those a refusal falls back to
+ * (#154), from https://platform.claude.com/docs/en/about-claude/pricing; Haiku's for prompts up
+ * to 100,000 tokens. Thinking is billed as output; a 5-minute cache write costs 1.25 times the
+ * input price. Another model is priced as the default one, so add its line when it changes.
+ */
+export const USD_PER_MTOK: Readonly<Record<string, Price>> = {
+  "claude-haiku-5-5": { input: 0.1, cacheWrite: 0.125, cacheRead: 0.01, output: 0.5 },
+  "claude-sonnet-5-5": { input: 2, cacheWrite: 2.5, cacheRead: 0.1, output: 10 },
+  "claude-sonnet-5": { input: 2, cacheWrite: 2.5, cacheRead: 0.2, output: 10 },
+  "claude-opus-5-5": { input: 4, cacheWrite: 5, cacheRead: 0.2, output: 20 },
+  "claude-opus-4-8": { input: 5, cacheWrite: 6.25, cacheRead: 0.5, output: 25 },
+};
+
+/** The price of the model that answered, or the default model's. */
+export function priceOf(model: string | undefined): Price {
+  return USD_PER_MTOK[model ?? ""] ?? (USD_PER_MTOK[DEFAULT_ANTHROPIC_MODEL] as Price);
+}
+
+/** What an answer cost at the price of the model that gave it, in millionths of a US dollar, for the daily counts (#129). */
+export function costMicroUsd(answer: Pick<ModelAnswer, "promptTokens" | "cacheReadTokens" | "cacheWriteTokens" | "answerTokens" | "thoughtTokens" | "model">): number {
+  const price = priceOf(answer.model);
   const read = answer.cacheReadTokens ?? 0;
   const written = answer.cacheWriteTokens ?? 0;
   const fresh = Math.max(0, (answer.promptTokens ?? 0) - read - written);
   const output = (answer.answerTokens ?? 0) + (answer.thoughtTokens ?? 0);
   // Tokens times dollars per million tokens is millionths of a dollar.
-  return fresh * HAIKU_USD_PER_MTOK.input + written * HAIKU_USD_PER_MTOK.cacheWrite + read * HAIKU_USD_PER_MTOK.cacheRead + output * HAIKU_USD_PER_MTOK.output;
+  return fresh * price.input + written * price.cacheWrite + read * price.cacheRead + output * price.output;
 }
