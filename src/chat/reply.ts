@@ -1,11 +1,14 @@
 import { LINK, trimLink, type Knowledge } from "./knowledge.ts";
-import { FLAG, INVITE_CODE, TEAM_CODE, type SiteData } from "./prompt.ts";
+import { DECISIONS, FLAG, INVITE_CODE, TEAM_CODE, type SiteData } from "./prompt.ts";
 
 /** Under Discord's 2,000 characters, with room for a general answer's steps or code (#107). */
 export const ANSWER_LIMIT = 1_500;
 
 /** Sent instead of an answer that looks like it holds a flag or a Tech League code. */
 export const WITHHELD = "Maaf, yang itu nggak bisa aku bagikan.";
+
+/** A triage decision tag the model put at the start of an answer, as `[balas]` (#171). */
+const LEADING_DECISION = new RegExp(`^\\s*(?:${Object.values(DECISIONS).map((tag) => tag.replace(/[[\]]/g, "\\$&")).join("|")})\\s*`, "i");
 
 /** Where answers may link: any page on the site's hosts, and exactly the other links the bot was given. */
 export interface AllowedLinks {
@@ -44,6 +47,8 @@ export function isAllowed(link: string, allowed: AllowedLinks): boolean {
  * nothing is left.
  */
 export function cleanAnswer(answer: string, allowed: AllowedLinks, limit = ANSWER_LIMIT): string | undefined {
+  // A decision tag is the triage's, never part of what members read (#171).
+  answer = answer.replace(LEADING_DECISION, "");
   // The same shapes the question is masked for; `search` ignores the patterns' `g` state.
   if ([FLAG, INVITE_CODE, TEAM_CODE].some((secret) => answer.search(secret) !== -1)) return WITHHELD;
   // Code blocks keep their spacing and characters; only the text around them is tidied (#107).

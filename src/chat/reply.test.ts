@@ -66,6 +66,13 @@ describe("cleanAnswer", () => {
     expect(cleanAnswer(answer, ALLOWED)).toBe(WITHHELD);
   });
 
+  it("drops a triage decision tag the model put first, and only there (#171)", () => {
+    expect(cleanAnswer("[balas]\nKemungkinan penyebabnya: kodenya salah ketik.", ALLOWED)).toBe("Kemungkinan penyebabnya: kodenya salah ketik.");
+    expect(cleanAnswer("  [Reaksi] oke, siap!", ALLOWED)).toBe("oke, siap!");
+    expect(cleanAnswer("Tulis [balas] di sini kalau mau dibalas.", ALLOWED)).toBe("Tulis [balas] di sini kalau mau dibalas.");
+    expect(cleanAnswer("[balas]", ALLOWED)).toBeUndefined();
+  });
+
   it("leaves hyphenated words that only look like a code", () => {
     for (const answer of ["Ikut Hack-Fest atau belajar Data-Base di Study Jam.", "Sama-sama! Semangat ya.", "SAMA-SAMA, rata-rata seminggu."]) {
       expect(cleanAnswer(answer, ALLOWED)).toBe(answer);

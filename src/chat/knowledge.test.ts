@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { KNOWLEDGE_LIMIT, KnowledgeError, formatKnowledge, hasMemberSections, linksIn, parseKnowledge, readKnowledge } from "./knowledge.ts";
+import { FLAG, INVITE_CODE, TEAM_CODE } from "./prompt.ts";
 
 async function dirWith(files: Record<string, string>): Promise<URL> {
   const dir = await mkdtemp(join(tmpdir(), "knowledge-"));
@@ -26,6 +27,14 @@ describe("the repository's knowledge", () => {
     expect(text).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
     expect(text).not.toMatch(/\d{8,}/);
     expect(text).not.toMatch(/(?:\+62|\b0)8\d[\d -]{6,}/);
+  });
+
+  it("holds nothing shaped like a flag or a Tech League code, which would get an answer withheld (#171)", async () => {
+    const text = formatKnowledge(await readKnowledge(), true);
+    // `search` ignores the patterns' `g` state, as cleanAnswer does.
+    for (const [name, pattern] of [["flag", FLAG], ["invite code", INVITE_CODE], ["team code", TEAM_CODE]] as const) {
+      expect(text.search(pattern), name).toBe(-1);
+    }
   });
 
   it("keeps each program's fee with that program", async () => {

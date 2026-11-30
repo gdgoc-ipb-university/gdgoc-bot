@@ -60,7 +60,7 @@ Sumber: https://league.gdgocipb.com/daftar
 - Setiap anggota tim, bukan hanya kapten, masuk dengan Google dan menyelesaikan kenalan sebagai member GDGoC IPB dulu, lewat Daftar di https://league.gdgocipb.com/daftar.
 - Tim hanya bisa dibentuk dan menerima anggota selama pendaftaran tim, 7 Desember 2026 pukul 00.00 WIB sampai akhir 6 Januari 2027. Sebelum itu, halaman Daftar belum menampilkan form tim atau kotak kode undangan.
 - Bentuk tim: isi nama tim dan pilih kategori (Software Development, UI/UX Design, atau Business Plan); pembuatnya jadi kapten. Satu orang satu tim per musim, satu tim 2–4 orang, dan nama tim tidak boleh sama.
-- Kapten mengundang anggota dengan kode undangan (8 huruf dan angka, seperti ABCD-2345) atau tautan undangan dari halaman timnya, dan mengirimnya hanya ke anggota timnya. "Ganti kode" membuat kode dan tautan lama tidak berlaku.
+- Kapten mengundang anggota dengan kode undangan (delapan huruf dan angka, ditulis empat-empat dengan tanda hubung di tengah) atau tautan undangan dari halaman timnya, dan mengirimnya hanya ke anggota timnya. "Ganti kode" membuat kode dan tautan lama tidak berlaku.
 - Bergabung: masukkan kode dari kaptenmu di kotak "Diajak teman?" atau buka tautannya. Kamu melihat nama tim, kategori, dan kaptennya, lalu pilih "Gabung ke tim". Tim yang penuh baru bisa menerima anggota lagi kalau ada yang keluar.
 - Kapten bisa menyerahkan posisi kapten ("Jadikan kapten"), mengeluarkan anggota, serta mengubah nama tim dan kategori; kategori terkunci setelah tim mengumpulkan karya. Siapa pun bisa "Keluar dari tim"; kapten yang keluar digantikan anggota yang bergabung paling awal. Pengaturan tim yang sudah ada tetap bisa dilakukan di luar masa pendaftaran.
 
