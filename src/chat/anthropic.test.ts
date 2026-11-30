@@ -1,16 +1,19 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, BetaToolResultBlockParam, BetaToolUseBlock, BetaUsage, MessageCreateParamsNonStreaming as BetaMessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, type Mock } from "vitest";
 import {
   ANTHROPIC_TIMEOUT_MS,
   BRIEF_MAX_TOKENS,
   DIGEST_MAX_TOKENS,
   FALLBACK_BETA,
+  MAX_CALLS,
+  MAX_ROUNDS,
   MEMORY_EDITS_PER_ANSWER,
   MEMORY_EDITS_PER_DIGEST,
   MEMORY_TOOL,
   NOTE_TOOL,
   THINKING_MAX_TOKENS,
+  TOOLS,
   createAnthropic,
   incidentOf,
   quietOf,
@@ -20,6 +23,7 @@ import {
 } from "./anthropic.ts";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
+import type { TurnActions } from "./tools.ts";
 
 const KEY = "test-anthropic-key";
 const MODEL = "claude-haiku-5-5";
@@ -95,6 +99,9 @@ describe("createAnthropic", () => {
       ],
       thinking: { type: "adaptive" },
       output_config: { effort: "low" },
+      // Every tool, and the conversation cached for the turn's later rounds (#155).
+      tools: [...TOOLS],
+      cache_control: { type: "ephemeral" },
     });
   });
 
@@ -149,7 +156,7 @@ describe("createAnthropic", () => {
       const { model, create } = setup({}, { model: "claude-sonnet-5-5", thinkingLevel: "auto" });
       await model.answer({ ...REQUEST, noteTool: true });
       const body = create.mock.calls[0]?.[0];
-      expect(body).toMatchObject({ model: "claude-sonnet-5-5", max_tokens: MAX_OUTPUT_TOKENS + THINKING_MAX_TOKENS, thinking: { type: "adaptive" }, tools: [NOTE_TOOL], betas: [FALLBACK_BETA], fallbacks: "default" });
+      expect(body).toMatchObject({ model: "claude-sonnet-5-5", max_tokens: MAX_OUTPUT_TOKENS + THINKING_MAX_TOKENS, thinking: { type: "adaptive" }, tools: [...TOOLS], betas: [FALLBACK_BETA], fallbacks: "default" });
       expect(body).not.toHaveProperty("output_config");
     });
 
@@ -195,11 +202,17 @@ describe("createAnthropic", () => {
     });
   });
 
-  it("passes the chat's signal on, and a request it cancels is no incident", async () => {
+  it("passes the chat's signal on, within the turn's time, and a request it cancels is no incident", async () => {
     const controller = new AbortController();
     const { model, create } = setup({});
     await model.answer(REQUEST, { signal: controller.signal });
-    expect(create.mock.calls[0]?.[1]).toEqual({ signal: controller.signal });
+    const signal = create.mock.calls[0]?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    controller.abort();
+    expect(signal?.aborted).toBe(true);
+    // A triage has no turn: just the chat's signal.
+    await model.answer({ ...REQUEST, brief: true }, { signal: controller.signal });
+    expect(create.mock.calls[1]?.[1]).toEqual({ signal: controller.signal });
 
     const watch = { failed: vi.fn(), answered: vi.fn() };
     const cancelled = setup(new Anthropic.APIUserAbortError(), { watch });
@@ -207,17 +220,24 @@ describe("createAnthropic", () => {
     expect(watch.failed).not.toHaveBeenCalled();
   });
 
-  it("offers the note tool when asked, never on a triage request (#100)", async () => {
+  it("offers every tool, strict, the same list on every answer and digest, never on a triage request (#100, #155)", async () => {
     const { model, create } = setup({});
     await model.answer({ ...REQUEST, noteTool: true });
-    expect(create.mock.calls[0]?.[0].tools).toEqual([NOTE_TOOL]);
-    await model.answer({ ...REQUEST, noteTool: true, brief: true });
-    expect(create.mock.calls[1]?.[0]).not.toHaveProperty("tools");
+    await model.answer({ ...REQUEST, noteTool: false, memoryTool: false });
     await model.answer(REQUEST);
-    expect(create.mock.calls[2]?.[0]).not.toHaveProperty("tools");
+    await model.answer({ ...REQUEST, memoryTool: true, digest: true });
+    for (const [body] of create.mock.calls) {
+      expect(body.tools).toEqual([...TOOLS]);
+      expect(body).not.toHaveProperty("tool_choice");
+    }
+    expect(TOOLS.map((tool) => [tool.name, tool.strict])).toEqual(["send_message", "react", "finish_turn", "update_note", "update_memory"].map((name) => [name, true]));
+    expect(TOOLS).toContainEqual(NOTE_TOOL);
+    expect(TOOLS).toContainEqual(MEMORY_TOOL);
+    await model.answer({ ...REQUEST, noteTool: true, brief: true });
+    expect(create.mock.calls.at(-1)?.[0]).not.toHaveProperty("tools");
   });
 
-  it("writes the note in one round, then answers without more tools, counting both requests' tokens", async () => {
+  it("writes the note, then answers in the next round, counting both requests' tokens", async () => {
     const usage = { input_tokens: 100, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0, output_tokens: 40, output_tokens_details: { thinking_tokens: 10 } } as BetaUsage;
     const called = message({
       stop_reason: "tool_use",
@@ -237,12 +257,13 @@ describe("createAnthropic", () => {
     const answer = await model.answer({ ...REQUEST, noteTool: true });
     expect(answer).toMatchObject({ text: "Oke, sudah kucatat.", note: "Track Web.", promptTokens: 2200, cacheReadTokens: 2000, thoughtTokens: 20, answerTokens: 60 });
     const second = create.mock.calls[1]?.[0];
-    expect(second?.tool_choice).toEqual({ type: "none" });
+    expect(second).not.toHaveProperty("tool_choice");
+    expect(second?.tools).toEqual([...TOOLS]);
     expect(second?.messages.at(-2)).toEqual({ role: "assistant", content: called.content });
     expect(second?.messages.at(-1)).toEqual({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "Catatan disimpan. Sekarang jawab pesannya sepenuhnya, termasuk pertanyaannya kalau ada; jangan hanya bilang sudah dicatat." }] });
   });
 
-  it("keeps the note and the first response's words when the answer after the tool is empty, and closes the tool when told", async () => {
+  it("keeps the note and the first response's words when the answer after the tool is empty, and refuses the note when closed", async () => {
     const usage = { input_tokens: 10, output_tokens: 5 } as BetaUsage;
     const called = message({
       stop_reason: "tool_use",
@@ -257,9 +278,10 @@ describe("createAnthropic", () => {
     const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create } } } });
     expect(await model.answer({ ...REQUEST, noteTool: true })).toMatchObject({ text: "Oke, kucatat.", note: "Track Web.", requests: 2 });
 
-    const closed = setup({});
-    await closed.model.answer({ ...REQUEST, noteTool: false });
-    expect(closed.create.mock.calls[0]?.[0]).toMatchObject({ tools: [NOTE_TOOL], tool_choice: { type: "none" } });
+    create.mockClear();
+    const closed = await model.answer({ ...REQUEST, noteTool: false });
+    expect(closed.note).toBeUndefined();
+    expect(create.mock.calls[1]?.[0].messages.at(-1)).toEqual({ role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "Alat ini tidak tersedia di pesan ini.", is_error: true }] });
   });
 
   it("asks once more when the answer ends with neither words nor a tool call, and counts it", async () => {
@@ -328,17 +350,6 @@ describe("createAnthropic", () => {
     ]);
   });
 
-  it("offers both tools whenever they're on, closing them only when neither may be used (#118)", async () => {
-    const { model, create } = setup({});
-    await model.answer({ ...REQUEST, noteTool: false, memoryTool: true });
-    expect(create.mock.calls[0]?.[0].tools).toEqual([NOTE_TOOL, MEMORY_TOOL]);
-    expect(create.mock.calls[0]?.[0]).not.toHaveProperty("tool_choice");
-    await model.answer({ ...REQUEST, noteTool: false, memoryTool: false });
-    expect(create.mock.calls[1]?.[0]).toMatchObject({ tools: [NOTE_TOOL, MEMORY_TOOL], tool_choice: { type: "none" } });
-    await model.answer({ ...REQUEST, memoryTool: true, brief: true });
-    expect(create.mock.calls[2]?.[0]).not.toHaveProperty("tools");
-  });
-
   it("changes the memory through the chat, reads back what it says, and refuses a closed tool (#118)", async () => {
     const called = message({
       stop_reason: "tool_use",
@@ -361,7 +372,7 @@ describe("createAnthropic", () => {
       content: [
         { type: "tool_result", tool_use_id: "toolu_1", content: "Ingatan #1 disimpan." },
         { type: "tool_result", tool_use_id: "toolu_2", content: "Alat ini tidak tersedia di pesan ini.", is_error: true },
-        { type: "tool_result", tool_use_id: "toolu_3", content: "Alat ini tidak tersedia di pesan ini.", is_error: true },
+        { type: "tool_result", tool_use_id: "toolu_3", content: "Input update_memory tidak valid: action harus save atau update. Panggil lagi dengan input yang benar.", is_error: true },
       ],
     });
     // Closed, the memory tool changes nothing.
@@ -398,7 +409,8 @@ describe("createAnthropic", () => {
     const remember = vi.fn(() => "Ingatan #1 disimpan.");
     expect(await model.answer({ ...REQUEST, noteTool: false, memoryTool: true, digest: true }, { remember })).toMatchObject({ text: "" });
     expect(create).toHaveBeenCalledOnce();
-    expect(create.mock.calls[0]?.[0]).toMatchObject({ max_tokens: DIGEST_MAX_TOKENS, thinking: { type: "disabled" }, tools: [NOTE_TOOL, MEMORY_TOOL] });
+    expect(create.mock.calls[0]?.[0]).toMatchObject({ max_tokens: DIGEST_MAX_TOKENS, thinking: { type: "disabled" }, tools: [...TOOLS] });
+    expect(create.mock.calls[0]?.[0]).not.toHaveProperty("cache_control");
     expect(remember).toHaveBeenCalledOnce();
     // Nothing worth keeping is no failure, and isn't asked again.
     const quiet = setup({ content: [] });
@@ -480,6 +492,173 @@ describe("createAnthropic", () => {
   it("lets a bug that isn't the SDK's error through as it is", async () => {
     const bug = new TypeError("boom");
     await expect(setup(bug).model.answer(REQUEST)).rejects.toBe(bug);
+  });
+});
+
+describe("the tool loop (#155)", () => {
+  const use = (id: string, name: string, input: unknown) => ({ type: "tool_use", id, name, input, caller: { type: "direct" } }) as unknown as BetaToolUseBlock;
+  const said = (text: string) => ({ type: "text", text, citations: null }) as BetaMessage["content"][number];
+  /** A client that answers with each response in turn, the last again after that. */
+  function script(...responses: Partial<BetaMessage>[]) {
+    const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }) => {
+      void body;
+      void options;
+      return message(responses[Math.min(create.mock.calls.length, responses.length) - 1] ?? {});
+    });
+    return { create, model: createAnthropic({ apiKey: KEY, model: "claude-sonnet-5-5", thinkingLevel: "auto", client: { beta: { messages: { create } } } }) };
+  }
+  /** A turn's actions that send, react and finish, reading back what the delivery would. */
+  function acting(overrides: Partial<{ [Name in keyof TurnActions]: Mock<TurnActions[Name]> }> = {}) {
+    return {
+      send: vi.fn<TurnActions["send"]>(async () => ({ content: "Terkirim." })),
+      react: vi.fn<TurnActions["react"]>(async () => ({ content: "Reaksi terpasang." })),
+      finish: vi.fn<TurnActions["finish"]>(() => ({ content: "Giliran selesai.", end: true })),
+      ...overrides,
+    };
+  }
+  const results = (body: BetaMessageCreateParamsNonStreaming | undefined) => body?.messages.at(-1)?.content as BetaToolResultBlockParam[];
+
+  it("sends the model's messages through the turn's actions, round after round, every call answered in one message", async () => {
+    const first: Partial<BetaMessage> = {
+      stop_reason: "tool_use",
+      content: [{ type: "thinking", thinking: "", signature: "sig" }, use("toolu_1", "send_message", { content: "Halo!" }), use("toolu_2", "react", { emoji: "👋" })],
+    };
+    const second: Partial<BetaMessage> = { stop_reason: "tool_use", content: [use("toolu_3", "send_message", { content: "Finalnya 17 Januari.", reply_to: "m2" }), use("toolu_4", "finish_turn", {})] };
+    const { model, create } = script(first, second);
+    const actions = acting();
+    const answer = await model.answer(REQUEST, { actions });
+    expect(actions.send.mock.calls.map(([input]) => input)).toEqual([{ content: "Halo!" }, { content: "Finalnya 17 Januari.", replyTo: "m2" }]);
+    expect(actions.react.mock.calls.map(([input]) => input)).toEqual([{ emoji: "👋" }]);
+    // The finish ends the turn without another request.
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(answer).toMatchObject({ text: "", finished: true, requests: 2 });
+    // The first round goes back as it came, thinking included, and its results in one message.
+    const next = create.mock.calls[1]?.[0];
+    expect(next?.messages.slice(0, -2)).toEqual(create.mock.calls[0]?.[0].messages);
+    expect(next?.messages.at(-2)).toEqual({ role: "assistant", content: message(first).content });
+    expect(results(next)).toEqual([
+      { type: "tool_result", tool_use_id: "toolu_1", content: "Terkirim." },
+      { type: "tool_result", tool_use_id: "toolu_2", content: "Reaksi terpasang." },
+    ]);
+  });
+
+  it("returns the model's plain text when it ended without a tool, and runs no tool of a turn cut short", async () => {
+    const plain = script({ content: [said("Halo!")] });
+    const actions = acting();
+    expect(await plain.model.answer(REQUEST, { actions })).toMatchObject({ text: "Halo!" });
+    const cut = script({ stop_reason: "max_tokens", content: [said("Halo"), use("toolu_1", "send_message", { content: "Hal" })] });
+    expect(await cut.model.answer(REQUEST, { actions })).toMatchObject({ text: "Halo", finishReason: "MAX_TOKENS" });
+    expect(actions.send).not.toHaveBeenCalled();
+  });
+
+  it("stops at six requests and at eight calls, refusing the calls past them, and ends the turn", async () => {
+    const one = script({ stop_reason: "tool_use", content: [use("toolu_1", "react", { emoji: "👍" })] });
+    await one.model.answer(REQUEST, { actions: acting() });
+    expect(one.create).toHaveBeenCalledTimes(MAX_ROUNDS);
+
+    const three = script({ stop_reason: "tool_use", content: [1, 2, 3].map((n) => use(`toolu_${n}`, "send_message", { content: `Pesan ${n}` })) });
+    const actions = acting();
+    await three.model.answer(REQUEST, { actions });
+    expect(actions.send).toHaveBeenCalledTimes(MAX_CALLS);
+    // The third round ran two calls and refused the third; no fourth request followed.
+    expect(three.create).toHaveBeenCalledTimes(3);
+    expect(results(three.create.mock.calls[2]?.[0]).every((result) => !result.is_error)).toBe(true);
+    expect(MAX_CALLS).toBe(8);
+    expect(MAX_ROUNDS).toBe(6);
+  });
+
+  it("refuses malformed input and an unknown tool with an error that says what to do, and takes a name in another case", async () => {
+    const { model, create } = script(
+      { stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: 3 }), use("toolu_2", "Send_Message", { content: "Halo!" }), use("toolu_3", "delete_message", { id: "m1" }), use("toolu_4", "react", { emoji: "🤡" })] },
+      { content: [] },
+    );
+    const actions = acting();
+    await model.answer(REQUEST, { actions });
+    expect(actions.send).toHaveBeenCalledExactlyOnceWith({ content: "Halo!" }, expect.any(AbortSignal));
+    const [malformedSend, sent, unknown, malformedReact] = results(create.mock.calls[1]?.[0]);
+    expect(malformedSend).toMatchObject({ is_error: true, content: expect.stringMatching(/^Input send_message tidak valid: .*Panggil lagi/) as unknown });
+    expect(sent).toEqual({ type: "tool_result", tool_use_id: "toolu_2", content: "Terkirim." });
+    expect(unknown).toMatchObject({ is_error: true, content: expect.stringContaining("send_message, react, finish_turn") as unknown });
+    expect(malformedReact).toMatchObject({ is_error: true, content: expect.stringMatching(/^Input react tidak valid/) as unknown });
+  });
+
+  it("ends the turn when an action says so, and turns an action that throws into an error result", async () => {
+    const superseded = script({ stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Halo!" })] });
+    const actions = acting({ send: vi.fn<TurnActions["send"]>(async () => ({ content: "turn_superseded: …", error: true, end: true })) });
+    expect(await superseded.model.answer(REQUEST, { actions })).toMatchObject({ text: "" });
+    expect(superseded.create).toHaveBeenCalledOnce();
+
+    const broken = script({ stop_reason: "tool_use", content: [use("toolu_1", "react", { emoji: "👍" })] }, { content: [said("Oke.")] });
+    const failing = acting({ react: vi.fn<TurnActions["react"]>(async () => Promise.reject(new Error("bug"))) });
+    expect(await broken.model.answer(REQUEST, { actions: failing })).toMatchObject({ text: "Oke." });
+    expect(results(broken.create.mock.calls[1]?.[0])).toEqual([{ type: "tool_result", tool_use_id: "toolu_1", content: "Alat ini gagal dijalankan.", is_error: true }]);
+  });
+
+  it("refuses sending where the turn has no actions, as in a digest, and still finishes", async () => {
+    const { model, create } = script(
+      { stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Halo!" }), use("toolu_2", "react", { emoji: "👍" })] },
+      { stop_reason: "tool_use", content: [use("toolu_3", "finish_turn", {})] },
+    );
+    expect(await model.answer(REQUEST)).toMatchObject({ text: "", finished: true, requests: 2 });
+    expect(results(create.mock.calls[1]?.[0]).map((result) => [result.content, result.is_error])).toEqual([
+      ["Alat ini tidak tersedia di pesan ini.", true],
+      ["Alat ini tidak tersedia di pesan ini.", true],
+    ]);
+  });
+
+  it("ends an action's waits with the chat's signal, and refuses the calls after it without another request", async () => {
+    const controller = new AbortController();
+    const { model, create } = script({ stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Satu." }), use("toolu_2", "send_message", { content: "Dua." })] });
+    let waited: AbortSignal | undefined;
+    const actions = acting({
+      send: vi.fn<TurnActions["send"]>(async (_, signal) => {
+        waited = signal;
+        controller.abort();
+        return { content: "Terkirim." };
+      }),
+    });
+    await model.answer(REQUEST, { signal: controller.signal, actions });
+    expect(waited?.aborted).toBe(true);
+    expect(actions.send).toHaveBeenCalledOnce();
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("names a turn that runs out of time a timeout, which is no incident", async () => {
+    const watch = { failed: vi.fn(), answered: vi.fn() };
+    const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<BetaMessage> => {
+      void body;
+      await new Promise((resolve) => options?.signal?.addEventListener("abort", resolve));
+      throw new Anthropic.APIUserAbortError();
+    });
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create } } }, watch, turnMs: 20 });
+    expect((await failure(model.answer(REQUEST))).kind).toBe("timeout");
+    expect(watch.failed).not.toHaveBeenCalled();
+  });
+
+  it("names a turn whose action ran out of time waiting a timeout, but not one the chat cancelled", async () => {
+    const { model } = script({ stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Halo!" })] });
+    const stuck = acting({
+      send: vi.fn<TurnActions["send"]>(async (_, waits) => {
+        await new Promise((resolve) => waits.addEventListener("abort", resolve));
+        return { content: "Tidak terkirim: waktu giliran ini habis.", error: true, end: true };
+      }),
+    });
+    const late = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create: script({ stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Halo!" })] }).create } } }, turnMs: 20 });
+    expect((await failure(late.answer(REQUEST, { actions: stuck }))).kind).toBe("timeout");
+
+    const controller = new AbortController();
+    const cancelled = acting({
+      send: vi.fn<TurnActions["send"]>(async () => {
+        controller.abort();
+        return { content: "turn_superseded: …", error: true, end: true };
+      }),
+    });
+    expect(await model.answer(REQUEST, { signal: controller.signal, actions: cancelled })).toMatchObject({ text: "" });
+  });
+
+  it("ends as blocked when a later round is refused", async () => {
+    const { model } = script({ stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Halo!" })] }, { stop_reason: "refusal", content: [] });
+    expect((await failure(model.answer(REQUEST, { actions: acting() }))).kind).toBe("blocked");
   });
 });
 
