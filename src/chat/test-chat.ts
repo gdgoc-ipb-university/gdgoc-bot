@@ -86,6 +86,8 @@ export interface FakeMessageOptions {
   serverRoles?: string[] | Error;
   /** Roles it mentions, such as the bot's own managed role. */
   roles?: { id: string; tags?: { botId?: string } }[];
+  /** When it was last edited; never by default. */
+  editedAt?: number;
 }
 
 let lastId = 0;
@@ -127,6 +129,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
   const message = {
     id: options.id ?? `10000000000000${String(++lastId).padStart(4, "0")}`,
     createdTimestamp: options.at ?? 0,
+    editedTimestamp: options.editedAt ?? null,
     content,
     system: false,
     webhookId: options.webhookId ?? null,

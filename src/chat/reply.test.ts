@@ -66,6 +66,13 @@ describe("cleanAnswer", () => {
     expect(cleanAnswer(answer, ALLOWED)).toBe(WITHHELD);
   });
 
+  it("drops a triage decision tag the model put first, and only there (#171)", () => {
+    expect(cleanAnswer("[balas]\nKemungkinan penyebabnya: kodenya salah ketik.", ALLOWED)).toBe("Kemungkinan penyebabnya: kodenya salah ketik.");
+    expect(cleanAnswer("  [Reaksi] oke, siap!", ALLOWED)).toBe("oke, siap!");
+    expect(cleanAnswer("Tulis [balas] di sini kalau mau dibalas.", ALLOWED)).toBe("Tulis [balas] di sini kalau mau dibalas.");
+    expect(cleanAnswer("[balas]", ALLOWED)).toBeUndefined();
+  });
+
   it("leaves hyphenated words that only look like a code", () => {
     for (const answer of ["Ikut Hack-Fest atau belajar Data-Base di Study Jam.", "Sama-sama! Semangat ya.", "SAMA-SAMA, rata-rata seminggu."]) {
       expect(cleanAnswer(answer, ALLOWED)).toBe(answer);
@@ -90,6 +97,12 @@ describe("cleanAnswer", () => {
     const cleaned = cleanAnswer(answer, ALLOWED) ?? "";
     expect(cleaned.length).toBeLessThanOrEqual(ANSWER_LIMIT);
     expect(cleaned).toMatch(/diulang\.…$/);
+  });
+
+  it("cuts at another limit when given one, as a message the model sends itself (#155)", () => {
+    const answer = "Kalimat yang cukup panjang untuk diulang. ".repeat(45);
+    expect(cleanAnswer(answer, ALLOWED, 2_000)).toBe(answer.trim());
+    expect((cleanAnswer(answer, ALLOWED) ?? "").length).toBeLessThanOrEqual(ANSWER_LIMIT);
   });
 });
 
