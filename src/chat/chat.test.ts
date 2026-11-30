@@ -1372,7 +1372,8 @@ describe("chime-ins (#119)", () => {
     const fake = await send({ content: OPEN, mention: false, author: { id: IDS.other } });
     expect(offered(triages[0])).toBe(true);
     expect(requests[0]?.system).toContain("kamu ikut nimbrung tanpa dipanggil");
-    expect(requests[0]?.turns.at(-1)?.text).toMatch(/\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
+    // With Anthropic it answers with its tools rather than a decision line (#155).
+    expect(requests[0]?.turns.at(-1)?.text).toMatch(/\(Tanggapi dengan send_message, react, atau finish_turn saja\.\)$/);
     expect(said(fake)).toEqual(["Bisa pakai Vercel, gratis buat proyek pribadi."]);
     expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ chime: true });
   });
@@ -1605,7 +1606,7 @@ describe("channel settings and counts from the website (#129)", () => {
     expect(said(await called.send({ content: `<@${IDS.bot}> makasih` }))).toEqual(["Sama-sama!"]);
     const lively = withSettings([setting(IDS.channel, { liveliness: "lively" })], { reads: true, triage: ["[ikut]"], answers: ["[reaksi] 🔥"] });
     expect((await lively.send({ content: "akhirnya deploy berhasil!", mention: false })).reactions).toEqual(["🔥"]);
-    expect(lively.requests[0]?.turns.at(-1)?.text).toContain("(Channel ini diatur ramai: kalau ragu antara [reaksi] dan [diam], pilih [reaksi].)");
+    expect(lively.requests[0]?.turns.at(-1)?.text).toContain("(Channel ini diatur ramai: kalau ragu antara react dan finish_turn, pilih react.)");
     const normal = withSettings([setting(IDS.channel)], { reads: true, triage: ["[ikut]"], answers: ["[diam]"] });
     await normal.send({ content: "akhirnya deploy berhasil!", mention: false });
     expect(normal.requests[0]?.turns.at(-1)?.text).not.toContain("diatur ramai");

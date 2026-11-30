@@ -1,4 +1,3 @@
-import { REACTIONS } from "./prompt.ts";
 
 /**
  * The tools Gogo answers with (#155): it sends every message itself, quote-replies, reacts or
@@ -7,6 +6,9 @@ import { REACTIONS } from "./prompt.ts";
  * not make is refused by code with an error result rather than left out of the list. Only the
  * Anthropic client sends tools; it maps these to its own type.
  */
+
+/** The emoji the bot may react with: friendly, and alike on every platform. */
+export const REACTIONS = ["👍", "🙏", "😄", "😂", "👋", "🙌", "👌", "❤️", "🔥", "✨"] as const;
 
 /** A JSON Schema for a tool's input, strict: every object closed, every field it knows listed. */
 export interface InputSchema {
@@ -21,6 +23,8 @@ export interface ToolSpec {
   /** For the model, in Indonesian like the rest of its instructions. */
   description: string;
   input_schema: InputSchema;
+  /** What it does in plain words, for Gogo to tell when asked which tools it has: no names, ids or keys. */
+  summary: string;
 }
 
 /** The longest message Discord takes, so the longest bubble. */
@@ -40,6 +44,7 @@ export const SEND_TOOL: ToolSpec = {
     required: ["content"],
     additionalProperties: false,
   },
+  summary: "mengirim pesan di channel, thread, atau DM tempat kamu ditanya, satu atau beberapa pesan, dan membalas pesan tertentu di percakapan itu dengan kutipan",
 };
 
 /** An emoji on a message from the context, the one being answered by default. */
@@ -55,6 +60,7 @@ export const REACT_TOOL: ToolSpec = {
     required: ["emoji"],
     additionalProperties: false,
   },
+  summary: `memberi reaksi emoji (${REACTIONS.join(" ")}) ke pesan di percakapan itu`,
 };
 
 /** Ends the turn: after the last message, or with none at all. */
@@ -63,6 +69,7 @@ export const FINISH_TOOL: ToolSpec = {
   description:
     "Akhiri giliranmu. Panggil di respons yang sama dengan pesan terakhirmu, atau tanpa pesan apa pun kalau memang tidak ada yang perlu dikatakan.",
   input_schema: { type: "object", properties: {}, required: [], additionalProperties: false },
+  summary: "memilih diam, tanpa pesan apa pun, kalau memang tidak ada yang perlu dikatakan",
 };
 
 /** The asker's note (#100): the whole new note, which the chat cleans and keeps once something was said. */
@@ -76,6 +83,7 @@ export const NOTE_TOOL: ToolSpec = {
     required: ["note"],
     additionalProperties: false,
   },
+  summary: "menyimpan satu catatan singkat tentang orang yang bertanya, kalau dia mengizinkan lewat /memori atau memintanya",
 };
 
 /** The community memory (#118): one fact per call, which the chat checks and keeps at once. */
@@ -96,6 +104,7 @@ export const MEMORY_TOOL: ToolSpec = {
     required: ["action"],
     additionalProperties: false,
   },
+  summary: "menyimpan fakta tentang komunitas server ini yang kamu pelajari dari obrolan di channel",
 };
 
 /** Every tool, in the order they're sent: the same on every answer and digest, whatever a turn may use. */

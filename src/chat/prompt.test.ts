@@ -368,6 +368,52 @@ describe("buildRequest", () => {
   });
 });
 
+describe("the model's own messages (#155)", () => {
+  const anthropic: PromptInput = { ...INPUT, provider: "anthropic" };
+  const cachedPart = (request: ReturnType<typeof buildRequest>) => request.system.slice(0, request.stable);
+
+  it("teaches the tools to Anthropic only, in the cached instructions", () => {
+    const tooled = buildRequest(anthropic);
+    expect(cachedPart(tooled)).toContain("Cara mengirim:");
+    for (const rule of ["send_message", "reply_to", "react", "finish_turn", "satu sampai tiga pesan pendek", '"semoga membantu"', "turn_superseded"]) expect(cachedPart(tooled)).toContain(rule);
+    for (const provider of ["gemini", "openrouter"] as const) expect(buildRequest({ ...INPUT, provider }).system).not.toContain("Cara mengirim:");
+  });
+
+  it("lists what it can do from the registry, only the tools this request offers, with no id or key", () => {
+    const plain = buildRequest(anthropic).system;
+    expect(plain).toContain("Yang bisa kamu lakukan di Discord");
+    expect(plain).toContain("mengirim pesan di channel, thread, atau DM");
+    expect(plain).toContain(`memberi reaksi emoji (${REACTIONS.join(" ")})`);
+    expect(plain).toContain("memilih diam");
+    expect(plain).not.toContain("menyimpan satu catatan singkat");
+    expect(plain).not.toContain("menyimpan fakta tentang komunitas");
+    const full = buildRequest({ ...anthropic, memory: { mode: "manual", note: undefined, dm: false, tool: true }, community: { facts: [], tool: true } }).system;
+    expect(full).toContain("menyimpan satu catatan singkat tentang orang yang bertanya");
+    expect(full).toContain("menyimpan fakta tentang komunitas server ini");
+    expect(full).toContain("Jangan pernah menyebut id pesan, id Discord, atau kunci dan token apa pun.");
+    expect(buildRequest(INPUT).system).not.toContain("Yang bisa kamu lakukan di Discord");
+  });
+
+  it("decides with the tools rather than a first line, joining in or answering unasked", () => {
+    const chime = buildRequest({ ...anthropic, decides: "chime", lively: true });
+    expect(chime.system).toContain("- finish_turn saja, kalau ternyata lebih baik tidak ikut");
+    expect(chime.system).not.toContain("Tulis baris pertama persis");
+    expect(chime.turns.at(-1)?.text).toMatch(/\(Channel ini diatur ramai: kalau ragu antara react dan finish_turn, pilih react\.\)\n\(Tanggapi dengan send_message, react, atau finish_turn saja\.\)$/);
+    const unprompted = buildRequest({ ...anthropic, decides: "unprompted" });
+    expect(unprompted.system).toContain("kirim pesan dengan send_message, atau cukup react");
+    expect(unprompted.turns.at(-1)?.text).toMatch(/\(Tanggapi dengan send_message atau react\.\)$/);
+    // Without tools, the first line still decides.
+    expect(buildRequest({ ...INPUT, decides: "chime" }).turns.at(-1)?.text).toMatch(/\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
+  });
+
+  it("shows each message's short id, never Discord's, when it has one", () => {
+    const request = buildRequest({ ...anthropic, ref: "m2", context: [{ speaker: "Rina", text: "deploy pakai Vercel aja", at: SERVER_TIME, ref: "m1" }] });
+    const last = request.turns.at(-1)?.text ?? "";
+    expect(last).toContain('<pesan id="m1" dari="Rina" jam=');
+    expect(last).toContain('<pesan id="m2" dari="Orang 1" sekarang="ya">');
+  });
+});
+
 describe("events the bot may bring up unasked (#150)", () => {
   const DAY = 86_400_000;
   // 7 December 2026, 00:00 WIB, as the site dates Tech League's first registration day.

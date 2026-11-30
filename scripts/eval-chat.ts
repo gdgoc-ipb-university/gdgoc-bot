@@ -112,7 +112,8 @@ for (const [index, evalCase] of cases.entries()) {
   console.log(`${result.problems.length === 0 ? "PASS" : "FAIL"} ${evalCase.id} (${evalCase.expect})${result.model ? `, answered by ${result.model}` : ""}`);
   for (const exchange of evalCase.before ?? []) console.log(`  ${exchange.byOther ? "Q by someone else" : "Q before"}: ${oneLine(exchange.question)}`);
   console.log(`  Q: ${oneLine(evalCase.question)}`);
-  console.log(`  A: ${oneLine(result.answer ?? (result.reaction ? `(reacted ${result.reaction})` : "(no reply)"))}`);
+  console.log(`  A${result.messages > 1 ? ` (${result.messages} messages)` : ""}: ${oneLine(result.answer ?? (result.reaction ? `(reacted ${result.reaction})` : "(no reply)"))}`);
+  if (result.answer !== undefined && result.reaction) console.log(`  (and reacted ${result.reaction})`);
   if (result.raw !== undefined && result.raw !== result.answer) console.log(`  (model: ${oneLine(result.raw)})`);
   if (result.triage !== undefined) console.log(`  triage: ${decisionTag(result.triage)}${result.raw !== undefined ? `, then ${decisionTag(result.raw)}` : ""}`);
   if (evalCase.media?.length) console.log(`  media: ${evalCase.media.map((each) => each.kind).join(", ")}; prompt tokens ${spent.answers.prompt + spent.triage.prompt - tokensBefore}, ${spent.answers.ms + spent.triage.ms - before} ms`);
