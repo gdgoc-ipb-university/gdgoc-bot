@@ -285,6 +285,21 @@ describe("startBot with the chat", () => {
     expect(answer).toHaveBeenCalledOnce();
   });
 
+  it("drops an answer whose message is deleted meanwhile, also where it doesn't read every message (#155)", async () => {
+    const { model, answer, pause } = fakeModel(["Hai!"]);
+    const { client, entries, start } = await setup({ config: chatting, chatModel: model });
+    const bot = await start();
+    const release = pause();
+    const fake = fakeMessage();
+    client.emit(Events.MessageCreate, fake.message);
+    await vi.waitFor(() => expect(answer).toHaveBeenCalledOnce());
+    client.emit(Events.MessageDelete, fake.message);
+    release();
+    expect(entries().find((entry) => entry.msg === "chat dropped a draft")).toMatchObject({ why: "deleted" });
+    await bot.stop();
+    expect(fake.replies).toEqual([]);
+  });
+
   it("reads its channels when the Developer Portal allows it, and asks Discord only when it may", async () => {
     const allowed = await setup({ config: chatting, chatModel: fakeModel().model, get: async () => ({ flags: 1 << 18 }) });
     await (await allowed.start()).stop();

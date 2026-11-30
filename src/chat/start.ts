@@ -153,15 +153,13 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     if (!user.bot && typingCounts(channel, { dms: config.dms, reads: (id) => policy.reads(id, Date.now()) })) chat.typing(channel.id, user.id, startedTimestamp);
   };
   client.on(Events.TypingStart, typing);
-  // Reading its channels, the chat keeps edits and forgets what's deleted.
-  const edited = (...[, message]: ClientEvents[Events.MessageUpdate]) => chat.edit(message);
+  // A turn answering a message that's edited or deleted is dropped (#155); reading its channels, the chat keeps edits and forgets what's deleted.
+  const edited = (...[before, message]: ClientEvents[Events.MessageUpdate]) => chat.edit(message, before);
   const deleted = (message: ClientEvents[Events.MessageDelete][0]) => chat.forget(message.channelId, [message.id]);
   const purged = (...[messages, channel]: ClientEvents[Events.MessageBulkDelete]) => chat.forget(channel.id, [...messages.keys()]);
-  if (options.reads) {
-    client.on(Events.MessageUpdate, edited);
-    client.on(Events.MessageDelete, deleted);
-    client.on(Events.MessageBulkDelete, purged);
-  }
+  client.on(Events.MessageUpdate, edited);
+  client.on(Events.MessageDelete, deleted);
+  client.on(Events.MessageBulkDelete, purged);
   chat.purge();
   // The digest rides the purge's timer, so channels are read before their messages age out (#118).
   const timer = setInterval(() => {
