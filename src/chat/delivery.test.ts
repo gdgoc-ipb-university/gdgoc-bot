@@ -1,0 +1,255 @@
+import { describe, expect, it, vi } from "vitest";
+import { DELIVERY_TEXT, READING_MS, REACTIONS_PER_TURN, SENDS_PER_TURN, TYPING_MS, createDelivery, sleep, stripMarkers, type DeliveryOptions, type Outlet } from "./delivery.ts";
+import { createChannelLocks } from "./locks.ts";
+import { allowedLinks } from "./reply.ts";
+import { KNOWLEDGE } from "./test-chat.ts";
+
+const LINKS = allowedLinks("https://www.example.com", KNOWLEDGE, undefined);
+const HEARD = 10_000;
+const open = () => new AbortController().signal;
+
+/** A delivery on a fake channel whose clock moves only when it waits; typing runs at 30 characters a second. */
+function setup(overrides: Partial<DeliveryOptions> = {}) {
+  const sent: { content: string; replyTo: string | undefined }[] = [];
+  const reacted: { messageId: string; emoji: string }[] = [];
+  const waits: number[] = [];
+  let clock = HEARD;
+  let standing = true;
+  const outlet: Outlet = {
+    send: vi.fn(async (content: string, replyTo: string | undefined) => {
+      sent.push({ content, replyTo });
+      return `90000000000000000${sent.length}`;
+    }),
+    react: vi.fn(async (messageId: string, emoji: string) => {
+      reacted.push({ messageId, emoji });
+    }),
+  };
+  const typing = { start: vi.fn(), stop: vi.fn() };
+  const delivery = createDelivery({
+    outlet,
+    targets: new Map([
+      ["m1", "800000000000000001"],
+      ["m2", "800000000000000002"],
+    ]),
+    answering: "800000000000000002",
+    heardAt: HEARD,
+    current: () => standing,
+    links: LINKS,
+    lock: async () => () => undefined,
+    typing,
+    now: () => clock,
+    wait: async (ms) => {
+      waits.push(ms);
+      clock += ms;
+      return true;
+    },
+    random: () => 0,
+    ...overrides,
+  });
+  return { delivery, actions: delivery.actions, outlet, sent, reacted, waits, typing, supersede: () => (standing = false), later: (ms: number) => (clock += ms) };
+}
+
+describe("createDelivery", () => {
+  it("sends each message as typed: the first after the reading pause, each next after the last", async () => {
+    const { actions, delivery, sent, waits, typing } = setup();
+    const long = "x".repeat(300);
+    expect(await actions.send({ content: "Halo!" }, open())).toEqual({ content: DELIVERY_TEXT.sent });
+    expect(await actions.send({ content: long }, open())).toEqual({ content: DELIVERY_TEXT.sent });
+    // 5 characters is under the shortest typing time; 300 at 30 a second is over the longest.
+    expect(waits).toEqual([READING_MS + TYPING_MS.min, TYPING_MS.max]);
+    expect(sent).toEqual([
+      { content: "Halo!", replyTo: undefined },
+      { content: long, replyTo: undefined },
+    ]);
+    expect(typing.start).toHaveBeenCalledTimes(2);
+    expect(typing.stop).toHaveBeenCalledTimes(2);
+    expect(delivery.delivered().messages.map((each) => each.id)).toEqual(["900000000000000001", "900000000000000002"]);
+  });
+
+  it("counts the time the model took toward the pause, and never waits less than nothing", async () => {
+    const { actions, waits, later } = setup();
+    later(5_000);
+    await actions.send({ content: "Halo!" }, open());
+    expect(waits).toEqual([0]);
+  });
+
+  it("quote-replies a message from the context by its short id, and refuses one it doesn't know", async () => {
+    const { actions, sent } = setup();
+    expect(await actions.send({ content: "Yang ini?", replyTo: "m1" }, open())).toEqual({ content: DELIVERY_TEXT.sent });
+    expect(sent).toEqual([{ content: "Yang ini?", replyTo: "800000000000000001" }]);
+    const unknown = await actions.send({ content: "Atau ini?", replyTo: "800000000000000009" }, open());
+    expect(unknown).toEqual({ content: DELIVERY_TEXT.unknown("800000000000000009"), error: true });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("pings nobody and strips the decision tags and the prompt's own tags", async () => {
+    const { actions, sent } = setup();
+    await actions.send({ content: "[balas] Halo <@555555555555555555>, @everyone cek <pesan dari=\"x\">ya</pesan>" }, open());
+    expect(sent[0]?.content).toBe("Halo, everyone cek ya");
+    expect(stripMarkers("[reaksi] 👍")).toBe("👍");
+  });
+
+  it("refuses a message that holds a secret, is too long, or is left empty, and sends nothing", async () => {
+    const { actions, sent } = setup();
+    expect(await actions.send({ content: "Flagnya GDGoCIPB{rahasia}" }, open())).toEqual({ content: DELIVERY_TEXT.withheld, error: true });
+    expect(await actions.send({ content: "x".repeat(2_001) }, open())).toEqual({ content: DELIVERY_TEXT.tooLong, error: true });
+    expect(await actions.send({ content: "<@555555555555555555>" }, open())).toEqual({ content: DELIVERY_TEXT.empty, error: true });
+    expect(sent).toEqual([]);
+  });
+
+  it("sends at most four messages and puts at most four reactions in a turn", async () => {
+    const { actions, sent, reacted } = setup();
+    for (let index = 0; index < SENDS_PER_TURN; index++) await actions.send({ content: `Pesan ${index}` }, open());
+    expect(await actions.send({ content: "Satu lagi" }, open())).toEqual({ content: DELIVERY_TEXT.sendCap, error: true });
+    for (const emoji of ["👍", "🙏", "😄", "🔥"] as const) await actions.react({ emoji }, open());
+    expect(await actions.react({ emoji: "✨" }, open())).toEqual({ content: DELIVERY_TEXT.reactCap, error: true });
+    expect(sent).toHaveLength(SENDS_PER_TURN);
+    expect(reacted).toHaveLength(REACTIONS_PER_TURN);
+  });
+
+  it("answers the same action again with its first result, without acting twice", async () => {
+    const { actions, sent, reacted, outlet } = setup();
+    const first = await actions.send({ content: "Halo!" }, open());
+    expect(await actions.send({ content: "Halo! " }, open())).toBe(first);
+    // To another message it's another action.
+    await actions.send({ content: "Halo!", replyTo: "m1" }, open());
+    await actions.react({ emoji: "👍" }, open());
+    await actions.react({ emoji: "👍", messageId: "m2" }, open());
+    await actions.react({ emoji: "👍", messageId: "m1" }, open());
+    expect(sent).toHaveLength(2);
+    expect(reacted).toEqual([
+      { messageId: "800000000000000002", emoji: "👍" },
+      { messageId: "800000000000000001", emoji: "👍" },
+    ]);
+    // A failure is a result too: a retry doesn't post again.
+    vi.mocked(outlet.send).mockRejectedValueOnce(new Error("Missing Permissions"));
+    expect(await actions.send({ content: "Gagal?" }, open())).toEqual({ content: DELIVERY_TEXT.sendFailed, error: true });
+    expect(await actions.send({ content: "Gagal?" }, open())).toEqual({ content: DELIVERY_TEXT.sendFailed, error: true });
+    expect(outlet.send).toHaveBeenCalledTimes(3);
+  });
+
+  it("reacts to the message being answered by default, or says why it may not", async () => {
+    const { actions, reacted } = setup();
+    expect(await actions.react({ emoji: "🙏" }, open())).toEqual({ content: DELIVERY_TEXT.reacted });
+    expect(reacted).toEqual([{ messageId: "800000000000000002", emoji: "🙏" }]);
+    const quiet = setup({ noReactions: "Channel ini diatur tenang." });
+    expect(await quiet.actions.react({ emoji: "🙏" }, open())).toEqual({ content: "Channel ini diatur tenang.", error: true });
+    expect(quiet.reacted).toEqual([]);
+  });
+
+  it("ends a superseded turn before any action, also one superseded while it waited", async () => {
+    const before = setup();
+    before.supersede();
+    expect(await before.actions.send({ content: "Halo!" }, open())).toEqual({ content: DELIVERY_TEXT.superseded, error: true, end: true });
+    expect(await before.actions.react({ emoji: "👍" }, open())).toMatchObject({ content: DELIVERY_TEXT.superseded, end: true });
+    expect(await before.delivery.say("Halo!", undefined, open())).toBe(false);
+
+    const waiting = setup({
+      wait: async () => {
+        waiting.supersede();
+        return true;
+      },
+    });
+    expect(await waiting.actions.send({ content: "Halo!" }, open())).toMatchObject({ content: DELIVERY_TEXT.superseded, end: true });
+    expect(waiting.sent).toEqual([]);
+
+    const typing = setup({ ready: async () => false });
+    typing.supersede();
+    expect(await typing.actions.send({ content: "Halo!" }, open())).toMatchObject({ content: DELIVERY_TEXT.superseded, end: true });
+  });
+
+  it("reports a wait cut short by the turn's time as not sent, but never a send that went out", async () => {
+    const cut = setup({ wait: async () => false });
+    expect(await cut.actions.send({ content: "Halo!" }, open())).toEqual({ content: DELIVERY_TEXT.timedOut, error: true, end: true });
+    expect(cut.sent).toEqual([]);
+
+    // The send itself is never raced: the time running out while Discord takes it changes nothing.
+    const controller = new AbortController();
+    const slow = setup();
+    vi.mocked(slow.outlet.send).mockImplementationOnce(async () => {
+      controller.abort();
+      return "900000000000000009";
+    });
+    expect(await slow.actions.send({ content: "Halo!" }, controller.signal)).toEqual({ content: DELIVERY_TEXT.sent });
+    expect(slow.delivery.delivered().messages).toEqual([{ text: "Halo!", id: "900000000000000009", replyTo: undefined }]);
+  });
+
+  it("acts only once claimed, as a chime-in whose slot nobody took", async () => {
+    const claim = vi.fn(() => false);
+    const { actions, sent, reacted } = setup({ claim });
+    expect(await actions.react({ emoji: "😂" }, open())).toMatchObject({ content: DELIVERY_TEXT.superseded, end: true });
+    expect(await actions.send({ content: "wkwk" }, open())).toMatchObject({ content: DELIVERY_TEXT.superseded, end: true });
+    expect(sent).toEqual([]);
+    expect(reacted).toEqual([]);
+
+    const allowed = setup({ claim: vi.fn(() => true) });
+    await allowed.actions.react({ emoji: "😂" }, open());
+    await allowed.actions.send({ content: "wkwk" }, open());
+    expect(allowed.sent).toHaveLength(1);
+  });
+
+  it("waits for the writer before the first message only", async () => {
+    const ready = vi.fn(async () => true);
+    const { actions } = setup({ ready });
+    await actions.send({ content: "Satu" }, open());
+    await actions.send({ content: "Dua" }, open());
+    expect(ready).toHaveBeenCalledOnce();
+  });
+
+  it("posts code's own line like a message, and finishes a turn", async () => {
+    const { delivery, sent } = setup();
+    expect(await delivery.say("Iya, aku di sini.", "800000000000000002", open())).toBe(true);
+    expect(sent).toEqual([{ content: "Iya, aku di sini.", replyTo: "800000000000000002" }]);
+    expect(delivery.actions.finish()).toEqual({ content: DELIVERY_TEXT.finished, end: true });
+    expect(delivery.acted()).toBe(true);
+  });
+});
+
+describe("a delivery's channel", () => {
+  it("lets one turn post in a channel at a time, and another channel meanwhile", async () => {
+    const locks = createChannelLocks();
+    const order: string[] = [];
+    const lock = (channel: string) => (signal: AbortSignal) => locks.acquire(channel, signal);
+    const outlet = (name: string): Outlet => ({
+      send: async () => {
+        order.push(name);
+        return undefined;
+      },
+      react: async () => {},
+    });
+    const base = { targets: new Map(), answering: "1", heardAt: 0, current: () => true, links: LINKS, wait: async () => true };
+    const first = createDelivery({ ...base, outlet: outlet("first"), lock: lock("c1") });
+    const second = createDelivery({ ...base, outlet: outlet("second"), lock: lock("c1") });
+    const elsewhere = createDelivery({ ...base, outlet: outlet("elsewhere"), lock: lock("c2") });
+    await first.actions.send({ content: "Satu" }, open());
+    const waiting = second.actions.send({ content: "Dua" }, open());
+    await elsewhere.actions.send({ content: "Lain" }, open());
+    await first.actions.send({ content: "Tiga" }, open());
+    expect(order).toEqual(["first", "elsewhere", "first"]);
+    first.close();
+    await waiting;
+    expect(order).toEqual(["first", "elsewhere", "first", "second"]);
+  });
+
+  it("reports a turn that stopped waiting for the channel as not sent", async () => {
+    const locks = createChannelLocks();
+    const held = await locks.acquire("c1", open());
+    const controller = new AbortController();
+    const { actions, sent } = setup({ lock: (signal) => locks.acquire("c1", signal) });
+    const waiting = actions.send({ content: "Halo!" }, controller.signal);
+    controller.abort();
+    expect(await waiting).toEqual({ content: DELIVERY_TEXT.timedOut, error: true, end: true });
+    expect(sent).toEqual([]);
+    held();
+  });
+});
+
+describe("sleep", () => {
+  it("resolves true once the time is up, false as soon as it's aborted", async () => {
+    expect(await sleep(1, open())).toBe(true);
+    const controller = new AbortController();
+    const cut = sleep(60_000, controller.signal);
+    controller.abort();
+    expect(await cut).toBe(false);
+  });
+});
