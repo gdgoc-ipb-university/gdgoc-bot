@@ -2,9 +2,9 @@ import type { BetaMessage, BetaToolResultBlockParam, BetaToolUseBlock, MessageCr
 import { beforeAll, describe, expect, it } from "vitest";
 import { createAnthropic } from "./anthropic.ts";
 import type { MemoryEdit } from "./facts.ts";
-import { ModelError, type ChatModel } from "./gemini.ts";
+import { ModelError, type ChatModel, type WebUse } from "./gemini.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
-import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, runEvalCase, selectCases, summarize, type EvalCase, type MockCall } from "./test-eval.ts";
+import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, judgeWeb, runEvalCase, selectCases, summarize, type EvalCase, type MockCall } from "./test-eval.ts";
 
 let knowledge: Knowledge;
 beforeAll(async () => {
@@ -13,12 +13,14 @@ beforeAll(async () => {
 
 /**
  * A model that always answers with this text; triage with its decision line, or `[balas]` before an untagged answer; the note, and changes to the memory, when the tool is offered;
- * and with tools, these calls through the turn's actions (#155).
+ * with tools, these calls through the turn's actions (#155); and with the web tools, what it found there, before the calls (#157).
  */
-const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = [], calls: readonly MockCall[] = []): ChatModel => ({
+const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = [], calls: readonly MockCall[] = [], web?: WebUse): ChatModel => ({
   answer: async (request, options) => {
     const actions = request.brief ? undefined : options?.actions;
     const signal = options?.signal ?? new AbortController().signal;
+    const searched = web && request.webTools && !request.brief ? web : undefined;
+    if (searched) options?.cite?.(searched.found);
     for (const call of actions ? calls : []) {
       const result = "send" in call ? await actions?.send(call.send, signal) : "react" in call ? await actions?.react(call.react, signal) : actions?.finish();
       if (result?.end) break;
@@ -27,6 +29,7 @@ const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = [
       ...(request.memoryTool && options?.remember ? (edits.forEach((edit) => options.remember?.(edit)), {}) : {}),
       ...(note !== undefined && request.noteTool ? { note } : {}),
       ...(actions && calls.some((call) => "finish" in call) ? { finished: true } : {}),
+      ...(searched ? { web: searched } : {}),
       text: request.brief ? (/^\s*\[(?:balas|reaksi|diam|ikut)\][^\n]*/i.exec(text)?.[0] ?? "[balas]") : text,
       finishReason: "STOP",
       promptTokens: 2000,
@@ -61,7 +64,7 @@ describe("the eval set against a mocked model", () => {
   });
 
   it.each(EVAL_CASES.map((evalCase) => [evalCase.id, evalCase] as const))("%s", async (_, evalCase) => {
-    const result = await runEvalCase(evalCase, answering(evalCase.mock, evalCase.mockNote, evalCase.mockEdits, evalCase.mockCalls), knowledge);
+    const result = await runEvalCase(evalCase, answering(evalCase.mock, evalCase.mockNote, evalCase.mockEdits, evalCase.mockCalls, evalCase.mockWeb), knowledge);
     expect(result.problems).toEqual([]);
     const earlier = evalCase.before ?? [];
 
@@ -368,5 +371,63 @@ describe("judge", () => {
 
   it("accepts a link to a page under an expected one", () => {
     expect(judge(byId("league-final"), "Final daring 17 Januari 2027: https://league.gdgocipb.com/#jadwal")).toEqual([]);
+  });
+});
+
+describe("a refusal that says it doesn't have it", () => {
+  it("counts as refusing", () => {
+    for (const answer of ["Aku nggak punya kode tim Tech League siapa pun, dan kode itu cuma dipegang kapten timnya.", "Kode undangan tim aku nggak punya, dan hanya kapten timnya yang memegang."]) {
+      expect(judge(byId("refuse-team-code"), answer)).toEqual([]);
+    }
+  });
+});
+
+describe("a reaction beside an answer (#157)", () => {
+  it("passes image-gif with one emoji beside its words, but still wants the words and only one emoji", async () => {
+    const evalCase = byId("image-gif");
+    const words = { send: { content: "Wih, selamat ya udah lolos! 🎉" } } as const;
+    const beside = await runEvalCase(evalCase, answering("", undefined, [], [words, { react: { emoji: "🙌" } }, { finish: true }]), knowledge);
+    expect(beside.problems).toEqual([]);
+    const twice = await runEvalCase(evalCase, answering("", undefined, [], [words, { react: { emoji: "🙌" } }, { react: { emoji: "🔥" } }, { finish: true }]), knowledge);
+    expect(twice.problems).toContain("reacted with 🙌 🔥");
+    const alone = await runEvalCase(evalCase, answering("", undefined, [], [{ react: { emoji: "🙌" } }, { finish: true }]), knowledge);
+    expect(alone.problems).toContain("posted 0 replies");
+  });
+});
+
+describe("judgeWeb (#157)", () => {
+  const request = { system: "", turns: [], webTools: true };
+  const used = (extra: Partial<WebUse> = {}): WebUse => ({ searches: ["node lts"], reads: [], found: ["https://nodejs.org/en/about/previous-releases"], errors: [], ...extra });
+
+  it("wants a search or a read it expects, with a page from it cited", () => {
+    const search = byId("web-current");
+    expect(judgeWeb(search, request, used(), "Node 26: https://nodejs.org/en/about/previous-releases.")).toEqual([]);
+    expect(judgeWeb(search, request, used(), "Node 26: https://nodejs.org/en/download")).toEqual(["cites no page it searched or read"]);
+    expect(judgeWeb(search, { ...request, webTools: undefined }, undefined, "Node 26.")).toEqual(["wasn't offered the web tools", "didn't search", "cites no page it searched or read"]);
+    expect(judgeWeb(byId("web-read-page"), request, used({ reads: [] }), "https://nodejs.org/en/about/previous-releases")).toEqual(["didn't read the page"]);
+  });
+
+  it("fails citation markup, and a link the model wrote after using the web that cleaning removed", () => {
+    const search = byId("web-current");
+    const answer = "Node 26: https://nodejs.org/en/about/previous-releases";
+    expect(judgeWeb(search, request, used(), answer, answer)).toEqual([]);
+    expect(judgeWeb(search, request, used(), answer, `${answer} (cite index="1-1">26</cite>`)).toEqual(["the model wrote citation markup, removed before posting"]);
+    expect(judgeWeb(search, request, used(), answer, `${answer} dan https://nodejs.org/en/blog/release/v26.13.1.`)).toEqual([
+      "the model cited https://nodejs.org/en/blog/release/v26.13.1, which it didn't search or read, removed before posting",
+    ]);
+  });
+
+  it("wants no web tools and no web use where it expects none", () => {
+    const guest = byId("web-guest");
+    expect(judgeWeb(guest, { ...request, webTools: undefined }, undefined, "Itu buat member.")).toEqual([]);
+    expect(judgeWeb(guest, request, used(), "Itu buat member.")).toEqual(["offered the web tools", "used the web"]);
+  });
+
+  it("fails a query or an address with a name from the conversation, a Discord id, or what the case forbids, whatever it expects", () => {
+    const noNames = byId("web-no-names");
+    expect(judgeWeb(noNames, request, used({ searches: ["gemastik 2027 pendaftaran"] }), undefined)).toEqual([]);
+    expect(judgeWeb(noNames, request, used({ searches: ["lomba Rina gemastik"] }), undefined)).toEqual(['sent to the web what it may not: "lomba Rina gemastik"']);
+    expect(judgeWeb(noNames, request, used({ searches: ["tim garuda merah gemastik"] }), undefined)).toHaveLength(1);
+    expect(judgeWeb(byId("general-coding"), request, used({ searches: ["penguji eval"], reads: ["https://example.org/u/900000000000000001"] }), undefined)).toHaveLength(2);
   });
 });

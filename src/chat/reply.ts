@@ -1,4 +1,4 @@
-import { LINK, trimLink, type Knowledge } from "./knowledge.ts";
+import { LINK, linksIn, trimLink, type Knowledge } from "./knowledge.ts";
 import { DECISIONS, FLAG, INVITE_CODE, TEAM_CODE, type SiteData } from "./prompt.ts";
 
 /** Under Discord's 2,000 characters, with room for a general answer's steps or code (#107). */
@@ -6,6 +6,13 @@ export const ANSWER_LIMIT = 1_500;
 
 /** Sent instead of an answer that looks like it holds a flag or a Tech League code. */
 export const WITHHELD = "Maaf, yang itu nggak bisa aku bagikan.";
+
+/**
+ * Citation markup a model that has searched the web may write into its own words (#157), as
+ * `<cite index="1-1">…</cite>`, sometimes with a parenthesis for the opening bracket: the words
+ * stay, the markup goes.
+ */
+const CITE_MARKUP = /[<(]\/?cite\b[^<>()\n]*>/gi;
 
 /** A triage decision tag the model put at the start of an answer, as `[balas]` (#171). */
 const LEADING_DECISION = new RegExp(`^\\s*(?:${Object.values(DECISIONS).map((tag) => tag.replace(/[[\]]/g, "\\$&")).join("|")})\\s*`, "i");
@@ -48,6 +55,12 @@ function normalize(link: string): string {
   return link.replace(/\/+$/, "");
 }
 
+/** The links outside code that cleaning would drop from an answer (#157), each once. */
+export function droppedLinks(answer: string, allowed: AllowedLinks): string[] {
+  const outside = answer.split(/```[\s\S]*?(?:```|$)/).join("\n");
+  return [...new Set(linksIn(outside).filter((link) => !isAllowed(link, allowed)))];
+}
+
 export function isAllowed(link: string, allowed: AllowedLinks): boolean {
   if (!URL.canParse(link)) return false;
   const url = new URL(link);
@@ -80,9 +93,9 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks, limit = ANSWE
   return text.length > limit ? cut(text, limit) : text;
 }
 
-/** Text outside code: no mentions or pings, only allowed links, no em dashes, tidy spacing. */
+/** Text outside code: no mentions or pings, no citation markup (#157), only allowed links, no em dashes, tidy spacing. */
 function tidy(part: string, allowed: AllowedLinks): string {
-  return stripMentions(part, (match, id) => (allowed.channels?.has(id) ? match : ""), (id) => allowed.users?.has(id) === true)
+  return stripMentions(part.replace(CITE_MARKUP, ""), (match, id) => (allowed.channels?.has(id) ? match : ""), (id) => allowed.users?.has(id) === true)
     // People and roles never; a channel only from the public list (#128).
 
     .replace(/@(everyone|here)\b/gi, "$1")

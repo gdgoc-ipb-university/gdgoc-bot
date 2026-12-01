@@ -716,6 +716,27 @@ describe("the tool loop (#155)", () => {
     expect(await late.answer({ ...REQUEST, noteTool: true }, { actions })).toMatchObject({ note: "Track Web.", text: "" });
   });
 
+  it("holds back a finish beside a message refused for what the model can fix, until it is sent again (#157)", async () => {
+    const send = vi.fn<TurnActions["send"]>(async ({ content }) => (content.includes("evil") ? { content: "Tidak terkirim: tautan itu tidak boleh.", error: true } : { content: "Terkirim." }));
+    const { model, create } = script(
+      { stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Cek https://evil.example" }), use("toolu_2", "finish_turn", {})] },
+      { stop_reason: "tool_use", content: [use("toolu_3", "send_message", { content: "Cek halaman resminya." }), use("toolu_4", "finish_turn", {})] },
+    );
+    const answer = await model.answer(REQUEST, { actions: acting({ send }) });
+    expect(create).toHaveBeenCalledTimes(2);
+    const [refused, held] = results(create.mock.calls[1]?.[0]);
+    expect(refused).toEqual({ type: "tool_result", tool_use_id: "toolu_1", content: "Tidak terkirim: tautan itu tidak boleh.", is_error: true });
+    expect(held).toMatchObject({ type: "tool_result", tool_use_id: "toolu_2", is_error: true });
+    expect(typeof held?.content === "string" ? held.content : "").toMatch(/^Belum selesai: ada pesan di respons ini yang tidak terkirim\./);
+    expect(answer).toMatchObject({ finished: true, requests: 2 });
+
+    // A message refused because the turn is over still ends it with the finish.
+    const over = vi.fn<TurnActions["send"]>(async () => ({ content: "turn_superseded", error: true, end: true }));
+    const superseded = script({ stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Halo" }), use("toolu_2", "finish_turn", {})] });
+    await superseded.model.answer(REQUEST, { actions: acting({ send: over }) });
+    expect(superseded.create).toHaveBeenCalledOnce();
+  });
+
   it("ends as blocked when a later round is refused", async () => {
     const { model } = script({ stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Halo!" })] }, { stop_reason: "refusal", content: [] });
     expect((await failure(model.answer(REQUEST, { actions: acting() }))).kind).toBe("blocked");

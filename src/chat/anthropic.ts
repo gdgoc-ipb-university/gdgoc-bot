@@ -96,6 +96,11 @@ const THEN_SEND = " Kirim jawabanmu lewat send_message.";
 const FINISHED = "Giliran selesai.";
 /** A call past the turn's calls or time: not run, and the turn ends. */
 const SPENT = "Tidak dijalankan: giliran ini sudah sampai batasnya. Giliran selesai.";
+/**
+ * `finish_turn` beside a message refused for something the model can fix, such as a link it may not
+ * give (#157): the turn goes on, so the message can be sent again.
+ */
+const NOT_FINISHED = "Belum selesai: ada pesan di respons ini yang tidak terkirim. Perbaiki seperti kata hasilnya dan kirim lagi, lalu panggil finish_turn.";
 /** A call after one that stopped the turn in the same response, superseded or out of time: not run. */
 const ENDED = "Tidak dijalankan: giliran sudah selesai.";
 /** A tool that threw: a bug, which the model only hears of. */
@@ -266,6 +271,8 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
           const results: BetaToolResultBlockParam[] = [];
           let ended = false;
           let stopped = false;
+          let finishedAt: number | undefined;
+          let refused = false;
           for (const use of uses) {
             let result: ToolResult = stopped ? { content: ENDED, error: true } : { content: SPENT, error: true, end: true };
             if (!stopped && !turn?.aborted && calls < MAX_CALLS) {
@@ -273,10 +280,20 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
               result = await run(use, tools, options, turn);
             }
             results.push({ type: "tool_result", tool_use_id: use.id, content: result.content, ...(result.error ? { is_error: true } : {}) });
+            if (named(use.name) === FINISH_TOOL.name && result.end && !result.error) finishedAt = results.length - 1;
+            // Refused for what the model can fix: anything but a superseded turn or one out of time, which end it.
+            if (named(use.name) === SEND_TOOL.name && result.error && !result.end) refused = true;
             if (result.end) {
               ended = true;
               stopped ||= named(use.name) !== FINISH_TOOL.name || result.error === true;
             }
+          }
+          // A finish beside a refused message waits for it to be sent again (#157), within the turn's rounds and calls.
+          const finished = finishedAt !== undefined ? results[finishedAt] : undefined;
+          if (finished && refused && !stopped) {
+            results[finishedAt as number] = { ...finished, content: NOT_FINISHED, is_error: true };
+            ended = false;
+            tools.finished = false;
           }
           // The turn goes back as it came, thinking and any `fallback` block in place, and its results after it.
           transcript.push({ role: "assistant", content: message.content }, { role: "user", content: results });

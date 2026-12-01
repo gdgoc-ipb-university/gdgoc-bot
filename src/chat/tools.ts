@@ -109,6 +109,12 @@ export const MEMORY_TOOL: ToolSpec = {
   summary: "menyimpan fakta tentang komunitas server ini yang kamu pelajari dari obrolan di channel",
 };
 
+/**
+ * Web search and page reading (#157), Anthropic's own tools rather than ours, so no spec here: what
+ * they do in plain words, for Gogo to tell a member who asks.
+ */
+export const WEB_SUMMARY = "mencari di internet dan membaca halaman web, untuk orang yang punya role Member";
+
 /** Every tool, in the order they're sent: the same on every answer and digest, whatever a turn may use. */
 export const TOOL_SPECS: readonly ToolSpec[] = [SEND_TOOL, REACT_TOOL, FINISH_TOOL, NOTE_TOOL, MEMORY_TOOL];
 

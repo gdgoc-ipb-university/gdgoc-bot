@@ -156,22 +156,26 @@ describe("web search for members (#157)", () => {
     const gemini = setup({ memberRoleId: MEMBER_ROLE });
     await gemini.send({ memberRoles: [MEMBER_ROLE] });
     expect(gemini.requests[0]?.webTools).toBeUndefined();
-    // Without MEMBER_ROLE_ID nobody is a member, so nobody gets them.
+    // Without MEMBER_ROLE_ID nobody is a member, so nobody gets them; with CHAT_WEB off, nobody either.
     const unset = setup({ config: { provider: "anthropic" } });
     await unset.send({ memberRoles: [MEMBER_ROLE] });
     expect(unset.requests[0]?.webTools).toBeUndefined();
+    const off = setup({ config: { provider: "anthropic", web: false }, memberRoleId: MEMBER_ROLE });
+    await off.send({ memberRoles: [MEMBER_ROLE] });
+    expect(off.requests[0]?.webTools).toBeUndefined();
   });
 
   it("keeps the links the web brought back in that turn only, in a message the model sends or in its plain answer", async () => {
     const { send } = claude([
-      { text: "", finished: true, web: used(), calls: [{ send: { content: `LTS terbaru v26.13.1: ${LINK}#notes, bukan https://evil.example/x` } }, { finish: true }] },
-      { text: `Sumbernya ${LINK}/`, web: used() },
+      { text: "", finished: true, web: used(), calls: [{ send: { content: `LTS terbaru v26.13.1: ${LINK}#notes` } }, { finish: true }] },
+      { text: `Sumbernya ${LINK}/, bukan https://evil.example/x`, web: used() },
       `Yang tadi: ${LINK}`,
     ]);
     const sent = await send({ memberRoles: [MEMBER_ROLE] });
-    expect(said(sent)).toEqual([`LTS terbaru v26.13.1: ${LINK}#notes, bukan`]);
+    expect(said(sent)).toEqual([`LTS terbaru v26.13.1: ${LINK}#notes`]);
+    // Plain words are cleaned as always: a link it didn't find is dropped.
     const plain = await send({ memberRoles: [MEMBER_ROLE] });
-    expect(said(plain)).toEqual([`Sumbernya ${LINK}/`]);
+    expect(said(plain)).toEqual([`Sumbernya ${LINK}/, bukan`]);
     // The next turn searched nothing: what an earlier one found is no longer a link it may give.
     const later = await send({ memberRoles: [MEMBER_ROLE] });
     expect(said(later)).toEqual(["Yang tadi:"]);
