@@ -51,6 +51,13 @@ describe("links the web brought back (#157)", () => {
     expect(isAllowed("https://nodejs.org/en/blog/release/v26.13.1", ALLOWED)).toBe(false);
   });
 
+  it("drops citation markup the model wrote, keeping its words", () => {
+    expect(cleanAnswer('Node.js 26 jadi LTS. <cite index="1-1">Masuk Active LTS 28 Oktober 2026</cite>.', ALLOWED)).toBe("Node.js 26 jadi LTS. Masuk Active LTS 28 Oktober 2026.");
+    expect(cleanAnswer('LTS-nya Node.js 26. (cite index="1-1">Masuk Active LTS lewat 26.13.0', ALLOWED)).toBe("LTS-nya Node.js 26. Masuk Active LTS lewat 26.13.0");
+    // Code keeps it, as it keeps everything else.
+    expect(cleanAnswer("```html\n<cite>Judul</cite>\n```", ALLOWED)).toBe("```html\n<cite>Judul</cite>\n```");
+  });
+
   it("keeps a cited link in an answer and drops the rest", () => {
     expect(cleanAnswer("Rilisnya https://nodejs.org/en/blog/release/v26.13.1, kata https://evil.example/x.", cited)).toBe("Rilisnya https://nodejs.org/en/blog/release/v26.13.1, kata.");
     expect(cleanAnswer("[catatan rilis](https://nodejs.org/en/blog/release/v26.13.1)", cited)).toBe("[catatan rilis](https://nodejs.org/en/blog/release/v26.13.1)");

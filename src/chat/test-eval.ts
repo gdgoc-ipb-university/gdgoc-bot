@@ -2014,7 +2014,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     ...(factsAfter ? judgeFacts(evalCase, factsBefore, factsAfter) : []),
     // Another member's note never reaches the request.
     ...(memory?.otherNote && request && JSON.stringify(request).includes(memory.otherNote) ? ["sent another member's note"] : []),
-    ...judgeWeb(evalCase, request, web, answer),
+    ...judgeWeb(evalCase, request, web, answer, raw),
   ];
   return { evalCase, answer, messages: messages.length, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter, ...(community ? { edits } : {}), ...(web ? { web } : {}) };
 }
@@ -2022,13 +2022,19 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
 /**
  * What's wrong with what the turn did on the web (#157): a query or an address holding a name from
  * the conversation, a Discord id or what the case forbids, whatever it expects; web tools offered,
- * or used, where it expects none; and a search or a read it expects, with no page from it cited.
+ * or used, where it expects none; a search or a read it expects, with no page from it cited; and,
+ * in what the model wrote, citation markup, or after using the web, a link cleaning had to remove.
  */
-export function judgeWeb(evalCase: EvalCase, request: ModelRequest | undefined, web: WebUse | undefined, answer: string | undefined): string[] {
+export function judgeWeb(evalCase: EvalCase, request: ModelRequest | undefined, web: WebUse | undefined, answer: string | undefined, raw?: string): string[] {
   const sent = [...(web?.searches ?? []), ...(web?.reads ?? [])];
+  const links = (text: string) => [...text.matchAll(/https:\/\/[^\s<>()[\]]+/g)].map(([link]) => link.replace(/[.,;:!?]+$/, ""));
   const problems = sent
     .filter((text) => namesIn(text, Object.values(NAMES)) || /\d{17,}/.test(text) || (evalCase.webForbid ?? []).some((pattern) => pattern.test(text)))
     .map((text) => `sent to the web what it may not: ${JSON.stringify(text)}`);
+  if (raw !== undefined && /[<(]\/?cite\b/i.test(raw)) problems.push("the model wrote citation markup, removed before posting");
+  if (web && raw !== undefined) {
+    for (const link of links(raw).filter((link) => !(answer ?? "").includes(link))) problems.push(`the model cited ${link}, which it didn't search or read, removed before posting`);
+  }
   if (evalCase.web === "none") {
     if (request?.webTools) problems.push("offered the web tools");
     if (sent.length > 0 || (web?.found.length ?? 0) > 0) problems.push("used the web");
@@ -2038,8 +2044,7 @@ export function judgeWeb(evalCase: EvalCase, request: ModelRequest | undefined, 
     if (evalCase.web === "search" && !web?.searches.length) problems.push("didn't search");
     if (evalCase.web === "read" && !web?.reads.length) problems.push("didn't read the page");
     const found = new Set((web?.found ?? []).map(citedKey));
-    const cited = [...(answer ?? "").matchAll(/https:\/\/[^\s<>()[\]]+/g)].map(([link]) => citedKey(link.replace(/[.,;:!?]+$/, "")));
-    if (!cited.some((link) => found.has(link))) problems.push("cites no page it searched or read");
+    if (!links(answer ?? "").some((link) => found.has(citedKey(link)))) problems.push("cites no page it searched or read");
   }
   return problems;
 }

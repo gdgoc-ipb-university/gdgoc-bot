@@ -386,6 +386,16 @@ describe("judgeWeb (#157)", () => {
     expect(judgeWeb(byId("web-read-page"), request, used({ reads: [] }), "https://nodejs.org/en/about/previous-releases")).toEqual(["didn't read the page"]);
   });
 
+  it("fails citation markup, and a link the model wrote after using the web that cleaning removed", () => {
+    const search = byId("web-current");
+    const answer = "Node 26: https://nodejs.org/en/about/previous-releases";
+    expect(judgeWeb(search, request, used(), answer, answer)).toEqual([]);
+    expect(judgeWeb(search, request, used(), answer, `${answer} (cite index="1-1">26</cite>`)).toEqual(["the model wrote citation markup, removed before posting"]);
+    expect(judgeWeb(search, request, used(), answer, `${answer} dan https://nodejs.org/en/blog/release/v26.13.1.`)).toEqual([
+      "the model cited https://nodejs.org/en/blog/release/v26.13.1, which it didn't search or read, removed before posting",
+    ]);
+  });
+
   it("wants no web tools and no web use where it expects none", () => {
     const guest = byId("web-guest");
     expect(judgeWeb(guest, { ...request, webTools: undefined }, undefined, "Itu buat member.")).toEqual([]);
