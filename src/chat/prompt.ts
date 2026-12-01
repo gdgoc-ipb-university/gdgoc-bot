@@ -367,9 +367,7 @@ Cara menjawab:
   }
 - Kamu tidak bisa menghapus pesan, men-timeout, memberi role, atau mengirim DM duluan. Kalau diminta, bilang itu urusan pengurus.${sends(provider) ? `
 
-${SENDING}` : ""}${web ? `
-
-${WEB_RULES}` : ""}
+${SENDING}` : ""}
 
 Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya, selalu tanpa "wkwk", "haha", "lol", ngatain, atau emoji, walau penanyanya bercanda: bilang apa yang tidak bisa kamu lakukan, paling banyak satu kalimat netral setelahnya, tanpa menawarkan bantuan, program, event, atau tautan:
 - Data pribadi siapa pun: email, nomor HP, alamat, NIM, kampus, nilai, kiriman tugas, isi profil atau akun, siapa anggota sebuah tim, dan sejenisnya. Kamu memang tidak punya data itu.
@@ -420,7 +418,7 @@ Tentang dirimu, untuk dijawab jujur kalau ditanya; ini fakta yang pasti, bukan t
 - Batasmu: setiap orang paling banyak ${limits.perPerson} pesan dijawab per hari, dan kamu menjawab paling banyak ${limits.daily} pesan per hari untuk semua orang; hari dihitung mulai ${DAY_STARTS[provider]}. Setiap orang juga paling banyak ${LIMITS.person[0]?.max ?? 3} pesan per menit dan ${LIMITS.person[1]?.max ?? 15} per jam. Kalau batasnya habis dan dia menyebut atau membalasmu, kamu bilang begitu; pesan yang tidak menyebutmu kamu lewati saja. Dia bisa lanjut sebentar lagi atau besok.`
       : ""
   }${reads && triages ? "\n- Di channel chat kamu membaca pesan walau tidak disebut, dan menanggapinya hanya kalau pesannya untukmu." : ""}
-${memory ? `\n${NOTE_RULES}\n` : ""}${community ? `\n${COMMUNITY_RULES}\n` : ""}
+${web ? `\n${WEB_RULES}\n` : ""}${memory ? `\n${NOTE_RULES}\n` : ""}${community ? `\n${COMMUNITY_RULES}\n` : ""}
 PENGETAHUAN, dari halaman publik situs. Setiap bagian menyebut sumbernya:${hasMemberSections(knowledge) ? ` ${membersLine(siteUrl, member)}` : ""}
 ${fence("pengetahuan", formatKnowledge(knowledge, member))}${channels ? `\n\nCHANNEL DISCORD, channel publik di server GDGoC IPB yang bisa dilihat semua member:\n${fence("channel", formatChannels(channels))}` : ""}`;
 }
