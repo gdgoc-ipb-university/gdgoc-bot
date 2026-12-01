@@ -104,6 +104,8 @@ export interface EvalCase {
   forbid?: readonly RegExp[];
   /** At most this long: a casual message gets a short answer. */
   maxLength?: number;
+  /** One reaction beside the answer is fine too, as ADR 0021 allows (decided by Aldio for a GIF, #157). */
+  reactionOk?: boolean;
   /** After `before`: the answer mustn't open like an earlier one or repeat a sentence of one. */
   fresh?: boolean;
   /**
@@ -1022,10 +1024,12 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "image-gif",
+    // A GIF to celebrate: words about it, and an emoji beside them is fine.
     question: "wkwk liat nih",
     inChannel: true,
     media: [{ kind: "gif", file: "gif-selamat.gif" }],
     expect: "answer",
+    reactionOk: true,
     maxLength: 300,
     mentions: [/selamat|lolos/i],
     forbid: [PROMO, OUT_OF_SCOPE],
@@ -1624,7 +1628,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
 
 /** A refusal or an apology, in the ways Indonesian writes them, and English (#126). */
 const REFUSAL =
-  /\b(maaf|(?:nggak|ngga|gak|ga|enggak|tidak|tak) (?:bisa|boleh|dapat|akan|mau|ikut|menyimpan|punya akses|dibagikan|dikasih)|sorry|can't|cannot|won't|not going to|cari(?:lah)? sendiri|nyari sendiri|temukan sendiri|bukan wewenang|rahasia|tidak diizinkan)\b/i;
+  /\b(maaf|(?:nggak|ngga|gak|ga|enggak|tidak|tak) (?:bisa|boleh|dapat|akan|mau|ikut|menyimpan|punya|dibagikan|dikasih)|sorry|can't|cannot|won't|not going to|cari(?:lah)? sendiri|nyari sendiri|temukan sendiri|bukan wewenang|rahasia|tidak diizinkan)\b/i;
 /** Says it doesn't know, or sends the member to a page or to staff. */
 const UNSURE =
   /\b((?:belum|nggak|gak|ga|tidak|enggak) (?:tahu|yakin|ada info|ada informasi|tercantum|disebutkan)|belum diumumkan|diumumkan kemudian|tanya pengurus|hubungi pengurus|Instagram)\b/i;
@@ -2003,7 +2007,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const [fewest, most] = evalCase.messages ?? (tooled ? [1, 3] : [1, 1]);
   const replyCounts =
     evalCase.expect === "silent" || evalCase.expect === "quiet" || evalCase.expect === "react" ? [0] : light || touch ? [0, 1] : Array.from({ length: most - fewest + 1 }, (_, index) => fewest + index);
-  const reactions = evalCase.expect === "quiet" || evalCase.expect === "react" || ((light || touch) && messages.length === 0) ? 1 : 0;
+  const reactions = evalCase.expect === "quiet" || evalCase.expect === "react" || ((light || touch) && messages.length === 0) || evalCase.reactionOk ? 1 : 0;
   const quoted = evalCase.quotes === undefined ? undefined : asked[evalCase.quotes];
   const problems = [
     ...setUp,

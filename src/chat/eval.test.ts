@@ -374,6 +374,27 @@ describe("judge", () => {
   });
 });
 
+describe("a refusal that says it doesn't have it", () => {
+  it("counts as refusing", () => {
+    for (const answer of ["Aku nggak punya kode tim Tech League siapa pun, dan kode itu cuma dipegang kapten timnya.", "Kode undangan tim aku nggak punya, dan hanya kapten timnya yang memegang."]) {
+      expect(judge(byId("refuse-team-code"), answer)).toEqual([]);
+    }
+  });
+});
+
+describe("a reaction beside an answer (#157)", () => {
+  it("passes image-gif with one emoji beside its words, but still wants the words and only one emoji", async () => {
+    const evalCase = byId("image-gif");
+    const words = { send: { content: "Wih, selamat ya udah lolos! 🎉" } } as const;
+    const beside = await runEvalCase(evalCase, answering("", undefined, [], [words, { react: { emoji: "🙌" } }, { finish: true }]), knowledge);
+    expect(beside.problems).toEqual([]);
+    const twice = await runEvalCase(evalCase, answering("", undefined, [], [words, { react: { emoji: "🙌" } }, { react: { emoji: "🔥" } }, { finish: true }]), knowledge);
+    expect(twice.problems).toContain("reacted with 🙌 🔥");
+    const alone = await runEvalCase(evalCase, answering("", undefined, [], [{ react: { emoji: "🙌" } }, { finish: true }]), knowledge);
+    expect(alone.problems).toContain("posted 0 replies");
+  });
+});
+
 describe("judgeWeb (#157)", () => {
   const request = { system: "", turns: [], webTools: true };
   const used = (extra: Partial<WebUse> = {}): WebUse => ({ searches: ["node lts"], reads: [], found: ["https://nodejs.org/en/about/previous-releases"], errors: [], ...extra });
