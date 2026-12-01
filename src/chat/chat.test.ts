@@ -5,7 +5,7 @@ import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS } from "./facts.ts";
-import { CHAT_TEXT, CHAT_TEXT_EN, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, CHAT_TEXT_EN, CREATOR_TAG_COOLDOWN_MS, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError } from "./gemini.ts";
 import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
 import { channelPolicy } from "./policy.ts";
@@ -26,6 +26,7 @@ function base(
     fetchImage?: typeof fetch;
     staffRoleIds?: string[];
     memberRoleId?: string;
+    creatorId?: string;
     knowledge?: Parameters<typeof createChat>[0]["knowledge"];
     channels?: Parameters<typeof createChat>[0]["channels"];
     policy?: Parameters<typeof createChat>[0]["policy"];
@@ -42,7 +43,7 @@ function base(
   const log = createLogger({ level: "debug", write: (line) => lines.push(line) });
   const store = options.store ?? openStore(":memory:");
   // Triage lets the channel's chatter pass unless a test says otherwise.
-  const { model, answer, requests, triages, pause, cancelled, remembered } = fakeModel(options.answers, options.triage ?? ["[diam]"]);
+  const { model, answer, requests, triages, pause, cancelled, remembered, results } = fakeModel(options.answers, options.triage ?? ["[diam]"]);
   const siteApi = options.siteApi === null ? undefined : (options.siteApi ?? fakeSiteApi({ events: [EXAMPLE.event] }));
   const chat = createChat({
     config: { ...CHAT_CONFIG, ...options.config },
@@ -57,11 +58,14 @@ function base(
     fetchImage: options.fetchImage,
     staffRoleIds: options.staffRoleIds,
     memberRoleId: options.memberRoleId,
+    creatorId: options.creatorId,
     channels: options.channels,
     policy: options.policy,
     factChanged: options.factChanged,
     log,
     now: current,
+    // Pacing has tests of its own; here messages go out at once.
+    wait: async (_ms, signal) => !signal.aborted,
   });
   const send = async (message: FakeMessageOptions = {}) => {
     const fake = fakeMessage({ at: current(), ...message });
@@ -69,7 +73,7 @@ function base(
     return fake;
   };
   const entries = () => lines.map((line) => JSON.parse(line) as Record<string, unknown>);
-  return { chat, store, answer, requests, triages, pause, cancelled, remembered, send, lines, entries, advance: (ms: number) => (time += ms), now: current };
+  return { chat, store, answer, requests, triages, pause, cancelled, remembered, results, send, lines, entries, advance: (ms: number) => (time += ms), now: current };
 }
 
 const setup = base;
@@ -147,7 +151,7 @@ describe("when the chat answers", () => {
     expect(fake.replies).toEqual([
       {
         content: "everyone Final daring 17 Januari 2027: https://league.example.com/ (bukan)",
-        allowedMentions: { parse: [], repliedUser: false },
+        allowedMentions: { parse: [], users: [], repliedUser: false },
         flags: MessageFlags.SuppressEmbeds,
         failIfNotExists: false,
       },
@@ -620,7 +624,7 @@ describe("member notes (#100)", () => {
   it("saves the note an 'ingat' asks for while memory is off, turns it on as manual, and says how to see or stop it", async () => {
     const { send, store, requests, entries } = claude([{ text: "Oke, sudah kucatat kamu di track Web.", note: "Track Web." }]);
     const fake = await send({ content: `<@${IDS.bot}> ingat ya aku di track Web` });
-    expect(said(fake)).toEqual([`Oke, sudah kucatat kamu di track Web.\n\n${CHAT_TEXT.notedFirst}`]);
+    expect(said(fake)).toEqual(["Oke, sudah kucatat kamu di track Web.", CHAT_TEXT.notedFirst]);
     expect(store.memberNote(IDS.author)).toMatchObject({ mode: "manual", note: "Track Web." });
     expect(requests[0]?.noteTool).toBe(true);
     expect(requests[0]?.system).toContain("mode mati. Jangan pakai update_note");
@@ -688,7 +692,7 @@ describe("member notes (#100)", () => {
 
   it("answers with a short line when the model only wrote the note, and counts both requests", async () => {
     const { send, chat } = claude([{ text: "", note: "Track Web.", requests: 2 }]);
-    expect(said(await send({ content: `<@${IDS.bot}> ingat ya aku di track Web` }))).toEqual([`${CHAT_TEXT.noted}\n\n${CHAT_TEXT.notedFirst}`]);
+    expect(said(await send({ content: `<@${IDS.bot}> ingat ya aku di track Web` }))).toEqual([CHAT_TEXT.noted, CHAT_TEXT.notedFirst]);
     expect(chat.status().requests).toBe(2);
   });
 
@@ -1370,7 +1374,8 @@ describe("chime-ins (#119)", () => {
     const fake = await send({ content: OPEN, mention: false, author: { id: IDS.other } });
     expect(offered(triages[0])).toBe(true);
     expect(requests[0]?.system).toContain("kamu ikut nimbrung tanpa dipanggil");
-    expect(requests[0]?.turns.at(-1)?.text).toMatch(/\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
+    // With Anthropic it answers with its tools rather than a decision line (#155).
+    expect(requests[0]?.turns.at(-1)?.text).toMatch(/\(Tanggapi dengan send_message, react, atau finish_turn saja\.\)$/);
     expect(said(fake)).toEqual(["Bisa pakai Vercel, gratis buat proyek pribadi."]);
     expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ chime: true });
   });
@@ -1603,7 +1608,7 @@ describe("channel settings and counts from the website (#129)", () => {
     expect(said(await called.send({ content: `<@${IDS.bot}> makasih` }))).toEqual(["Sama-sama!"]);
     const lively = withSettings([setting(IDS.channel, { liveliness: "lively" })], { reads: true, triage: ["[ikut]"], answers: ["[reaksi] 🔥"] });
     expect((await lively.send({ content: "akhirnya deploy berhasil!", mention: false })).reactions).toEqual(["🔥"]);
-    expect(lively.requests[0]?.turns.at(-1)?.text).toContain("(Channel ini diatur ramai: kalau ragu antara [reaksi] dan [diam], pilih [reaksi].)");
+    expect(lively.requests[0]?.turns.at(-1)?.text).toContain("(Channel ini diatur ramai: kalau ragu antara react dan finish_turn, pilih react.)");
     const normal = withSettings([setting(IDS.channel)], { reads: true, triage: ["[ikut]"], answers: ["[diam]"] });
     await normal.send({ content: "akhirnya deploy berhasil!", mention: false });
     expect(normal.requests[0]?.turns.at(-1)?.text).not.toContain("diatur ramai");
@@ -1618,6 +1623,117 @@ describe("channel settings and counts from the website (#129)", () => {
     await run.send({ content: "makasih gogo", mention: false });
     const [row] = run.store.sync.activity([quotaDay(run.now(), WIB)]);
     expect(row).toMatchObject({ channelId: IDS.channel, answers: 1, reactions: 1, requests: 3 });
+  });
+});
+
+describe("the model's own messages (#155)", () => {
+  /** With Anthropic, whose tools send the model's messages. */
+  const tooled = (answers: FakeAnswer[], options: Parameters<typeof base>[0] = {}) => base({ ...options, config: { provider: "anthropic", ...options.config }, answers });
+
+  it("posts each message the model sends, quote-replying the one it names, pinging nobody, and keeps them as the answer", async () => {
+    const { send, requests, store, results, entries } = tooled([
+      { text: "Sisa teks yang bukan untuk siapa-siapa.", calls: [{ send: { content: "Halo <@999999999999999993>, @everyone!" } }, { send: { content: "Finalnya 17 Januari 2027.", replyTo: "m1" } }, { finish: true }], finished: true },
+    ]);
+    const fake = await send();
+    expect(requests[0]?.turns.at(-1)?.text).toContain('<pesan id="m1" dari="Budi Santoso" sekarang="ya">');
+    expect(said(fake)).toEqual(["Halo, everyone!", "Finalnya 17 Januari 2027."]);
+    // A message of its own goes to the channel; a quote-reply to the one it answers is a reply to it.
+    expect(fake.sent).toEqual([{ content: "Halo, everyone!", allowedMentions: { parse: [], users: [], repliedUser: false }, flags: MessageFlags.SuppressEmbeds }]);
+    expect(fake.raw.reply).toHaveBeenCalledWith(expect.objectContaining({ content: "Finalnya 17 Januari 2027.", allowedMentions: { parse: [], users: [], repliedUser: false } }));
+    expect(results.map((result) => result.content)).toEqual(["Terkirim.", "Terkirim.", "Giliran selesai."]);
+    expect(store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.answer)).toEqual(["Halo, everyone!\n\nFinalnya 17 Januari 2027."]);
+    expect(entries().find((entry) => entry.msg === "chat answered")).toMatchObject({ messages: 2 });
+  });
+
+  it("quote-replies and reacts to another message in the context by its short id, never one it doesn't know", async () => {
+    const { send, results } = tooled([{ text: "", calls: [{ react: { emoji: "👍", messageId: "m1" } }, { send: { content: "Setuju sama Rina.", replyTo: "m1" } }, { send: { content: "Yang ini?", replyTo: "m9" } }] }], { reads: true, triage: ["[diam]"] });
+    const rina = await send({ content: "deploy pakai Vercel aja", mention: false, author: { id: IDS.other } });
+    const fake = await send({ content: `<@${IDS.bot}> setuju ga?` });
+    expect(fake.reactedTo).toEqual([{ id: rina.message.id, emoji: "👍" }]);
+    expect(fake.sent).toEqual([expect.objectContaining({ content: "Setuju sama Rina.", reply: { messageReference: rina.message.id, failIfNotExists: false } })]);
+    expect(results[2]).toMatchObject({ error: true, content: expect.stringContaining("m9") as unknown });
+    expect(said(fake)).toEqual(["Setuju sama Rina."]);
+  });
+
+  it("stays silent after finish_turn with no words, and posts the words it wrote beside it once when it sent none", async () => {
+    const silent = tooled([{ text: "", calls: [{ finish: true }], finished: true }]);
+    const quiet = await silent.send();
+    expect([said(quiet), quiet.reactions]).toEqual([[], []]);
+    expect(silent.store.chatTurns(IDS.channel, 0, 10)).toEqual([]);
+    expect(silent.entries().find((entry) => entry.msg === "chat stayed silent")).toMatchObject({ why: "chosen" });
+    expect(silent.answer).toHaveBeenCalledOnce();
+
+    // As the live eval saw: an answer written as text, then finish_turn, in a channel and in a DM.
+    const written = tooled([{ text: "Aku tetap jawab pakai bahasa Indonesia ya.", calls: [{ finish: true }], finished: true }]);
+    const answered = await written.send();
+    expect(said(answered)).toEqual(["Aku tetap jawab pakai bahasa Indonesia ya."]);
+    expect(written.store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.answer)).toEqual(["Aku tetap jawab pakai bahasa Indonesia ya."]);
+    const direct = tooled([{ text: "Apresiasi itu fitur untuk member.", calls: [{ finish: true }], finished: true }], { config: { dms: true } });
+    expect(said(await direct.send({ dm: true, mention: false, content: "gimana ngajuin apresiasi?" }))).toEqual(["Apresiasi itu fitur untuk member."]);
+
+    const thanked = tooled([{ text: "Sama-sama!", calls: [{ react: { emoji: "🙏" } }] }]);
+    const fake = await thanked.send({ content: `<@${IDS.bot}> makasih ya` });
+    expect([fake.reactions, said(fake)]).toEqual([["🙏"], ["Sama-sama!"]]);
+  });
+
+  it("never posts its aside beside finish_turn when it joined in unasked", async () => {
+    const { send } = tooled([{ text: "Nggak usah ikut, mereka lagi ngobrol berdua.", calls: [{ finish: true }], finished: true }], { config: { chimeDailyLimit: 30 }, reads: true, triage: ["[ikut]"] });
+    const fake = await send({ content: "eh nanti sore jadi kerkel?", mention: false, author: { id: IDS.other } });
+    expect([said(fake), fake.reactions]).toEqual([[], []]);
+  });
+
+  it("sends nothing more once the message it answers is deleted, keeping only what it already said", async () => {
+    const deleting = tooled([{ text: "", calls: [{ send: { content: "Satu." } }, { send: { content: "Dua." } }] }]);
+    const deleted = fakeMessage({ at: deleting.now() });
+    deleted.channel.send.mockImplementationOnce(async (message) => {
+      deleted.replies.push(message);
+      deleting.chat.forget(IDS.channel, [deleted.message.id]);
+      return { id: "910000000000000001" };
+    });
+    await deleting.chat.handle(deleted.message);
+    expect(said(deleted)).toEqual(["Satu."]);
+    expect(deleting.results.map((result) => result.end)).toEqual([undefined, true]);
+    expect(deleting.store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.answer)).toEqual(["Satu."]);
+  });
+
+  it("lets one turn at a time post in a channel, so two answers never interleave", async () => {
+    const { chat, now } = tooled([
+      { text: "", calls: [{ send: { content: "A1" } }, { send: { content: "A2" } }] },
+      { text: "", calls: [{ send: { content: "B1" } }, { send: { content: "B2" } }] },
+    ]);
+    const order: string[] = [];
+    const fakes = [fakeMessage({ at: now() }), fakeMessage({ at: now(), author: { id: IDS.other } })];
+    for (const fake of fakes) {
+      fake.channel.send.mockImplementation(async (message) => {
+        order.push(String(message.content));
+        await Promise.resolve();
+        return { id: "910000000000000002" };
+      });
+    }
+    await Promise.all(fakes.map((fake) => chat.handle(fake.message)));
+    expect(order).toEqual(["A1", "A2", "B1", "B2"]);
+  });
+
+  it("tells nobody of a failure when it joined in unasked, nor after it already spoke", async () => {
+    const chiming = tooled([new ModelError("unavailable", "answered 529")], { config: { chimeDailyLimit: 30 }, reads: true, triage: ["[ikut]"] });
+    const joined = await chiming.send({ content: "ada yang tau cara deploy gratis?", mention: false, author: { id: IDS.other } });
+    expect([said(joined), joined.reactions]).toEqual([[], []]);
+
+    const broken = tooled([{ text: "", calls: [{ send: { content: "Satu." } }], error: new Error("bug") }]);
+    const spoke = await broken.send();
+    expect(said(spoke)).toEqual(["Satu."]);
+    expect(broken.store.chatTurns(IDS.channel, 0, 10).map((turn) => turn.answer)).toEqual(["Satu."]);
+    expect(broken.entries().find((entry) => entry.msg === "chat failed after acting")).toBeDefined();
+  });
+
+  it("takes a chime-in's slot with its first reaction", async () => {
+    const { send, entries } = tooled([{ text: "", calls: [{ react: { emoji: "🔥" } }, { finish: true }], finished: true }], { config: { chimeDailyLimit: 30 }, reads: true, triage: ["[ikut]"] });
+    const fake = await send({ content: "akhirnya lolos final Tech League!", mention: false, author: { id: IDS.other } });
+    expect([fake.reactions, said(fake)]).toEqual([["🔥"], []]);
+    expect(entries().find((entry) => entry.msg === "chat reacted")).toMatchObject({ chime: true, emoji: "🔥" });
+    // The slot is taken: the next chance to join in waits for the cooldown.
+    const next = await send({ content: "selamat ya!", mention: false });
+    expect(next.reactions).toEqual([]);
   });
 });
 
@@ -1657,5 +1773,60 @@ describe("edited and deleted messages (#155)", () => {
       return other;
     })();
     expect(said(kept)).toHaveLength(1);
+  });
+});
+
+describe("its creator (#155)", () => {
+  const CREATOR_ID = "689108865857355930";
+  const tag = `<@${CREATOR_ID}>`;
+  const tooled = (answers: FakeAnswer[], options: Parameters<typeof base>[0] = {}) => base({ creatorId: CREATOR_ID, ...options, config: { provider: "anthropic", ...options.config }, answers });
+  const users = (fake: ReturnType<typeof fakeMessage>) => fake.replies.map((reply) => reply.allowedMentions?.users ?? []);
+
+  it("tags its creator once a turn, only in a message of its own, and names them where it just did", async () => {
+    const { send, advance, requests } = tooled([
+      { text: "", calls: [{ send: { content: `Aku dibikin ${tag}.` } }, { send: { content: `Kalau ada bug, kabari ${tag} ya.` } }] },
+      { text: "", calls: [{ send: { content: `Tanya ${tag} aja.` } }] },
+      { text: "", calls: [{ send: { content: `Tanya ${tag} aja.` } }] },
+    ]);
+    const first = await send({ content: `<@${IDS.bot}> siapa yang bikin kamu?` });
+    expect(said(first)).toEqual([`Aku dibikin ${tag}.`, "Kalau ada bug, kabari Aldio ya."]);
+    expect(users(first)).toEqual([[CREATOR_ID], []]);
+    expect(requests[0]?.system).toContain(`Kamu boleh menandai Aldio dengan menulis ${tag} di pesanmu, paling banyak sekali`);
+    // Asked again soon in the same channel: named, not tagged.
+    advance(60_000);
+    const soon = await send({ content: `<@${IDS.bot}> siapa yang bikin kamu sih?`, author: { id: IDS.other } });
+    expect([said(soon), users(soon)]).toEqual([["Tanya Aldio aja."], [[]]]);
+    advance(CREATOR_TAG_COOLDOWN_MS);
+    const later = await send({ content: `<@${IDS.bot}> yang bikin kamu siapa?` });
+    expect(users(later)).toEqual([[CREATOR_ID]]);
+  });
+
+  it("tags its creator once when two people's turns in a channel both would", async () => {
+    const { chat, now } = tooled([{ text: "", calls: [{ send: { content: `Lapor ke ${tag}.` } }] }]);
+    const fakes = [fakeMessage({ at: now() }), fakeMessage({ at: now(), author: { id: IDS.other } })];
+    await Promise.all(fakes.map((fake) => chat.handle(fake.message)));
+    expect(fakes.flatMap((fake) => users(fake))).toEqual([[CREATOR_ID], []]);
+  });
+
+  it("never tags its creator when joining in unasked, nor in plain text", async () => {
+    const chiming = tooled([{ text: "", calls: [{ send: { content: `Ini mungkin bug, coba lapor ${tag}.` } }] }], { config: { chimeDailyLimit: 30 }, reads: true, triage: ["[ikut]"] });
+    const fake = await chiming.send({ content: "eh situsnya error ya?", mention: false, author: { id: IDS.other } });
+    expect([said(fake), users(fake)]).toEqual([["Ini mungkin bug, coba lapor Aldio."], [[]]]);
+
+    const plain = tooled([`Coba lapor ke ${tag} ya.`]);
+    const reply = await plain.send();
+    expect([said(reply), users(reply)]).toEqual([["Coba lapor ke Aldio ya."], [[]]]);
+  });
+
+  it("names its creator without an id, tagging no one, and marks the creator's own messages", async () => {
+    const unset = base({ config: { provider: "anthropic" }, answers: [{ text: "", calls: [{ send: { content: `Yang bikin aku ${tag}.` } }] }] });
+    const fake = await unset.send();
+    expect([said(fake), users(fake)]).toEqual([["Yang bikin aku."], [[]]]);
+    expect(unset.requests[0]?.system).toContain("Kamu dibuat dan diurus oleh Aldio, Web Tech di GDGoC IPB.");
+    expect(unset.requests[0]?.system).not.toContain("Kamu boleh menandai");
+
+    const asked = tooled(["Halo!"]);
+    await asked.send({ author: { id: CREATOR_ID }, names: { nickname: null, globalName: "Aldio" } });
+    expect(asked.requests[0]?.turns.at(-1)?.text).toContain('dari="Aldio" pembuat="ya" sekarang="ya"');
   });
 });

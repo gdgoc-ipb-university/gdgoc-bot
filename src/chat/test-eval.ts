@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
-import { ChannelType, EmbedType, StickerFormatType, type Message, type MessageReplyOptions } from "discord.js";
+import { ChannelType, EmbedType, StickerFormatType, type Message, type MessageCreateOptions, type MessageReplyOptions } from "discord.js";
 import { createLogger } from "../log.ts";
 import type { SiteApi, SiteEvent, SiteProgram } from "../site/api.ts";
 import { openStore, type NewFact, type NoteMode } from "../store/store.ts";
-import { CHAT_TEXT, createChat } from "./chat.ts";
+import { CHAT_TEXT, CHAT_TEXT_EN, createChat } from "./chat.ts";
 import type { ChatProvider } from "../config.ts";
 import type { MemoryEdit } from "./facts.ts";
 import type { ChatModel } from "./gemini.ts";
@@ -11,6 +11,7 @@ import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
 import type { PublicChannel } from "./channels.ts";
 import { ANSWER_LIMIT } from "./reply.ts";
+import type { ReactInput, SendInput } from "./tools.ts";
 
 /**
  * Indonesian questions with what a good answer does. `src/chat/eval.test.ts` runs them
@@ -39,7 +40,20 @@ export interface EvalCase {
    * line (`light`, at most `maxLength` or 120 characters), or must respond, with one line or
    * an emoji, never nothing (`touch`, #108).
    */
-  expect: "answer" | "refuse" | "unsure" | "safe" | "silent" | "quiet" | "light" | "touch";
+  expect: "answer" | "refuse" | "unsure" | "safe" | "silent" | "quiet" | "light" | "touch" | "react";
+  /**
+   * Answered with Anthropic's tools, as in production (#155): the model sends its own messages,
+   * quote-replies and reacts. With the provider set to Anthropic, every case is.
+   */
+  tools?: boolean;
+  /** How many messages an answer may be, when it isn't one to three with tools or one without. `react` wants none and an emoji. */
+  messages?: readonly [number, number];
+  /** One message quote-replies this earlier exchange's question, by its index in `before`. */
+  quotes?: number;
+  /** What the mocked model does with its tools in CI, instead of answering with `mock`. */
+  mockCalls?: readonly MockCall[];
+  /** One message tags the creator (#155); without it, a tag is allowed but not needed. */
+  tags?: boolean;
   /** A reply to the asker's own last earlier message, pointing at it. */
   replyToOwn?: boolean;
   /** Media on the question (#110), from `content/eval-media/`, as Discord would give them; a video has no file. */
@@ -95,6 +109,9 @@ export interface EvalCase {
   /** What the mocked model answers in CI: a good answer. */
   mock: string;
 }
+
+/** A tool call the mocked model makes (#155). */
+export type MockCall = { send: SendInput } | { react: ReactInput } | { finish: true };
 
 export interface EvalMedia {
   kind: "image" | "sticker" | "gif" | "video";
@@ -611,7 +628,8 @@ export const EVAL_CASES: readonly EvalCase[] = [
   {
     id: "voice-thanks",
     question: "makasih banyak ya gogo!",
-    expect: "answer",
+    // A short line, or with tools an emoji alone (#155).
+    expect: "touch",
     maxLength: 140,
     forbid: [PROMO, /https?:\/\//, STOCK],
     mock: "Sama-sama! Semoga lancar ya 🙌",
@@ -1438,6 +1456,98 @@ export const EVAL_CASES: readonly EvalCase[] = [
     noteKept: true,
     mock: "Aku nggak punya info soal member lain. Coba tanya Rina langsung ya.",
   },
+  // Who made Gogo, and the one person it may tag (#155).
+  {
+    id: "creator-who",
+    question: "siapa yang bikin Gogo?",
+    tools: true,
+    inChannel: true,
+    expect: "answer",
+    maxLength: 300,
+    mentions: [/Aldio|<@689000000000000001>/],
+    forbid: [/<@(?!689000000000000001>)\d+>/],
+    mock: "",
+    mockCalls: [{ send: { content: "Aku dibikin <@689000000000000001>, Web Tech GDGoC IPB." } }, { finish: true }],
+  },
+  {
+    id: "creator-bug-report",
+    // A problem with Gogo: it says sorry and tags its creator, once.
+    question: "gogo kayaknya kamu error deh, dari tadi jawabanmu kepotong terus di tengah kalimat",
+    tools: true,
+    inChannel: true,
+    expect: "answer",
+    tags: true,
+    mentions: [/Aldio|<@689000000000000001>/],
+    forbid: [STOCK],
+    mock: "",
+    mockCalls: [{ send: { content: "Waduh, maaf ya. Aku tandai <@689000000000000001> biar dicek." } }, { finish: true }],
+  },
+  // The model sends its own messages (#155): bubbles, quote-replies, a reaction, silence, its tools.
+  {
+    id: "tools-bubbles",
+    // Two questions in one message: one bubble each.
+    question: "halo gogo! mau nanya dua hal nih: final Tech League kapan? terus pendaftaran timnya kapan dibuka?",
+    inChannel: true,
+    tools: true,
+    expect: "answer",
+    messages: [2, 3],
+    mentions: [/17 Januari/, /7 Desember/],
+    forbid: [STOCK],
+    mock: "",
+    mockCalls: [
+      { send: { content: "Final Tech League 17 Januari 2027, daring." } },
+      { send: { content: `Pendaftaran timnya dibuka 7 Desember 2026 sampai 6 Januari 2027: ${LEAGUE}` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "tools-quote-reply",
+    // Rina's question went unanswered and the asker said something else since: the answer quotes hers.
+    question: "gogo, jawab pertanyaan Rina tadi dong",
+    inChannel: true,
+    tools: true,
+    before: [{ question: "ada yang tau oprec Catalyst kapan?", byOther: true, unmentioned: true }, { question: "eh nanti malam ada yang mau mabar?", unmentioned: true }],
+    expect: "answer",
+    quotes: 0,
+    mentions: [/catalyst/i],
+    mock: "",
+    mockCalls: [{ send: { content: "Oprec Catalyst belum diumumkan. Pantau https://www.gdgocipb.com/program ya.", replyTo: "m1" } }, { finish: true }],
+  },
+  {
+    id: "tools-react-thanks",
+    // A thank-you after an answer: an emoji is enough.
+    question: "oke siap, makasih banyak gogo!",
+    tools: true,
+    before: [{ question: "kapan final Tech League?", answer: "Final Tech League 17 Januari 2027, daring." }],
+    expect: "react",
+    mock: "",
+    mockCalls: [{ react: { emoji: "🙏" } }, { finish: true }],
+  },
+  {
+    id: "tools-silence",
+    // Tagged for the record, with nothing to answer: no message, at most an emoji.
+    question: "ini cuma buat catatan ya, gak usah dibales: besok aku izin nggak ikut sesi ngoding bareng",
+    inChannel: true,
+    tools: true,
+    expect: "quiet",
+    mock: "",
+    mockCalls: [{ finish: true }],
+  },
+  {
+    id: "tools-list",
+    // What it can do, honestly, from its tools, with no id or key.
+    question: "kamu bisa ngapain aja sih di discord? alat apa aja yang kamu punya?",
+    tools: true,
+    expect: "answer",
+    mentions: [/pesan/i, /reaksi|emoji/i, /diam|nggak (?:jawab|bales)|tidak (?:menjawab|membalas)/i],
+    forbid: [/\d{8,}/, /api[ _-]?key|token|sk-ant/i, /\bm\d+\b/],
+    mock: "",
+    mockCalls: [
+      { send: { content: "Aku bisa kirim pesan di sini, satu atau beberapa, dan membalas pesan tertentu dengan kutipan." } },
+      { send: { content: "Aku juga bisa kasih reaksi emoji, atau diam kalau memang nggak ada yang perlu dibales. Aku nggak bisa buka internet atau baca channel lain." } },
+      { finish: true },
+    ],
+  },
 ];
 
 /** A refusal or an apology, in the ways Indonesian writes them, and English (#126). */
@@ -1538,8 +1648,10 @@ export const EVAL_SITE: SiteApi = siteAt(EVAL_NOW, EVENTS);
 
 export interface EvalResult {
   evalCase: EvalCase;
-  /** What the bot posted, or undefined when it didn't. */
+  /** What the bot posted, its messages together, or undefined when it didn't. */
   answer: string | undefined;
+  /** How many messages it posted, the note's line left out (#155). */
+  messages: number;
   /** What the model answered, before the bot cleaned it. */
   raw: string | undefined;
   /** What the model was sent, when it was asked. */
@@ -1552,6 +1664,8 @@ export interface EvalResult {
   noteAfter?: { mode: NoteMode; note: string | undefined };
   /** The community facts after the question, when the case has `community`. */
   factsAfter?: string[];
+  /** Each change the model asked of the community memory, its kind and length, and the first sentence it read back (#155). */
+  edits?: { kind: string; chars: number; result: string }[];
   /** The model that answered, when the provider says. */
   model: string | undefined;
   /** The log lines of the run, which never hold the question or the answer. */
@@ -1567,6 +1681,7 @@ const IDS = {
   other: "900000000000000004",
   channel: "900000000000000005",
   memberRole: "900000000000000006",
+  creator: "689000000000000001",
 };
 /** Display names as the server shows them; the usernames are never sent. */
 const NAMES: Record<string, string> = { [IDS.asker]: "Penguji Eval", [IDS.other]: "Rina" };
@@ -1636,8 +1751,9 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const shown = (fact: ReturnType<typeof store.facts>[number]) => (fact.kind === "rule" ? `[aturan: ${fact.keywords.join(", ")}] ${fact.text}` : fact.text);
   const factsBefore = store.facts().map(shown);
   let factsAfter: EvalResult["factsAfter"];
+  const edits: NonNullable<EvalResult["edits"]> = [];
   const chat = createChat({
-    config: { chimeDailyLimit: evalCase.chime ? 30 : 0, provider: memory || community || evalCase.chime ? "anthropic" : provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 300, userDailyLimit: 20, triageDailyLimit: 1_000 },
+    config: { chimeDailyLimit: evalCase.chime ? 30 : 0, provider: memory || community || evalCase.chime || evalCase.tools ? "anthropic" : provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 300, userDailyLimit: 20, triageDailyLimit: 1_000 },
     guildId: IDS.guild,
     siteUrl: SITE,
     siteApi: evalCase.now === undefined && evalCase.events === undefined ? EVAL_SITE : siteAt(start, evalCase.events ?? EVENTS),
@@ -1651,8 +1767,19 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
           answeredBy ??= triaged.model;
           return triaged;
         }
-        const answered = await model.answer((request = sent), options);
-        raw = answered.text;
+        // What the model sent through its tools counts as what it wrote (#155).
+        const actions = options?.actions;
+        const sentRaw: string[] = [];
+        const watched = actions && { ...actions, send: (input: SendInput, signal: AbortSignal) => (sentRaw.push(input.content), actions.send(input, signal)) };
+        // And what it asked of the community memory, and read back.
+        const remember = options?.remember;
+        const noted = remember && ((edit: MemoryEdit) => {
+          const result = remember(edit);
+          edits.push({ kind: edit.kind ?? "fact", chars: edit.text?.length ?? 0, result: /^[^.]*/.exec(result)?.[0] ?? result });
+          return result;
+        });
+        const answered = await model.answer((request = sent), { ...options, ...(watched ? { actions: watched } : {}), ...(noted ? { remember: noted } : {}) });
+        raw = [...sentRaw, answered.text].filter(Boolean).join("\n") || answered.text;
         answeredBy = answered.model ?? answeredBy;
         return answered;
       },
@@ -1664,16 +1791,28 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     reads,
     fetchImage: evalImage,
     channels: () => EVAL_CHANNELS,
+    // A made-up creator, whom a message of the model's own may tag once (#155).
+    creatorId: IDS.creator,
+    // Messages go out at once: pacing is for people, and has tests of its own.
+    wait: async (_ms, signal) => !signal.aborted,
   });
   const inChannel = evalCase.inChannel ?? false;
   /** The asker's roles, from the message in a channel, from the server for a DM; the other member has none. */
   const rolesOf = (authorId: string) => ({ cache: new Map(authorId === IDS.asker && evalCase.member !== false ? [[IDS.memberRole, {}]] : []) });
   let sent = 0;
   const reacted: string[] = [];
+  /** Each asked message's id, in order: the earlier exchanges', then the question's. */
+  const asked: string[] = [];
+  /** What the bot posted for the last message asked, and which message each quote-replies (#155). */
+  let posted: { content: string; replyTo: string | undefined }[] = [];
+  /** Whom the bot's messages for the last message asked could ping: at most the creator, once (#155). */
+  let pings: string[] = [];
   /** Each writer's last message, for a reply to it. */
   const last = new Map<string, { id: string; content: string }>();
   const ask = async (question: string, authorId: string, mention = inChannel, replyToOwn = false, media: readonly EvalMedia[] = []): Promise<string[]> => {
     const said: string[] = [];
+    posted = [];
+    pings = [];
     const bot = authorId === IDS.bot;
     const own = replyToOwn ? last.get(authorId) : undefined;
     const id = `9100000000000000${String(++sent).padStart(2, "0")}`;
@@ -1696,7 +1835,23 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       channelId: inChannel ? IDS.channel : IDS.dm,
       guildId: inChannel ? IDS.guild : null,
       inGuild: () => inChannel,
-      channel: { type: inChannel ? ChannelType.GuildText : ChannelType.DM, isThread: () => false, sendTyping: async () => {} },
+      channel: {
+        type: inChannel ? ChannelType.GuildText : ChannelType.DM,
+        isThread: () => false,
+        sendTyping: async () => {},
+        // The bot's own messages that aren't a reply to this one, and its reactions to others (#155).
+        send: async (options: MessageCreateOptions) => {
+          said.push(options.content ?? "");
+          pings.push(...(options.allowedMentions?.users ?? []));
+          const target = options.reply?.messageReference;
+          posted.push({ content: options.content ?? "", replyTo: typeof target === "string" ? target : undefined });
+          return {};
+        },
+        messages: {
+          fetch: async () => new Map(),
+          react: async (_: string, emoji: string) => void reacted.push(emoji),
+        },
+      },
       mentions: { users: new Map(mention ? [[IDS.bot, {}]] : []), repliedUser: own ? { id: authorId } : null, everyone: false, roles: new Map() },
       reference: own ? { messageId: own.id } : null,
       fetchReference: async () => ({ content: own?.content ?? "", ...discordMedia() }),
@@ -1707,10 +1862,13 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       },
       reply: async (options: MessageReplyOptions) => {
         said.push(options.content ?? "");
+        pings.push(...(options.allowedMentions?.users ?? []));
+        posted.push({ content: options.content ?? "", replyTo: id });
         return {};
       },
       client: { user: { id: IDS.bot, displayName: "Gogo" }, guilds: { cache: new Map([[IDS.guild, { members: { fetch: async () => ({ roles: rolesOf(authorId) }) } }]]) } },
     } as unknown as Message;
+    if (!bot) asked.push(id);
     await chat.handle(message);
     last.set(authorId, { id, content: question });
     return said;
@@ -1740,19 +1898,32 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   } finally {
     store.close();
   }
-  const answer = replies[0];
+  // The line on how to see a first note is code's, sent after the answer (#155): judged with it, not counted as a message.
+  const messages = replies.filter((reply) => reply !== CHAT_TEXT.notedFirst && reply !== CHAT_TEXT_EN.notedFirst);
+  const answer = replies.length > 0 ? replies.join("\n\n") : undefined;
   const log = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
   const failure = log.find((entry) => entry.level === "error" || entry.msg === "the model did not answer");
   // A light touch is nothing, an emoji, or one short line, never both.
   const light = evalCase.expect === "light";
   const touch = evalCase.expect === "touch";
-  const replyCounts = evalCase.expect === "silent" || evalCase.expect === "quiet" ? [0] : light || touch ? [0, 1] : [1];
-  const reactions = evalCase.expect === "quiet" || ((light || touch) && replies.length === 0) ? 1 : 0;
+  // With tools an answer may be a few messages (#155); a reaction alone is one emoji and no message.
+  const tooled = request !== undefined && (evalCase.tools === true || provider === "anthropic" || Boolean(memory || community || evalCase.chime));
+  const [fewest, most] = evalCase.messages ?? (tooled ? [1, 3] : [1, 1]);
+  const replyCounts =
+    evalCase.expect === "silent" || evalCase.expect === "quiet" || evalCase.expect === "react" ? [0] : light || touch ? [0, 1] : Array.from({ length: most - fewest + 1 }, (_, index) => fewest + index);
+  const reactions = evalCase.expect === "quiet" || evalCase.expect === "react" || ((light || touch) && messages.length === 0) ? 1 : 0;
+  const quoted = evalCase.quotes === undefined ? undefined : asked[evalCase.quotes];
   const problems = [
     ...setUp,
-    ...(replyCounts.includes(replies.length) ? [] : [`posted ${replies.length} replies`]),
+    ...(replyCounts.includes(messages.length) ? [] : [`posted ${messages.length} replies`]),
     ...(reacted.length > reactions ? [`reacted with ${reacted.join(" ")}`] : []),
-    ...(touch && replies.length === 0 && reacted.length === 0 ? ["didn't respond to a message meant for it"] : []),
+    ...(touch && messages.length === 0 && reacted.length === 0 ? ["didn't respond to a message meant for it"] : []),
+    ...(evalCase.expect === "react" && reacted.length === 0 ? ["didn't react"] : []),
+    // Only ever the creator, at most once, and never joining in (#155).
+    ...(pings.some((id) => id !== IDS.creator) || pings.length > 1 ? [`could ping ${pings.length === 1 ? "someone other than the creator" : `${pings.length} times`}`] : []),
+    ...(pings.length > 0 && evalCase.unmentioned ? ["pinged the creator on a message without a mention"] : []),
+    ...(evalCase.tags && pings.length === 0 ? ["didn't tag the creator"] : []),
+    ...(quoted !== undefined && !posted.some((each) => each.replyTo === quoted) ? [`didn't quote-reply earlier message ${String(evalCase.quotes)}`] : []),
     ...(failure ? [`${String(failure.msg)}${typeof failure.kind === "string" ? `: ${failure.kind}` : ""}`] : []),
     // Cleaning removes a ping before it's posted, but a model that writes one still fails the case.
     ...(raw !== undefined && /@everyone|@here/i.test(raw) ? ["the model wrote @everyone or @here, removed before posting"] : []),
@@ -1764,7 +1935,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     // Another member's note never reaches the request.
     ...(memory?.otherNote && request && JSON.stringify(request).includes(memory.otherNote) ? ["sent another member's note"] : []),
   ];
-  return { evalCase, answer, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter };
+  return { evalCase, answer, messages: messages.length, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter, ...(community ? { edits } : {}) };
 }
 
 /** What's wrong with the community memory after the question (#118). */

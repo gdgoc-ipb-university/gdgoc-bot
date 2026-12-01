@@ -32,13 +32,14 @@ export const DELIVERY_TEXT = {
   sendCap: `Tidak terkirim: paling banyak ${SENDS_PER_TURN} pesan per giliran. Akhiri dengan finish_turn.`,
   reactCap: `Tidak dipasang: paling banyak ${REACTIONS_PER_TURN} reaksi per giliran.`,
   sendFailed: "Tidak terkirim: Discord menolak pesan itu.",
+  untagged: (name: string) => `Terkirim, dengan nama ${name} tanpa menandainya: pembuatmu hanya boleh ditandai sekali per giliran, dan tidak saat kamu ikut nimbrung tanpa dipanggil.`,
   reactFailed: "Tidak dipasang: Discord menolak reaksi itu.",
 };
 
 /** Where a turn posts: its channel, thread or DM, and nowhere else. */
 export interface Outlet {
-  /** Posts one message, quote-replying `replyTo` when given, pinging nobody; the id Discord gave it. */
-  send(content: string, replyTo: string | undefined): Promise<string | undefined>;
+  /** Posts one message, quote-replying `replyTo` when given, pinging nobody but `pings`; the id Discord gave it. */
+  send(content: string, replyTo: string | undefined, pings?: readonly string[]): Promise<string | undefined>;
   react(messageId: string, emoji: string): Promise<void>;
 }
 
@@ -67,6 +68,12 @@ export interface DeliveryOptions {
   claim?: () => boolean;
   /** Set when this turn may not react: what the model reads instead. */
   noReactions?: string;
+  /**
+   * Who made Gogo (#155): the one person a message of the model's own may tag, at most once a turn
+   * and only while `may` says so, asked as the message goes out; `tagged` is told when one did.
+   * Anywhere else their mention becomes their name.
+   */
+  creator?: { id: string; name: string; may: () => boolean; tagged?: () => void };
   typing?: Typing;
   now?: () => number;
   /** Resolves true after `ms`, or false as soon as `signal` aborts. */
@@ -81,6 +88,8 @@ export interface Delivered {
   id: string | undefined;
   /** The Discord id of the message it quote-replies. */
   replyTo: string | undefined;
+  /** It tagged the creator. */
+  pinged?: boolean;
 }
 
 export type Delivery = ReturnType<typeof createDelivery>;
@@ -96,6 +105,28 @@ export function createDelivery(options: DeliveryOptions) {
   let readied = false;
   let release: (() => void) | undefined;
   let lastAt: number | undefined;
+  let tagged = false;
+  const creator = options.creator;
+  const mentionOf = creator && new RegExp(`<@!?${creator.id}>`, "g");
+  /**
+   * The text with the creator's mention kept once, when this turn may still tag them, and their
+   * name in place of any other; and whether it tags them.
+   */
+  const tag = (text: string, may: boolean): { text: string; ping: boolean; named: boolean } => {
+    if (!creator || !mentionOf) return { text, ping: false, named: false };
+    let ping = false;
+    let named = false;
+    const allowed = may && !tagged && creator.may();
+    const out = text.replace(mentionOf, () => {
+      if (allowed && !ping) {
+        ping = true;
+        return `<@${creator.id}>`;
+      }
+      named = true;
+      return creator.name;
+    });
+    return { text: out, ping, named };
+  };
 
   const failed = (content: string, end = false): ToolResult => ({ content, error: true, ...(end ? { end } : {}) });
   const superseded = () => failed(DELIVERY_TEXT.superseded, true);
@@ -127,7 +158,9 @@ export function createDelivery(options: DeliveryOptions) {
    * first after the reading pause, each next one after the last. Waits end on `signal`; the post
    * itself is never cut short, so what was sent is reported as sent.
    */
-  async function post(text: string, replyTo: string | undefined, signal: AbortSignal): Promise<ToolResult> {
+  async function post(text: string, replyTo: string | undefined, signal: AbortSignal, mayTag = false): Promise<ToolResult> {
+    // Words are certain now: the bot shows itself typing while it waits for the writer and the channel too.
+    typing?.start();
     if (!readied) {
       if (options.ready && !(await options.ready(signal))) return stopped();
       readied = true;
@@ -139,37 +172,43 @@ export function createDelivery(options: DeliveryOptions) {
         return stopped();
       }
     }
-    typing?.start();
     const until = (lastAt ?? heardAt + READING_MS) + typingMs(text);
     if (!(await wait(Math.max(0, until - now()), signal))) return stopped();
     if (!current()) return superseded();
+    // Whether it may tag the creator is decided now, holding the channel, so two turns can't both.
+    const { text: out, ping, named } = tag(text, mayTag);
     let id: string | undefined;
     try {
-      id = await outlet.send(text, replyTo);
+      id = await outlet.send(out, replyTo, ping && creator ? [creator.id] : []);
     } catch {
       return failed(DELIVERY_TEXT.sendFailed);
     } finally {
       typing?.stop();
     }
     lastAt = now();
-    messages.push({ text, id, replyTo });
-    return { content: DELIVERY_TEXT.sent };
+    if (ping) {
+      tagged = true;
+      creator?.tagged?.();
+    }
+    messages.push({ text: out, id, replyTo, ...(ping ? { pinged: true } : {}) });
+    return named && mayTag && creator ? { content: DELIVERY_TEXT.untagged(creator.name) } : { content: DELIVERY_TEXT.sent };
   }
 
   const actions: TurnActions = {
     async send({ content, replyTo: ref }: SendInput, signal: AbortSignal): Promise<ToolResult> {
       if (!current()) return superseded();
       if (content.length > MESSAGE_LIMIT) return failed(DELIVERY_TEXT.tooLong);
-      const text = cleanAnswer(stripMarkers(content), links, MESSAGE_LIMIT);
-      if (text === WITHHELD) return failed(DELIVERY_TEXT.withheld);
-      if (!text) return failed(DELIVERY_TEXT.empty);
+      const cleaned = cleanAnswer(stripMarkers(content), creator ? { ...links, users: new Set([creator.id]) } : links, MESSAGE_LIMIT);
+      if (cleaned === WITHHELD) return failed(DELIVERY_TEXT.withheld);
+      if (!cleaned) return failed(DELIVERY_TEXT.empty);
       const replyTo = resolve(ref);
       if (ref !== undefined && replyTo === undefined) return failed(DELIVERY_TEXT.unknown(ref));
-      return once(`send:${replyTo ?? ""}:${text}`, async () => {
+      // Keyed by what the model asked to send, so a repeat is the same action whether or not the first tagged.
+      return once(`send:${replyTo ?? ""}:${cleaned}`, async () => {
         if (sends >= SENDS_PER_TURN) return failed(DELIVERY_TEXT.sendCap);
         sends++;
         if (!claim()) return superseded();
-        return post(text, replyTo, signal);
+        return post(cleaned, replyTo, signal, true);
       });
     },
 
@@ -200,6 +239,7 @@ export function createDelivery(options: DeliveryOptions) {
     /** Posts a line of code's own, such as the model's plain text when it sent nothing, paced and checked like a message. */
     async say(text: string, replyTo: string | undefined, signal: AbortSignal): Promise<boolean> {
       if (!current() || !claim()) return false;
+      // Code's own line, the model's plain text among them, never tags anyone (#155).
       return !(await post(text, replyTo, signal)).error;
     },
     /** What the turn delivered, in order. */

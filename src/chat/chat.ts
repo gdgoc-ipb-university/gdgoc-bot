@@ -20,8 +20,10 @@ import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
-import { BARE_MENTION, OWN_MESSAGE, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { WITHHELD, allowedLinks, cleanAnswer } from "./reply.ts";
+import { createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
+import { createChannelLocks } from "./locks.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
@@ -67,6 +69,12 @@ export const MEMBERSHIP_MS = 5 * 60_000;
 
 /** Messages one answer covers at most; a longer run of them starts a new burst, which pays again. */
 export const BURST_LIMIT = 5;
+
+/** After tagging its creator in a channel, thread or DM, the bot names them there rather than tag them again for this long (#155). */
+export const CREATOR_TAG_COOLDOWN_MS = 10 * 60_000;
+
+/** What the model reads when it tries to react in a channel set to quiet, joining in or answering unasked (#129, #155). */
+export const QUIET_NO_REACTIONS = "Channel ini diatur tenang: jangan beri reaksi sebagai ganti jawaban. Kirim pesan singkat, atau akhiri dengan finish_turn.";
 
 /** What /status shows of the chat: the day's use, and the model that last answered since the start. */
 export interface ChatReport extends ChatStatus {
@@ -138,12 +146,16 @@ export interface ChatOptions {
   staffRoleIds?: readonly string[];
   /** `MEMBER_ROLE_ID`: who gets the knowledge's member-only sections in full (#150); unset, nobody does. */
   memberRoleId?: string;
+  /** `CREATOR_DISCORD_ID`: who made Gogo, the one person a message of its own may tag (#155); unset, nobody. */
+  creatorId?: string;
   /** Where and how the chat reads (#129): the website's channel settings once staff saved them, else `CHAT_CHANNEL_IDS`. */
   policy?: ChannelPolicy;
   /** The server's public channels as they are now (#128); unset, none are named. */
   channels?: () => readonly PublicChannel[];
   /** Told of each change the chat makes to the community memory, for the memory log channel (#118). */
   factChanged?: (change: NonNullable<Applied["changed"]>) => void;
+  /** How the chat waits while it paces its messages (#155); replaced in tests and the eval. */
+  wait?: (ms: number, signal: AbortSignal) => Promise<boolean>;
 }
 
 type Where = "channel" | "thread" | "dm";
@@ -182,8 +194,12 @@ interface Burst {
  * with the display name of who wrote it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, staffRoleIds = [], memberRoleId, factChanged } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, staffRoleIds = [], memberRoleId, creatorId, factChanged, wait = sleep } = options;
   const limits = createLimits();
+  /** One turn at a time posts in a channel, thread or DM (#155). */
+  const locks = createChannelLocks();
+  /** When each channel, thread or DM last tagged the creator, so asking again and again can't (#155). In memory. */
+  const creatorTagged = new Map<string, number>();
   // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
   const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
   const budget = createBudget(store, config.dailyLimit, zone);
@@ -263,7 +279,7 @@ export function createChat(options: ChatOptions) {
         log.info("community memory changed", { action: applied.changed.action, factId: applied.changed.fact.id });
         factChanged?.(applied.changed);
         if (applied.changed.action === "save" && by.at) count(by.at, { learned: 1 });
-      } else log.info("community memory change refused", { action: edit.action });
+      } else log.info("community memory change refused", { action: edit.action, kind: edit.kind ?? "fact", why: applied.refused });
       return applied.result;
     } catch (error) {
       log.error("could not change the community memory", { error });
@@ -452,13 +468,40 @@ export function createChat(options: ChatOptions) {
     return where === "dm" || message.mentions.users.has(botId) || message.mentions.repliedUser?.id === botId || mentionsBotRole(message);
   }
 
-  /** Posts a reply. In a channel it reads, the reply joins what it remembers at once, rather than when Discord sends it back. */
+  /** Posts a line of code's own as a reply, such as a limit or a failure. */
   async function reply(message: Message, content: string): Promise<void> {
-    const posted: unknown = await message.reply({ content, allowedMentions: { parse: [], repliedUser: false }, flags: MessageFlags.SuppressEmbeds, failIfNotExists: false });
-    const id = typeof posted === "object" && posted !== null && "id" in posted && typeof posted.id === "string" ? posted.id : undefined;
+    const posted: unknown = await message.reply({ content, ...pinging([]), failIfNotExists: false });
+    keepOwn(message, idOf(posted), content, message.id);
+  }
+
+  /** In a channel it reads, the bot's own message joins what it remembers at once, rather than when Discord sends it back. */
+  function keepOwn(message: Message, id: string | undefined, content: string, replyTo: string | undefined): void {
     if (!reads || !id || message.channel.type === ChannelType.DM) return;
     const text = cleanQuestion(content, message.client.user.id);
-    if (text) buffer.add(message.channelId, { id, author: message.client.user.id, self: true, at: now(), replyTo: message.id, text });
+    if (text) buffer.add(message.channelId, { id, author: message.client.user.id, self: true, at: now(), replyTo, text });
+  }
+
+  /**
+   * Where a turn posts (#155): the message's own channel, thread or DM and nowhere else, pinging
+   * nobody. A quote-reply to the message being answered is a reply to it; to another, a reference.
+   */
+  function outletOf(message: Message): Outlet {
+    const { channel } = message;
+    return {
+      async send(content, replyTo, pings = []) {
+        let posted: unknown;
+        if (replyTo === message.id) posted = await message.reply({ content, ...pinging(pings), failIfNotExists: false });
+        else if ("send" in channel) posted = await channel.send({ content, ...pinging(pings), ...(replyTo ? { reply: { messageReference: replyTo, failIfNotExists: false } } : {}) });
+        else throw new Error("the channel takes no messages");
+        const id = idOf(posted);
+        keepOwn(message, id, content, replyTo);
+        return id;
+      },
+      async react(messageId, emoji) {
+        if (messageId === message.id) await message.react(emoji);
+        else await channel.messages.react(messageId, emoji);
+      },
+    };
   }
 
   async function readSite(): Promise<SiteData | undefined> {
@@ -655,38 +698,49 @@ export function createChat(options: ChatOptions) {
   }
 
   /**
-   * Shows the bot typing while it composes a reply it will post, again every
-   * `TYPING_REPEAT_MS`, until the returned function stops it. Never while it only decides.
+   * The bot's typing indicator while it composes words it will post, sent again every
+   * `TYPING_REPEAT_MS` until stopped. Never while it only decides.
    */
-  function showTyping(message: Message): () => void {
-    if (!("sendTyping" in message.channel)) return () => undefined;
+  function typingIn(message: Message): Typing {
     const { channel } = message;
-    const send = () => void channel.sendTyping().catch(() => undefined);
-    send();
-    const timer = setInterval(send, TYPING_REPEAT_MS);
-    timer.unref();
-    return () => clearInterval(timer);
+    let timer: NodeJS.Timeout | undefined;
+    const send = () => void ("sendTyping" in channel ? channel.sendTyping().catch(() => undefined) : undefined);
+    return {
+      start() {
+        if (timer) return;
+        send();
+        timer = setInterval(send, TYPING_REPEAT_MS);
+        timer.unref();
+      },
+      stop() {
+        clearInterval(timer);
+        timer = undefined;
+      },
+    };
   }
 
   /**
    * Waits while the writer is still typing after their message: until `TYPING_STALE_MS`
    * after their last typing event, at most `HOLD_CAP_MS` after the message. False when a later
-   * message of theirs took over, so this draft is dropped.
+   * message of theirs took over, so this draft is dropped, or `signal` ended the wait.
    */
-  async function settle(message: Message, burst: Burst, startedAt: number): Promise<boolean> {
+  async function settle(message: Message, burst: Burst, startedAt: number, signal?: AbortSignal): Promise<boolean> {
     for (;;) {
-      if (burst.superseded) return false;
+      if (burst.superseded || signal?.aborted) return false;
       const last = typed.get(keyOf(message.channelId, message.author.id));
       const at = now();
       if (last === undefined || last <= message.createdTimestamp || at - last >= TYPING_STALE_MS || at - startedAt >= HOLD_CAP_MS) break;
       const until = Math.min(last + TYPING_STALE_MS, startedAt + HOLD_CAP_MS);
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, until - at);
-        timer.unref();
-        burst.wake = () => {
+        const wake = () => {
           clearTimeout(timer);
+          signal?.removeEventListener("abort", wake);
           resolve();
         };
+        const timer = setTimeout(wake, until - at);
+        timer.unref();
+        burst.wake = wake;
+        signal?.addEventListener("abort", wake, { once: true });
       });
     }
     burst.posting = true;
@@ -734,21 +788,22 @@ export function createChat(options: ChatOptions) {
 
   /**
    * Composes the answer. The bot shows itself typing only once it knows it will post words
-   * (#108): at once for a message for it, which always gets words; for one triage judged is
-   * for it, once the answer turns out to be words rather than an emoji.
+   * (#108): at once for a message for it, which nearly always gets words; for one triage judged
+   * is for it, once a message is on its way (#155).
    */
   async function ask(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst): Promise<void> {
-    let stopTyping: (() => void) | undefined;
-    const typing = () => void (stopTyping ??= showTyping(message));
-    if (!deciding) typing();
+    const typing = typingIn(message);
+    if (!deciding) typing.start();
+    const cleanup: (() => void)[] = [];
     try {
-      await compose(message, where, startedAt, question, deciding, burst, typing);
+      await compose(message, where, startedAt, question, deciding, burst, typing, cleanup);
     } finally {
-      stopTyping?.();
+      for (const done of cleanup) done();
+      typing.stop();
     }
   }
 
-  async function compose(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst, typing: () => void): Promise<void> {
+  async function compose(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst, typing: Typing, cleanup: (() => void)[]): Promise<void> {
     const followed = deciding === "unprompted" ? true : undefined;
     const name = message.client.user.displayName;
     const say = linesFor(question);
@@ -778,8 +833,18 @@ export function createChat(options: ChatOptions) {
     const optedOut = noRoast(message.author.id, startedAt);
     const called = facts && where !== "dm" ? ruleFor(facts, question) : undefined;
     const usedRule = called && called.id !== burst.keywordRule && (optedOut || ruleUsed(called.id, message.author.id, startedAt)) ? called.id : undefined;
-    const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer }));
-    const context = seen.map((other) => sayIt(other, seen, named));
+    // The creator's own messages are marked, so the model knows when they're in the conversation (#155).
+    const byCreator = (id: string) => creatorId !== undefined && id === creatorId;
+    const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer, ...(byCreator(turn.speaker) ? { creator: true } : {}) }));
+    // Short ids the model quote-replies and reacts by, with Anthropic, whose tools take them (#155): never Discord's.
+    const targets = new Map<string, string>();
+    const refOf = (id: string) => {
+      if (config.provider !== "anthropic") return {};
+      const ref = `m${targets.size + 1}`;
+      targets.set(ref, id);
+      return { ref };
+    };
+    const context = seen.map((other) => ({ ...sayIt(other, seen, named), ...(other.self ? {} : refOf(other.id)), ...(!other.self && byCreator(other.author) ? { creator: true } : {}) }));
     const channels = options.channels?.();
     // A quiet channel gets short answers, and no emoji in place of an answer nobody asked for; a lively
     // one, joining in, an emoji rather than silence (#129).
@@ -804,6 +869,9 @@ export function createChat(options: ChatOptions) {
       asker: named(message.author.id),
       member,
       question,
+      ...refOf(message.id),
+      askerIsCreator: byCreator(message.author.id),
+      creatorId,
       english: isEnglish(question),
       images,
       repliedTo: repliedTo?.text,
@@ -818,9 +886,99 @@ export function createChat(options: ChatOptions) {
     // A teacher may teach rules; their facts are a member's like anyone's (#127 review).
     // Names a fact may not hold: everyone the chat sees here, and the members Discord has cached.
     const names = [...new Set([...[...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)].map(named), ...memberNames(message)])];
+    // The creator's mention survives cleaning; only a message of the model's own may tag them (#155).
+    const links = { ...allowedLinks(siteUrl, knowledge, site, channels), ...(creatorId ? { users: new Set([creatorId]) } : {}) };
+
+    // A chime-in takes its slot before it shows typing or reacts, and only if none came first in the
+    // channel meanwhile; a turn that then shows nothing gives the slot back (#119).
+    let giveBack: (() => void) | undefined;
+    let claimed: boolean | undefined;
+    const claim = () => {
+      if (claimed !== undefined) return claimed;
+      giveBack = deciding === "chime" ? chime.claim(message.channelId, now()) : () => undefined;
+      claimed = giveBack !== undefined;
+      if (!claimed) log.info("chat dropped a draft", { where, chime: true, why: "chimed" });
+      return claimed;
+    };
+    const signal = burst.controller.signal;
+    const delivery = createDelivery({
+      outlet: outletOf(message),
+      targets,
+      answering: message.id,
+      heardAt: startedAt,
+      current: () => !burst.superseded && !stopping.signal.aborted,
+      links,
+      lock: (waiting) => locks.acquire(conversation, waiting),
+      ready: (waiting) => settle(message, burst, startedAt, waiting),
+      claim,
+      noReactions: quiet && deciding ? QUIET_NO_REACTIONS : undefined,
+      // Never when joining in unasked, and not again soon where it just did (#155).
+      creator: creatorId
+        ? {
+            id: creatorId,
+            name: CREATOR.name,
+            may: () => deciding !== "chime" && (creatorTagged.get(conversation) ?? -Infinity) <= now() - CREATOR_TAG_COOLDOWN_MS,
+            tagged: () => creatorTagged.set(conversation, now()),
+          }
+        : undefined,
+      typing,
+      now,
+      wait,
+    });
+    // Once the turn is over, whatever happened: a chime-in that showed nothing gives its slot back, and the channel is let go.
+    cleanup.push(() => {
+      if (!delivery.acted()) giveBack?.();
+      delivery.close();
+    });
     const answering = {
-      signal: burst.controller.signal,
+      signal,
       remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id, teacher, at: countedAt(message) }, burst),
+      actions: delivery.actions,
+    };
+
+    /**
+     * Keeps what the turn delivered, and only that (#155): its messages as the exchange the next
+     * question sees, the note once something was said, and the counts. A turn that said nothing
+     * keeps nothing; its messages join the writer's next burst, as a draft's always did.
+     */
+    const commit = async (result: ModelAnswer | undefined, logged: Record<string, unknown>) => {
+      const { messages, reactions } = delivery.delivered();
+      if (reactions.length > 0) {
+        count(countedAt(message), { reactions: reactions.length });
+        log.info("chat reacted", { where, emoji: reactions.map((each) => each.emoji).join(""), followed, chime: deciding === "chime" || undefined, ...logged });
+      }
+      if (messages.length === 0) return;
+      const answer = messages.map((each) => each.text).join("\n\n");
+      count(countedAt(message), deciding === "chime" ? { chimeIns: 1 } : { answers: 1 });
+      if (messages.some((each) => each.pinged)) log.info("chat tagged its creator", { where });
+      try {
+        store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer }, HISTORY_TURNS);
+        // The facts the answer drew on start their 90 days again (#118).
+        if (facts) store.touchFacts(usedFacts(facts, `${question}\n${answer}`), startedAt);
+      } catch (error) {
+        // Answered all the same; the next question just won't see this one.
+        log.error("could not keep the chat's exchange", { error });
+      }
+      const noted = writable && result ? keepNote(message, where, result.note, kept?.note, kept !== undefined, startedAt, instruction === "forget-all") : false;
+      // Someone whose memory was off asked to be remembered: it's on now, and they're told how to see it (#100).
+      if (noted && !kept) await delivery.say(say.notedFirst, undefined, signal);
+      log.info("chat answered", {
+        where,
+        followed,
+        chime: deciding === "chime" || undefined,
+        images: images.length || undefined,
+        channelId: where === "dm" ? undefined : message.channelId,
+        ms: now() - startedAt,
+        messages: messages.length,
+        replies: messages.filter((each) => each.replyTo !== undefined && each.replyTo !== message.id).length || undefined,
+        finishReason: result?.finishReason,
+        promptTokens: result?.promptTokens,
+        cacheReadTokens: result?.cacheReadTokens,
+        answerTokens: result?.answerTokens,
+        model: result?.model,
+        thoughtTokens: result?.thoughtTokens,
+        ...logged,
+      });
     };
 
     let result: ModelAnswer;
@@ -829,6 +987,13 @@ export function createChat(options: ChatOptions) {
       count(countedAt(message), spent(result));
       lastModel = result.model ?? config.models[0];
     } catch (error) {
+      // What went out before it failed stays said, and kept, with no failure line after it (#155).
+      if (delivery.acted()) {
+        if (error instanceof ModelError) log.warn("the model stopped after acting", { where, followed, kind: error.kind, error });
+        else log.error("chat failed after acting", { where, followed, error });
+        await commit(undefined, { stopped: true });
+        return;
+      }
       // A later message of theirs took over: its answer covers this one.
       if (burst.superseded) return;
       if (!(error instanceof ModelError)) throw error;
@@ -836,16 +1001,17 @@ export function createChat(options: ChatOptions) {
       if (error.kind === "quota") {
         const until = budget.rest(error, now());
         log.warn("chat resting after a quota error", { until: new Date(until).toISOString(), daily: error.daily });
-        if (!followed) await reply(message, error.daily ? say.restingToday(name) : say.resting(name));
-      } else if (!followed) {
+        // Only someone who asked hears of it: never a message without a mention, joined in or not.
+        if (!deciding) await reply(message, error.daily ? say.restingToday(name) : say.resting(name));
+      } else if (!deciding) {
         // Overload and slowness pass in a minute or two; say so rather than that something broke.
         const text = error.kind === "blocked" ? say.blocked : error.kind === "unavailable" || error.kind === "timeout" ? say.overloaded : say.failed;
         await reply(message, text);
       }
       return;
     }
-    // A message for the bot always gets words (#108): an answer with none is asked once more, saying so.
-    if (!deciding && decide(result.text).kind !== "reply" && result.note === undefined && !burst.superseded) {
+    // A message for the bot gets words unless the model chose otherwise (#108, #155): an answer with nothing at all is asked once more, saying so.
+    if (!deciding && !delivery.acted() && !result.finished && decide(result.text).kind !== "reply" && result.note === undefined && !burst.superseded) {
       // The last turn as it was, its images included, with one line more.
       const last = request.turns.at(-1) ?? { role: "user" as const, text: "" };
       const again = { ...request, turns: [...request.turns.slice(0, -1), { ...last, text: `${last.text}\n(Pesan ini untukmu: balas dengan kata-kata, jangan diam dan jangan hanya emoji.)` }] };
@@ -856,82 +1022,80 @@ export function createChat(options: ChatOptions) {
         count(countedAt(message), spent(retried));
         result = { ...retried, requests: (retried.requests ?? 1) + (result.requests ?? 1) - 1 };
       } catch (error) {
-        if (burst.superseded) return;
+        if (burst.superseded && !delivery.acted()) return;
         if (!(error instanceof ModelError)) throw error;
         log.warn("the model did not answer", { where, kind: error.kind, status: error.status, error });
       }
     }
-    // The note's second round is a request too.
+    // A tool round is a request too.
     for (let extra = (result.requests ?? 1) - 1; extra > 0; extra--) budget.note(startedAt);
-    // In a channel the model decided first: a reply, an emoji, or silence, which is never posted.
     const usage = { model: result.model, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
-    // Only the model's words, or a line that says what was done with the note.
-    const forgetting = instruction === "forget" || instruction === "forget-all" || result.note === "";
-    const spoken = result.text || (result.note !== undefined && writable ? (forgetting ? say.forgot : say.noted) : "");
-    const read = decide(spoken);
-    // Words for a message for the bot, the fixed line if none came; for one triage judged is for it, words or an emoji, never silence.
-    // Joining in, silence is a choice too (#119).
-    const wave: Decision = quiet ? { kind: "silent", why: "empty" } : { kind: "react", emoji: "👋" };
-    const chosen: Decision = deciding === "chime" ? read : deciding ? (read.kind === "silent" ? wave : read) : read.kind === "reply" ? read : { kind: "reply", text: say.here };
-    const decision: Decision = quiet && deciding && chosen.kind === "react" ? { kind: "silent", why: "quiet" } : chosen;
-    if (burst.superseded) return;
-    if (deciding === "chime" && decision.kind === "silent") return act(message, where, decision, { chime: true, ...usage });
-    // A chime-in takes its slot before it shows typing or reacts, and only if none came first in the
-    // channel meanwhile; a draft dropped after gives the slot back.
-    let giveBack: (() => void) | undefined;
-    const claimed = () => {
-      if (deciding !== "chime") return true;
-      giveBack = chime.claim(message.channelId, now());
-      if (giveBack) return true;
-      log.info("chat dropped a draft", { where, chime: true, why: "chimed" });
-      return false;
-    };
-    if (decision.kind === "react" && !claimed()) return;
-    // An emoji goes at once; words wait until the writer has finished.
-    if (decision.kind !== "reply") return act(message, where, decision, { followed, ...usage });
+    // The model's own messages are the answer; text after them, or after finish_turn, is not for anyone (#155).
+    const logged = delivery.delivered().messages.length > 0 || burst.superseded ? { finished: result.finished } : await speak(result, usage);
+    await commit(result, logged ?? {});
 
-    // An answer cut by the token limit says so, rather than stop mid-sentence without a sign.
-    const raw = result.finishReason === "MAX_TOKENS" ? `${decision.text}…` : decision.text;
-    const cleaned = cleanAnswer(raw, allowedLinks(siteUrl, knowledge, site, channels));
-    // Nothing left after cleaning: an emoji for a message without a mention, the short refusal otherwise.
-    if (!cleaned && deciding === "chime") return act(message, where, { kind: "silent", why: "empty" }, { chime: true, ...usage });
-    if (!cleaned && followed) return act(message, where, wave.kind === "react" ? wave : { kind: "silent", why: "empty" }, { followed, why: "empty", ...usage });
-    const text = cleaned === WITHHELD ? say.withheld : (cleaned ?? say.blocked);
-    // Typing shows only once the words are certain to go out (#108, #119).
-    if (!claimed()) return;
-    typing();
-    if (!(await settle(message, burst, startedAt))) {
-      giveBack?.();
-      log.info("chat dropped a draft", { where, followed, why: "next message" });
-      return;
+    /**
+     * The model's plain text when it sent no message, as one message, or the fixed line: in a
+     * channel the model decided first, a reply, an emoji, or silence, which is never posted.
+     * Undefined when nothing was said.
+     */
+    async function speak(result: ModelAnswer, usage: Record<string, unknown>): Promise<Record<string, unknown> | undefined> {
+      // Only the model's words, or a line that says what was done with the note.
+      const forgetting = instruction === "forget" || instruction === "forget-all" || result.note === "";
+      const noteLine = result.note !== undefined && writable ? (forgetting ? say.forgot : say.noted) : "";
+      // The model's words even after finish_turn, when it sent no message (#155): one that writes its answer and then
+      // finishes still answers. Joining in unasked, words beside finish_turn are its own aside, never posted.
+      const spoken = (result.finished && deciding === "chime" ? "" : result.text) || noteLine;
+      const read = decide(spoken);
+      // Words for a message for the bot, the fixed line if none came; for one triage judged is for it, words or an emoji, never silence.
+      // Joining in, silence is a choice too (#119). Once the model reacted or finished, it chose already.
+      const wave: Decision = quiet ? { kind: "silent", why: "empty" } : { kind: "react", emoji: "👋" };
+      const chose = delivery.acted() || result.finished === true;
+      const chosen: Decision = chose
+        ? read.kind === "reply"
+          ? read
+          : { kind: "silent", why: "chosen" }
+        : deciding === "chime"
+          ? read
+          : deciding
+            ? read.kind === "silent"
+              ? wave
+              : read
+            : read.kind === "reply"
+              ? read
+              : { kind: "reply", text: say.here };
+      const decision: Decision = quiet && deciding && chosen.kind === "react" ? { kind: "silent", why: "quiet" } : chosen;
+      if (burst.superseded) return undefined;
+      if (decision.kind === "silent") {
+        if (!delivery.acted()) await act(message, where, decision, { followed, chime: deciding === "chime" || undefined, finished: result.finished, ...usage });
+        return undefined;
+      }
+      // An emoji goes at once; words wait until the writer has finished.
+      if (decision.kind === "react") {
+        const emoji = REACTIONS.find((each) => each === decision.emoji);
+        if (emoji) await delivery.actions.react({ emoji }, signal);
+        return { ...usage };
+      }
+      // An answer cut by the token limit says so, rather than stop mid-sentence without a sign.
+      const raw = result.finishReason === "MAX_TOKENS" ? `${decision.text}…` : decision.text;
+      const cleaned = cleanAnswer(raw, links);
+      // Nothing left after cleaning: an emoji for a message without a mention, the short refusal otherwise.
+      if (!cleaned && deciding === "chime") {
+        await act(message, where, { kind: "silent", why: "empty" }, { chime: true, ...usage });
+        return undefined;
+      }
+      if (!cleaned && followed) {
+        if (wave.kind === "react" && !delivery.acted()) await delivery.actions.react({ emoji: "👋" }, signal);
+        else await act(message, where, { kind: "silent", why: "empty" }, { followed, why: "empty", ...usage });
+        return { why: "empty", ...usage };
+      }
+      const text = cleaned === WITHHELD ? say.withheld : (cleaned ?? say.blocked);
+      if (!(await delivery.say(text, message.id, signal))) {
+        if (claimed !== false) log.info("chat dropped a draft", { where, followed, why: "next message" });
+        return undefined;
+      }
+      return { changed: text !== decision.text, untagged: "untagged" in decision ? decision.untagged : undefined };
     }
-    const noted = writable ? keepNote(message, where, result.note, kept?.note, kept !== undefined, startedAt, instruction === "forget-all") : false;
-    await reply(message, noted && !kept ? `${text}\n\n${say.notedFirst}` : text);
-    count(countedAt(message), deciding === "chime" ? { chimeIns: 1 } : { answers: 1 });
-    try {
-      store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer: text }, HISTORY_TURNS);
-      // The facts the answer drew on start their 90 days again (#118).
-      if (facts) store.touchFacts(usedFacts(facts, `${question}\n${text}`), startedAt);
-    } catch (error) {
-      // Answered all the same; the next question just won't see this one.
-      log.error("could not keep the chat's exchange", { error });
-    }
-    log.info("chat answered", {
-      where,
-      followed,
-      chime: deciding === "chime" || undefined,
-      images: images.length || undefined,
-      channelId: where === "dm" ? undefined : message.channelId,
-      ms: now() - startedAt,
-      finishReason: result.finishReason,
-      promptTokens: result.promptTokens,
-      cacheReadTokens: result.cacheReadTokens,
-      answerTokens: result.answerTokens,
-      model: result.model,
-      thoughtTokens: result.thoughtTokens,
-      changed: text !== decision.text,
-      untagged: "untagged" in decision ? decision.untagged : undefined,
-    });
   }
 
   /**
@@ -1113,6 +1277,7 @@ export function createChat(options: ChatOptions) {
       triages.sweep(at);
       chime.sweep(at);
       for (const [key, typedAt] of typed) if (typedAt < at - TYPING_KEPT_MS) typed.delete(key);
+      for (const [conversation, taggedAt] of creatorTagged) if (taggedAt <= at - CREATOR_TAG_COOLDOWN_MS) creatorTagged.delete(conversation);
       buffer.purge(at - MEMORY_MS);
       try {
         const deleted = store.purgeChatTurns(at - MEMORY_MS);
@@ -1171,6 +1336,7 @@ export function createChat(options: ChatOptions) {
             triages: config.triageDailyLimit > 0,
             provider: config.provider,
             limits: { perPerson: config.userDailyLimit, daily: config.dailyLimit },
+            creatorId,
             ...(keepsNotes && notesOpen ? { memory: { mode: "mati" as const, note: undefined, dm: false, tool: false } } : {}),
             facts,
             messages: fresh.map((seen) => ({ speaker: seen.self ? undefined : "", text: seen.text, at: seen.at })),
@@ -1227,6 +1393,19 @@ export function createChat(options: ChatOptions) {
 }
 
 export type Chat = ReturnType<typeof createChat>;
+
+/**
+ * No pings (#155): Discord sends a message notifying nobody but `users`, only ever the creator,
+ * whom delivery lets a message tag once a turn; and shows links without embeds.
+ */
+function pinging(users: readonly string[]) {
+  return { allowedMentions: { parse: [], users: [...users], repliedUser: false }, flags: MessageFlags.SuppressEmbeds } as const;
+}
+
+/** The id of a message discord.js says it posted. */
+function idOf(posted: unknown): string | undefined {
+  return typeof posted === "object" && posted !== null && "id" in posted && typeof posted.id === "string" ? posted.id : undefined;
+}
 
 /** A seen message as the model may see it: by display name, with the time and whom it answers. */
 function sayIt(seen: Seen, all: readonly Seen[], named: (id: string) => string): Said {

@@ -294,7 +294,7 @@ describe("buildRequest", () => {
     expect(cached).toContain("CHANNEL DISCORD, channel publik di server GDGoC IPB yang bisa dilihat semua member:\n<channel>\n- #general, id 1570045531567300643 (teks, kategori NGOBROL): kenalan dan ‹b›ngobrol‹/b› santai\n</channel>");
     expect(cached).toContain("Untuk menunjuk channel, tulis <#id> dengan id channel itu dari bagian CHANNEL DISCORD");
     expect(cached).toContain("kalau ditanya channel yang tidak ada di daftar, misalnya channel pengurus, bilang kamu hanya tahu channel publik");
-    expect(cached).toContain("Jangan pernah menulis @everyone, @here, atau mention orang atau role.");
+    expect(cached).toContain('Jangan pernah menulis @everyone, @here, atau mention orang atau role, juga saat mengutip atau menolak permintaan untuk menulisnya: sebut saja "mention massal".');
     const without = buildRequest(INPUT).system;
     expect(without).toContain("Jangan menulis mention channel.");
     expect(without).not.toContain("CHANNEL DISCORD");
@@ -365,6 +365,93 @@ describe("buildRequest", () => {
   it("says when the site's data is missing, rather than leave the model to guess", () => {
     const { system } = buildRequest({ ...INPUT, site: undefined });
     expect(system).toContain("<data_situs>\nData situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke https://www.example.com/program.\n</data_situs>");
+  });
+});
+
+describe("the model's own messages (#155)", () => {
+  const anthropic: PromptInput = { ...INPUT, provider: "anthropic" };
+  const cachedPart = (request: ReturnType<typeof buildRequest>) => request.system.slice(0, request.stable);
+
+  it("teaches the tools to Anthropic only, in the cached instructions", () => {
+    const tooled = buildRequest(anthropic);
+    expect(cachedPart(tooled)).toContain("Cara mengirim:");
+    for (const rule of ["send_message", "reply_to", "react", "finish_turn", "satu sampai tiga pesan pendek", '"semoga membantu"', "turn_superseded"]) expect(cachedPart(tooled)).toContain(rule);
+    for (const provider of ["gemini", "openrouter"] as const) expect(buildRequest({ ...INPUT, provider }).system).not.toContain("Cara mengirim:");
+  });
+
+  it("lists what it can do from the registry, only the tools this request offers, with no id or key", () => {
+    const plain = buildRequest(anthropic).system;
+    expect(plain).toContain("Yang bisa kamu lakukan di Discord");
+    expect(plain).toContain("mengirim pesan di channel, thread, atau DM");
+    expect(plain).toContain(`memberi reaksi emoji (${REACTIONS.join(" ")})`);
+    expect(plain).toContain("memilih diam");
+    expect(plain).not.toContain("menyimpan satu catatan singkat");
+    expect(plain).not.toContain("menyimpan fakta tentang komunitas");
+    const full = buildRequest({ ...anthropic, memory: { mode: "manual", note: undefined, dm: false, tool: true }, community: { facts: [], tool: true } }).system;
+    expect(full).toContain("menyimpan satu catatan singkat tentang orang yang bertanya");
+    expect(full).toContain("menyimpan fakta tentang komunitas server ini");
+    expect(full).toContain("Jangan pernah menyebut id pesan, id Discord, atau kunci dan token apa pun.");
+    expect(buildRequest(INPUT).system).not.toContain("Yang bisa kamu lakukan di Discord");
+  });
+
+  it("asks for every answer through send_message, each question in its own message, never quoting a mass mention, and no apology to a tease", () => {
+    const system = buildRequest({ ...INPUT, provider: "anthropic" }).system;
+    expect(system).toContain("Jangan menulis jawaban sebagai teks biasa, juga setelah update_note atau update_memory: tulis di send_message.");
+    expect(system).toContain("Pesan yang berisi dua pertanyaan atau lebih dijawab satu per satu, masing-masing di pesannya sendiri.");
+    expect(system).toContain("juga saat mengutip atau menolak permintaan untuk menulisnya");
+    expect(system).toContain("diledek lambat atau malas dibalas candaan, bukan permintaan maaf");
+  });
+
+  it("decides with the tools rather than a first line, joining in or answering unasked", () => {
+    const chime = buildRequest({ ...anthropic, decides: "chime", lively: true });
+    expect(chime.system).toContain("- finish_turn saja, kalau ternyata lebih baik tidak ikut");
+    expect(chime.system).not.toContain("Tulis baris pertama persis");
+    expect(chime.turns.at(-1)?.text).toMatch(/\(Channel ini diatur ramai: kalau ragu antara react dan finish_turn, pilih react\.\)\n\(Tanggapi dengan send_message, react, atau finish_turn saja\.\)$/);
+    const unprompted = buildRequest({ ...anthropic, decides: "unprompted" });
+    expect(unprompted.system).toContain("kirim pesan dengan send_message, atau cukup react");
+    expect(unprompted.turns.at(-1)?.text).toMatch(/\(Tanggapi dengan send_message atau react\.\)$/);
+    // Without tools, the first line still decides.
+    expect(buildRequest({ ...INPUT, decides: "chime" }).turns.at(-1)?.text).toMatch(/\(Baris pertama jawabanmu: \[balas\], \[reaksi\], atau \[diam\]\.\)$/);
+  });
+
+  it("shows each message's short id, never Discord's, when it has one", () => {
+    const request = buildRequest({ ...anthropic, ref: "m2", context: [{ speaker: "Rina", text: "deploy pakai Vercel aja", at: SERVER_TIME, ref: "m1" }] });
+    const last = request.turns.at(-1)?.text ?? "";
+    expect(last).toContain('<pesan id="m1" dari="Rina" jam=');
+    expect(last).toContain('<pesan id="m2" dari="Orang 1" sekarang="ya">');
+  });
+});
+
+describe("who made Gogo (#155)", () => {
+  const ID = "689108865857355930";
+
+  it("names its creator for every provider, and says when it may tag them only with tools and an id", () => {
+    for (const provider of ["gemini", "openrouter", "anthropic"] as const) {
+      const system = buildRequest({ ...INPUT, provider }).system;
+      expect(system).toContain("Kamu dibuat dan diurus oleh Aldio, Web Tech di GDGoC IPB.");
+      expect(system).not.toContain("Kamu boleh menandai");
+      expect(system).toContain('sebut saja "mention massal".');
+    }
+    const tagging = buildRequest({ ...INPUT, provider: "anthropic", creatorId: ID });
+    const cached = tagging.system.slice(0, tagging.stable);
+    expect(cached).toContain(`Kamu boleh menandai Aldio dengan menulis <@${ID}> di pesanmu, paling banyak sekali`);
+    expect(cached).toContain("Jangan menandainya saat kamu ikut nimbrung tanpa dipanggil");
+    expect(cached).toContain('sebut saja "mention massal". Satu-satunya pengecualian: menandai Aldio seperti di bagian "Tentang dirimu".');
+    expect(buildRequest({ ...INPUT, provider: "gemini", creatorId: ID }).system).not.toContain(ID);
+  });
+
+  it("marks the creator's own messages, and never anyone else's", () => {
+    const request = buildRequest({
+      ...INPUT,
+      history: [{ speaker: "Aldio", question: "tes", answer: "Oke.", creator: true }],
+      context: [{ speaker: "Aldio", text: "halo", at: SERVER_TIME, creator: true }, { speaker: "Rina", text: "hai", at: SERVER_TIME }],
+      askerIsCreator: false,
+    });
+    expect(request.turns[0]?.text).toBe('<pesan dari="Aldio" pembuat="ya">\ntes\n</pesan>');
+    const last = request.turns.at(-1)?.text ?? "";
+    expect(last).toContain('<pesan dari="Aldio" pembuat="ya" jam=');
+    expect(last).toContain('<pesan dari="Rina" jam=');
+    expect(last).toContain('<pesan dari="Orang 1" sekarang="ya">');
   });
 });
 

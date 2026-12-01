@@ -11,13 +11,16 @@ const open = () => new AbortController().signal;
 /** A delivery on a fake channel whose clock moves only when it waits; typing runs at 30 characters a second. */
 function setup(overrides: Partial<DeliveryOptions> = {}) {
   const sent: { content: string; replyTo: string | undefined }[] = [];
+  /** Whom each message may ping, in order. */
+  const pinged: (readonly string[])[] = [];
   const reacted: { messageId: string; emoji: string }[] = [];
   const waits: number[] = [];
   let clock = HEARD;
   let standing = true;
   const outlet: Outlet = {
-    send: vi.fn(async (content: string, replyTo: string | undefined) => {
+    send: vi.fn(async (content: string, replyTo: string | undefined, pings: readonly string[] = []) => {
       sent.push({ content, replyTo });
+      pinged.push(pings);
       return `90000000000000000${sent.length}`;
     }),
     react: vi.fn(async (messageId: string, emoji: string) => {
@@ -46,7 +49,7 @@ function setup(overrides: Partial<DeliveryOptions> = {}) {
     random: () => 0,
     ...overrides,
   });
-  return { delivery, actions: delivery.actions, outlet, sent, reacted, waits, typing, supersede: () => (standing = false), later: (ms: number) => (clock += ms) };
+  return { delivery, actions: delivery.actions, outlet, sent, pinged, reacted, waits, typing, supersede: () => (standing = false), later: (ms: number) => (clock += ms) };
 }
 
 describe("createDelivery", () => {
@@ -202,6 +205,56 @@ describe("createDelivery", () => {
     expect(sent).toEqual([{ content: "Iya, aku di sini.", replyTo: "800000000000000002" }]);
     expect(delivery.actions.finish()).toEqual({ content: DELIVERY_TEXT.finished, end: true });
     expect(delivery.acted()).toBe(true);
+  });
+});
+
+describe("the creator's one ping (#155)", () => {
+  const CREATOR_ID = "689108865857355930";
+  const creator = (pings = true) => ({ id: CREATOR_ID, name: "Aldio", may: () => pings });
+
+  it("tags the creator once a turn, keeps every other mention inert, and names them after", async () => {
+    const { actions, sent, pinged } = setup({ creator: creator() });
+    expect(await actions.send({ content: "Lapor ke <@!689108865857355930> ya, bukan <@555555555555555555>." }, open())).toEqual({ content: DELIVERY_TEXT.sent });
+    const again = await actions.send({ content: "Sekali lagi <@689108865857355930> <@689108865857355930>" }, open());
+    expect(again).toEqual({ content: DELIVERY_TEXT.untagged("Aldio") });
+    expect(sent.map((each) => each.content)).toEqual(["Lapor ke <@689108865857355930> ya, bukan.", "Sekali lagi Aldio Aldio"]);
+    expect(pinged).toEqual([[CREATOR_ID], []]);
+  });
+
+  it("only names them where the turn may not tag, as joining in, and in code's own lines", async () => {
+    const chime = setup({ creator: creator(false) });
+    await chime.actions.send({ content: "Coba tanya <@689108865857355930>." }, open());
+    expect([chime.sent[0]?.content, chime.pinged[0]]).toEqual(["Coba tanya Aldio.", []]);
+    const plain = setup({ creator: creator() });
+    await plain.delivery.say("Coba tanya <@689108865857355930>.", undefined, open());
+    expect([plain.sent[0]?.content, plain.pinged[0]]).toEqual(["Coba tanya Aldio.", []]);
+  });
+
+  it("pings no one at all without a creator, their mention removed like any other", async () => {
+    const { actions, sent, pinged } = setup();
+    await actions.send({ content: "Coba tanya <@689108865857355930> ya." }, open());
+    expect([sent[0]?.content, pinged[0]]).toEqual(["Coba tanya ya.", []]);
+  });
+
+  it("answers a repeat with its first result, tagged or not, and asks whether it may as each message goes out", async () => {
+    let may = true;
+    const tagged = vi.fn();
+    const { actions, sent, pinged } = setup({ creator: { id: CREATOR_ID, name: "Aldio", may: () => may, tagged } });
+    const first = await actions.send({ content: "Halo <@689108865857355930>" }, open());
+    expect(await actions.send({ content: "Halo <@689108865857355930>" }, open())).toBe(first);
+    expect(tagged).toHaveBeenCalledOnce();
+    may = false;
+    const quiet = setup({ creator: { id: CREATOR_ID, name: "Aldio", may: () => may } });
+    await quiet.actions.send({ content: "Halo <@689108865857355930>" }, open());
+    expect([sent, pinged, quiet.pinged]).toEqual([[{ content: "Halo <@689108865857355930>", replyTo: undefined }], [[CREATOR_ID]], [[]]]);
+  });
+
+  it("tags again only once a message that tagged went out", async () => {
+    const { actions, outlet, pinged } = setup({ creator: creator() });
+    vi.mocked(outlet.send).mockRejectedValueOnce(new Error("Missing Permissions"));
+    await actions.send({ content: "Halo <@689108865857355930>" }, open());
+    await actions.send({ content: "Halo lagi <@689108865857355930>" }, open());
+    expect(pinged.at(-1)).toEqual([CREATOR_ID]);
   });
 });
 

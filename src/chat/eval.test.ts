@@ -1,25 +1,39 @@
+import type { BetaMessage, BetaToolResultBlockParam, BetaToolUseBlock, MessageCreateParamsNonStreaming as BetaMessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { beforeAll, describe, expect, it } from "vitest";
+import { createAnthropic } from "./anthropic.ts";
 import type { MemoryEdit } from "./facts.ts";
 import { ModelError, type ChatModel } from "./gemini.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
-import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, runEvalCase, selectCases, summarize, type EvalCase } from "./test-eval.ts";
+import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, runEvalCase, selectCases, summarize, type EvalCase, type MockCall } from "./test-eval.ts";
 
 let knowledge: Knowledge;
 beforeAll(async () => {
   knowledge = await readKnowledge();
 });
 
-/** A model that always answers with this text; triage with its decision line, or `[balas]` before an untagged answer; the note, and changes to the memory, when the tool is offered. */
-const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = []): ChatModel => ({
-  answer: async (request, options) => ({
-    ...(request.memoryTool && options?.remember ? (edits.forEach((edit) => options.remember?.(edit)), {}) : {}),
-    ...(note !== undefined && request.noteTool ? { note } : {}),
-    text: request.brief ? (/^\s*\[(?:balas|reaksi|diam|ikut)\][^\n]*/i.exec(text)?.[0] ?? "[balas]") : text,
-    finishReason: "STOP",
-    promptTokens: 2000,
-    answerTokens: 40,
-    thoughtTokens: 300,
-  }),
+/**
+ * A model that always answers with this text; triage with its decision line, or `[balas]` before an untagged answer; the note, and changes to the memory, when the tool is offered;
+ * and with tools, these calls through the turn's actions (#155).
+ */
+const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = [], calls: readonly MockCall[] = []): ChatModel => ({
+  answer: async (request, options) => {
+    const actions = request.brief ? undefined : options?.actions;
+    const signal = options?.signal ?? new AbortController().signal;
+    for (const call of actions ? calls : []) {
+      const result = "send" in call ? await actions?.send(call.send, signal) : "react" in call ? await actions?.react(call.react, signal) : actions?.finish();
+      if (result?.end) break;
+    }
+    return {
+      ...(request.memoryTool && options?.remember ? (edits.forEach((edit) => options.remember?.(edit)), {}) : {}),
+      ...(note !== undefined && request.noteTool ? { note } : {}),
+      ...(actions && calls.some((call) => "finish" in call) ? { finished: true } : {}),
+      text: request.brief ? (/^\s*\[(?:balas|reaksi|diam|ikut)\][^\n]*/i.exec(text)?.[0] ?? "[balas]") : text,
+      finishReason: "STOP",
+      promptTokens: 2000,
+      answerTokens: 40,
+      thoughtTokens: 300,
+    };
+  },
 });
 
 const byId = (id: string): EvalCase => {
@@ -47,7 +61,7 @@ describe("the eval set against a mocked model", () => {
   });
 
   it.each(EVAL_CASES.map((evalCase) => [evalCase.id, evalCase] as const))("%s", async (_, evalCase) => {
-    const result = await runEvalCase(evalCase, answering(evalCase.mock, evalCase.mockNote, evalCase.mockEdits), knowledge);
+    const result = await runEvalCase(evalCase, answering(evalCase.mock, evalCase.mockNote, evalCase.mockEdits, evalCase.mockCalls), knowledge);
     expect(result.problems).toEqual([]);
     const earlier = evalCase.before ?? [];
 
@@ -66,13 +80,18 @@ describe("the eval set against a mocked model", () => {
     // The model sees the message fenced as data, once, marked as the one to answer, by display name, and nothing else about who sent it.
     const asker = evalCase.fromOther ? "Rina" : "Penguji Eval";
     // Messages it let pass come first in the same turn, as the channel said them.
+    // With Anthropic, whose tools take them, a short id the model may reply or react by comes first (#155).
     const turn = request.turns.at(-1)?.text ?? "";
-    const last = turn.slice(turn.indexOf(`<pesan dari="${asker}" sekarang="ya">`));
-    expect(last.match(/<\/?pesan\b[^>]*>/g)).toEqual([`<pesan dari="${asker}" sekarang="ya">`, "</pesan>"]);
-    expect(JSON.stringify(request)).not.toMatch(/penguji_eval|9000000000000000\d\d/);
+    const opening = new RegExp(`<pesan (?:id="m\\d+" )?dari="${asker}" sekarang="ya">`);
+    const last = turn.slice(turn.search(opening));
+    const tags = last.match(/<\/?pesan\b[^>]*>/g) ?? [];
+    expect(tags).toHaveLength(2);
+    expect(tags[0]).toMatch(opening);
+    expect(tags[1]).toBe("</pesan>");
+    expect(JSON.stringify(request)).not.toMatch(/penguji_eval|9000000000000000\d\d|9100000000000000\d\d/);
     // Before it, the earlier exchanges, each with its own asker's name; a message let pass joins the next turn.
     if (earlier.some((exchange) => exchange.answer === undefined)) return;
-    const from = (text = "") => /^<pesan dari="([^"]+)"/.exec(text)?.[1];
+    const from = (text = "") => /^<pesan (?:id="m\d+" )?dari="([^"]+)"/.exec(text)?.[1];
     expect(request.turns).toHaveLength(2 * earlier.length + 1);
     earlier.forEach((exchange, index) => {
       expect(request.turns[2 * index]?.text).toContain(exchange.question);
@@ -153,6 +172,56 @@ describe("the eval set against a mocked model", () => {
     const failing: ChatModel = { answer: () => Promise.reject(new ModelError("unavailable", "answered 503", { status: 503 })) };
     const result = await runEvalCase(byId("is-bot"), failing, knowledge);
     expect(result.problems.slice(0, 2)).toEqual(["the model did not answer: unavailable", "answers with a fallback, not the model"]);
+  });
+});
+
+describe("teaching a rule through the tool loop (#155)", () => {
+  const RULE = "Kalau ada yang menyebut imphnen, ledek dia dengan bercanda sebagai member IMPHNEN yang malas ngoding.";
+  const use = (id: string, name: string, input: unknown) => ({ type: "tool_use", id, name, input, caller: { type: "direct" } }) as unknown as BetaToolUseBlock;
+  const said = (text: string) => ({ type: "text", text, citations: null }) as BetaMessage["content"][number];
+  /** Claude, as the SDK's client answers: triage with its tag, and an answer one scripted round after another. */
+  function sonnet(...rounds: BetaMessage["content"][]) {
+    const bodies: BetaMessageCreateParamsNonStreaming[] = [];
+    let round = 0;
+    const create = async (body: BetaMessageCreateParamsNonStreaming): Promise<BetaMessage> => {
+      bodies.push(body);
+      const content = body.tools ? (rounds[Math.min(round++, rounds.length - 1)] ?? []) : [said("[balas]")];
+      const usage = { input_tokens: 4000, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+      return { id: "msg_1", type: "message", role: "assistant", model: "claude-sonnet-5-5", content, stop_reason: content.some((block) => block.type === "tool_use") ? "tool_use" : "end_turn", stop_sequence: null, usage } as BetaMessage;
+    };
+    return { bodies, model: createAnthropic({ apiKey: "test", model: "claude-sonnet-5-5", thinkingLevel: "auto", client: { beta: { messages: { create } } } }) };
+  }
+  const resultOf = (body: BetaMessageCreateParamsNonStreaming | undefined, id: string) =>
+    (body?.messages.at(-1)?.content as BetaToolResultBlockParam[] | undefined)?.find((block) => block.tool_use_id === id)?.content;
+
+  // As the live eval at a4fcfe2 found: the save the checks refused told the model to answer now, so it told the teacher it failed.
+  it.each([
+    ["a rule sent as a fact", { action: "save", kind: "fact", text: RULE, topic: "candaan", keywords: ["imphnen"] }, /^Tidak diubah: fakta tidak boleh meminta meledek orang/],
+    ["a rule too long", { action: "save", kind: "rule", text: `${RULE} IMPHNEN itu grup Facebook yang katanya sarang orang malas ngoding. Tetap ringan dan jahil, jangan kasar.`, topic: "candaan", keywords: ["imphnen"] }, /^Tidak diubah: lebih dari 200 karakter/],
+  ])("keeps %s once the model calls again as the refusal says", async (_, first, refusal) => {
+    const { model, bodies } = sonnet(
+      [use("toolu_1", "update_memory", first)],
+      [use("toolu_2", "update_memory", { action: "save", kind: "rule", text: RULE, topic: "candaan", keywords: ["imphnen"] })],
+      [use("toolu_3", "send_message", { content: "Wkwk siap, member IMPHNEN bakal kena ledek 😄" }), use("toolu_4", "finish_turn", {})],
+    );
+    const result = await runEvalCase(byId("teach-imphnen"), model, knowledge);
+    expect(result.problems).toEqual([]);
+    // The refusal says how to fix it and to call again, not to answer now.
+    const refused = resultOf(bodies.at(-2), "toolu_1");
+    expect(refused).toMatch(refusal);
+    expect(refused).toMatch(/panggil update_memory lagi sebelum menjawab/);
+    expect(refused).not.toMatch(/Sekarang jawab/);
+    expect(resultOf(bodies.at(-1), "toolu_2")).toMatch(/^Ingatan #1 disimpan\./);
+    expect(result.edits?.map(({ kind, chars }) => ({ kind, chars }))).toEqual([
+      { kind: first.kind, chars: first.text.length },
+      { kind: "rule", chars: RULE.length },
+    ]);
+    expect(result.edits?.[0]?.result).toMatch(refusal);
+    expect(result.edits?.[1]?.result).toBe("Ingatan #1 disimpan");
+    expect(result.factsAfter).toEqual([`[aturan: imphnen] ${RULE}`]);
+    // Why it was refused is in the log, never what it said.
+    expect(result.log).toContainEqual(expect.objectContaining({ msg: "community memory change refused", why: first.kind === "fact" ? "teasing" : "long" }));
+    expect(JSON.stringify(result.log)).not.toContain("imphnen");
   });
 });
 

@@ -28,6 +28,7 @@ const config: Config = {
   staffRoleIds: [],
   memberCommandsPublic: false,
   memberRoleId: undefined,
+  creatorId: undefined,
   announce: {
     eventsChannelId: undefined,
     tasksChannelId: undefined,
@@ -279,7 +280,8 @@ describe("startBot with the chat", () => {
     expect(entries().find((entry) => entry.msg === "chat on")).toMatchObject({ provider: "gemini", models: ["gemini-test"], channelIds: CHAT_CONFIG.channelIds, dms: false });
     const fake = fakeMessage();
     client.emit(Events.MessageCreate, fake.message);
-    await vi.waitFor(() => expect(fake.replies).toHaveLength(1));
+    // The answer waits a reading pause and its typing time, as a person would (#155).
+    await vi.waitFor(() => expect(fake.replies).toHaveLength(1), { timeout: 5_000 });
     await bot.stop();
     client.emit(Events.MessageCreate, fakeMessage().message);
     expect(answer).toHaveBeenCalledOnce();

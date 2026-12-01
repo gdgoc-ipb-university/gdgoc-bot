@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { REACTIONS } from "./prompt.ts";
-import { FINISH_TOOL, REACT_TOOL, SEND_TOOL, malformed, reactInput, sendInput } from "./tools.ts";
+import { MEMORY_TOOL, REACT_TOOL, TOOL_SPECS, malformed, reactInput, sendInput } from "./tools.ts";
 
 describe("the tools' schemas", () => {
   it("are strict: closed objects whose required fields they all know", () => {
-    for (const tool of [SEND_TOOL, REACT_TOOL, FINISH_TOOL]) {
+    for (const tool of TOOL_SPECS) {
       expect(tool.input_schema.additionalProperties).toBe(false);
       for (const field of tool.input_schema.required) expect(tool.input_schema.properties).toHaveProperty(field);
       expect(tool.description).not.toMatch(/\d{8,}/);
     }
+  });
+
+  it("ask a memory change for its kind and text, its kind first: a strict call may leave out the rest (#155)", () => {
+    expect(MEMORY_TOOL.input_schema.required).toEqual(["action", "kind", "text"]);
+    expect(Object.keys(MEMORY_TOOL.input_schema.properties).slice(0, 3)).toEqual(["action", "kind", "text"]);
   });
 
   it("offer only the bot's reactions", () => {

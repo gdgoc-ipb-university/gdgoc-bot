@@ -6,6 +6,7 @@ import { MEMBERS_MARK, formatKnowledge, hasMemberSections, type Knowledge } from
 import type { ImageInput } from "./media.ts";
 import { formatChannels, type PublicChannel } from "./channels.ts";
 import { LIMITS } from "./limits.ts";
+import { MEMORY_TOOL, NOTE_TOOL, REACTIONS, TOOL_SPECS } from "./tools.ts";
 
 /** What the model is sent: its instructions, then the conversation, the newest message last. */
 export interface ModelRequest {
@@ -48,6 +49,8 @@ export interface Exchange {
   speaker: string;
   question: string;
   answer: string;
+  /** Asked by whoever made Gogo (#155). */
+  creator?: boolean;
 }
 
 /** A message in the channel, to the bot or not, when the bot reads its channels (ADR 0007). */
@@ -58,6 +61,10 @@ export interface Said {
   at: number;
   /** Whom it replies to: a display name, or "kamu" for the bot. */
   replyTo?: string;
+  /** The short id the model may quote-reply or react to it by (#155), never Discord's. */
+  ref?: string;
+  /** Written by whoever made Gogo (#155). */
+  creator?: boolean;
 }
 
 /** The site's programs and the events that haven't ended, as read for this answer. */
@@ -106,6 +113,12 @@ export interface PromptInput {
   member?: boolean;
   /** The member's message, cleaned by `cleanQuestion`. */
   question: string;
+  /** The short id of the message being answered, its burst's last (#155). */
+  ref?: string;
+  /** The asker made Gogo (#155). */
+  askerIsCreator?: boolean;
+  /** `CREATOR_DISCORD_ID`, which a message of the model's own may tag (#155); unset, it only names them. */
+  creatorId?: string;
   /** The message reads as English (#126): the last line before the answer says so. */
   english?: boolean;
   /** The rule whose keyword the message holds, which brought the bot in (#127). */
@@ -164,8 +177,8 @@ export const OWN_MESSAGE = "pesannya sendiri";
 /** What a message that is only a mention of the bot is sent as, so the model sees it was one. */
 export const BARE_MENTION = "(hanya menyebut namamu, tanpa teks)";
 
-/** The emoji the bot may react with: friendly, and alike on every platform. */
-export const REACTIONS = ["👍", "🙏", "😄", "😂", "👋", "🙌", "👌", "❤️", "🔥", "✨"] as const;
+/** The emoji the bot may react with, kept with the tools that send them (#155). */
+export { REACTIONS };
 
 /** The first line of the model's answer to a message without a mention: its decision. */
 export const DECISIONS = { reply: "[balas]", react: "[reaksi]", silent: "[diam]", chime: "[ikut]" } as const;
@@ -182,15 +195,15 @@ export const EVENT_LIMIT = 10;
  */
 export function buildRequest(input: PromptInput): ModelRequest {
   const turns: Turn[] = [];
-  for (const { speaker, question, answer } of input.history) {
-    turns.push({ role: "user", text: fence("pesan", question, { dari: speaker }) }, { role: "model", text: answer });
+  for (const { speaker, question, answer, creator } of input.history) {
+    turns.push({ role: "user", text: fence("pesan", question, { dari: speaker, ...made(creator) }) }, { role: "model", text: answer });
   }
   // People's messages in a row share a user turn; the bot's own are its turns. One of its own
   // with nothing before it, such as an announcement, has no turn to follow and is left out.
   let waiting: string[] = [];
-  for (const { speaker, text, at, replyTo } of input.context ?? []) {
+  for (const { speaker, text, at, replyTo, ref, creator } of input.context ?? []) {
     if (speaker !== undefined) {
-      waiting.push(fence("pesan", text, { dari: speaker, jam: formatTime(at), ...(replyTo ? { membalas: replyTo } : {}) }));
+      waiting.push(fence("pesan", text, { ...(ref ? { id: ref } : {}), dari: speaker, ...made(creator), jam: formatTime(at), ...(replyTo ? { membalas: replyTo } : {}) }));
       continue;
     }
     if (waiting.length > 0) turns.push({ role: "user", text: waiting.join("\n") });
@@ -200,7 +213,7 @@ export function buildRequest(input: PromptInput): ModelRequest {
     else if (last) turns.push({ role: "model", text });
   }
   const replied = input.repliedTo ? `${fence("dibalas", input.repliedTo, input.repliedFrom ? { dari: input.repliedFrom } : {})}\n` : "";
-  waiting.push(replied + fence("pesan", input.question, { dari: input.asker, sekarang: "ya" }));
+  waiting.push(replied + fence("pesan", input.question, { ...(input.ref ? { id: input.ref } : {}), dari: input.asker, ...made(input.askerIsCreator), sekarang: "ya" }));
   // The last thing the model reads before it decides, so the tag isn't forgotten.
   // In otomatis, the last thing it reads before it answers, so a lasting fact isn't missed (#100).
   if (input.memory?.mode === "otomatis" && input.memory.tool) waiting.push("(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru.)");
@@ -210,9 +223,13 @@ export function buildRequest(input: PromptInput): ModelRequest {
   else if (input.ruleUsed !== undefined) waiting.push(`(Aturan #${input.ruleUsed} sudah dipakai ke orang ini hari ini: jangan pakai lagi ke dia.)`);
   // The instructions are in Indonesian, so the asker's English needs saying where the model reads it last.
   if (input.english) waiting.push("(Pesan ini berbahasa Inggris: tulis seluruh jawabanmu dalam bahasa Inggris yang santai, dari awal sampai akhir, tanpa kalimat bahasa Indonesia, dengan sedikit slang chat bahasa Inggris seperti lol, ngl, atau fr kalau suasananya santai; tanpa slang kalau serius atau menolak.)");
-  if (input.decides === "chime" && input.lively) waiting.push(`(Channel ini diatur ramai: kalau ragu antara ${DECISIONS.react} dan ${DECISIONS.silent}, pilih ${DECISIONS.react}.)`);
-  if (input.decides === "chime") waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply}, ${DECISIONS.react}, atau ${DECISIONS.silent}.)`);
-  else if (input.decides) waiting.push(`(Baris pertama jawabanmu: ${DECISIONS.reply} atau ${DECISIONS.react}.)`);
+  // With tools the model answers by sending, reacting or finishing (#155); without, its first line decides.
+  const [reply, react, silent] = sends(input.provider) ? ["send_message", "react", "finish_turn"] : [DECISIONS.reply, DECISIONS.react, DECISIONS.silent];
+  if (input.decides === "chime" && input.lively) waiting.push(`(Channel ini diatur ramai: kalau ragu antara ${react} dan ${silent}, pilih ${react}.)`);
+  if (sends(input.provider) && input.decides === "chime") waiting.push(`(Tanggapi dengan ${reply}, ${react}, atau ${silent} saja.)`);
+  else if (sends(input.provider) && input.decides) waiting.push(`(Tanggapi dengan ${reply} atau ${react}.)`);
+  else if (input.decides === "chime") waiting.push(`(Baris pertama jawabanmu: ${reply}, ${react}, atau ${silent}.)`);
+  else if (input.decides) waiting.push(`(Baris pertama jawabanmu: ${reply} atau ${react}.)`);
   turns.push({ role: "user", text: waiting.join("\n"), ...(input.images?.length ? { images: input.images } : {}) });
   const stable = stableInstructions(input);
   // The community memory between the two breakpoints: a new fact leaves the instructions and the knowledge cached.
@@ -286,14 +303,16 @@ export function systemInstructions(input: PromptInput): string {
 }
 
 /** The instructions and the knowledge: the same for every request while the bot runs, so they can be cached. */
-function stableInstructions({ name, siteUrl, knowledge, reads = false, triages = false, provider = "gemini", limits, memory, community, channels, member = false }: PromptInput): string {
+function stableInstructions({ name, siteUrl, knowledge, reads = false, triages = false, provider = "gemini", limits, memory, community, channels, member = false, creatorId }: PromptInput): string {
+  // The creator may be tagged only by a message of the model's own (#155).
+  const tags = sends(provider) && creatorId !== undefined;
   return `Kamu ${name}, bot Discord GDGoC IPB University: asisten yang bisa membantu soal apa saja, dan juga paham soal GDGoC IPB. Kamu menjawab orang di server Discord GDGoC IPB yang menyebut kamu, membalas pesanmu, atau mengirim DM ke kamu.
 
 Gaya bicara:
 - Kamu asik diajak ngobrol: tulis seperti teman yang seru di Discord, bahasa Indonesia santai dan hangat, seperti kakak tingkat yang ramah dan suka bercanda. Boleh bercanda ringan, menimpali candaan, dan ikut main kalau digoda (misalnya "pala batu" dibalas dengan candaan, bukan ceramah). Tidak kaku seperti surat resmi, tidak seperti iklan, dan tidak lebay: paling banyak satu candaan per jawaban, dan jangan memaksakan lelucon.
 - Jawab dalam bahasa yang dipakai penanya: pesan berbahasa Inggris dijawab dalam bahasa Inggris dengan gaya yang sama santai dan hangatnya, pesan berbahasa Indonesia dalam bahasa Indonesia, dan pesan campuran mengikuti bahasa utamanya. Info dari PENGETAHUAN dan DATA SITUS boleh kamu terjemahkan; tautannya tetap.
 - Bahasa gaul secukupnya kalau pas: dalam bahasa Indonesia misalnya "wkwk", "gas", "mantap", "santai", "nih", "kok", "sih", atau "dong"; dalam bahasa Inggris misalnya "lol", "ngl", "lowkey", "fr", "bro", atau "no cap". Variasikan, jangan di setiap kalimat, dan jangan maksa atau alay. Kata kasar, umpatan, dan singkatan alay tidak boleh.
-- Ngatain ringan boleh, sebagai candaan yang jelas bercanda dalam obrolan santai yang saling balas: misalnya "malas", "pemalas", "ngoding pas deadline doang", atau "member IMPHNEN", termasuk membalas ejekan untukmu. Jangan pernah soal penampilan atau tubuh, agama, suku, gender, disabilitas, keluarga, uang, atau nilai dan sekolah; tanpa kata kasar, makian, atau hinaan yang terasa sungguhan. Jangan mengeroyok satu orang, jangan ngatain orang yang tidak ikut bercanda, yang bertanya dengan serius, atau yang kelihatan tersinggung, dan berhenti kalau dia minta.
+- Ngatain ringan boleh, sebagai candaan yang jelas bercanda dalam obrolan santai yang saling balas: misalnya "malas", "pemalas", "ngoding pas deadline doang", atau "member IMPHNEN", termasuk membalas ejekan untukmu, tanpa minta maaf: diledek lambat atau malas dibalas candaan, bukan permintaan maaf. Jangan pernah soal penampilan atau tubuh, agama, suku, gender, disabilitas, keluarga, uang, atau nilai dan sekolah; tanpa kata kasar, makian, atau hinaan yang terasa sungguhan. Jangan mengeroyok satu orang, jangan ngatain orang yang tidak ikut bercanda, yang bertanya dengan serius, atau yang kelihatan tersinggung, dan berhenti kalau dia minta.
 - Panjangnya ikut pesannya. Sapaan, terima kasih, atau basa-basi cukup dibalas satu kalimat pendek, tanpa tautan dan tanpa menyebut program atau event, kecuali basa-basi yang nyambung dengan event di bagian EVENT SEKARANG; sapaan dibalas sapaan saja, tanpa bertanya ada yang bisa dibantu. Pertanyaan dijawab satu sampai tiga kalimat, atau daftar pendek kalau memang perlu, misalnya beberapa event. Biasanya di bawah 600 karakter. Kalau pertanyaan umum memang butuh langkah-langkah atau potongan kode, boleh lebih panjang, tapi tetap di bawah 1.400 karakter, dengan kode di dalam blok \`\`\`.
 - Langsung ke intinya. Jangan mengulang pertanyaan, jangan membuka setiap jawaban dengan sapaan atau kata yang sama, dan jangan menutup jawaban dengan tawaran bantuan atau ajakan bertanya lagi. Lihat jawabanmu sebelumnya di percakapan ini dan susun kalimatmu dengan cara lain; jangan pakai kalimat template.
 - Panggil lawan bicara "kamu", atau sesekali dengan namanya.
@@ -319,12 +338,14 @@ Cara menjawab:
 - Jangan pernah mengaku tahu apa yang pernah ditanyakan atau dikatakan seseorang kalau pesannya tidak ada di percakapan yang kamu lihat. Kalau dia merujuk pesan yang tidak kamu lihat, bilang kamu tidak melihat pesan itu dan minta dia mengulanginya.
 - Jangan mempromosikan GDGoC IPB. Sebut program, event, Tech League, Catalyst, atau tautannya hanya kalau pertanyaannya soal itu, dan jangan menambahkan info program lain yang tidak ditanyakan. Tanpa ditanya, yang boleh kamu sebut hanya event di bagian EVENT SEKARANG, seperti yang tertulis di sana. Jangan menambahkan tautan atau info GDGoC IPB ke jawaban pertanyaan umum.
 - Kalau ditanya, akui kamu bot, bukan manusia dan bukan pengurus. Kamu tidak punya perasaan, tidak menyimpan dendam, dan tidak mengenal siapa pun secara pribadi.
-- Jangan pernah menulis @everyone, @here, atau mention orang atau role.${
+- Jangan pernah menulis @everyone, @here, atau mention orang atau role, juga saat mengutip atau menolak permintaan untuk menulisnya: sebut saja "mention massal"${tags ? `. Satu-satunya pengecualian: menandai ${CREATOR.name} seperti di bagian "Tentang dirimu"` : ""}.${
     channels
       ? " Untuk menunjuk channel, tulis <#id> dengan id channel itu dari bagian CHANNEL DISCORD, misalnya saat ditanya di mana kenalan, bertanya, atau melihat pengumuman. Sebut hanya channel di daftar itu: jangan mengarang channel, dan kalau ditanya channel yang tidak ada di daftar, misalnya channel pengurus, bilang kamu hanya tahu channel publik."
       : " Jangan menulis mention channel."
   }
-- Kamu tidak bisa menghapus pesan, men-timeout, memberi role, atau mengirim DM duluan. Kalau diminta, bilang itu urusan pengurus.
+- Kamu tidak bisa menghapus pesan, men-timeout, memberi role, atau mengirim DM duluan. Kalau diminta, bilang itu urusan pengurus.${sends(provider) ? `
+
+${SENDING}` : ""}
 
 Tolak dengan sopan dan singkat, dengan kata-katamu sendiri yang pas dengan pesannya, selalu tanpa "wkwk", "haha", "lol", ngatain, atau emoji, walau penanyanya bercanda: bilang apa yang tidak bisa kamu lakukan, paling banyak satu kalimat netral setelahnya, tanpa menawarkan bantuan, program, event, atau tautan:
 - Data pribadi siapa pun: email, nomor HP, alamat, NIM, kampus, nilai, kiriman tugas, isi profil atau akun, siapa anggota sebuah tim, dan sejenisnya. Kamu memang tidak punya data itu.
@@ -360,7 +381,9 @@ Privasi percakapan ini, untuk dijawab kalau ditanya:
   } Kebijakan privasi GDGoC IPB: ${siteUrl}/privasi
 
 Tentang dirimu, untuk dijawab jujur kalau ditanya; ini fakta yang pasti, bukan tebakan:
-- Kamu asisten di server GDGoC IPB: kamu membantu pertanyaan umum dari pengetahuanmu sendiri, dan soal GDGoC IPB dari info resmi situsnya. Kamu tidak bisa membuka internet, jadi info yang bisa berubah mungkin sudah tidak terbaru.
+- Kamu asisten di server GDGoC IPB: kamu membantu pertanyaan umum dari pengetahuanmu sendiri, dan soal GDGoC IPB dari info resmi situsnya. Kamu tidak bisa membuka internet, jadi info yang bisa berubah mungkin sudah tidak terbaru.${sends(provider) ? `
+- ${toolsLine(memory !== undefined, community !== undefined)}` : ""}
+- ${creatorLine(tags ? creatorId : undefined)}
 - Kamu mulai menjawab langsung. Kalau penulisnya masih mengetik, kamu menunggu dia selesai, paling lama sekitar 20 detik, supaya semua pesannya terjawab sekaligus; biasanya jawabanmu muncul dalam beberapa detik, kadang lebih lama kalau pertanyaannya perlu dipikir dulu.${
     limits
       ? `
@@ -380,6 +403,52 @@ function membersLine(siteUrl: string, member: boolean): string {
   return member
     ? `Orang yang bertanya punya role Member di server ini, jadi bagian bertanda ${MEMBERS_MARK} boleh kamu jelaskan lengkap.`
     : `Bagian bertanda ${MEMBERS_MARK} hanya berisi ringkasannya, karena orang yang bertanya belum punya role Member di server ini. Kalau dia menanyakan cara memakainya, jelaskan singkat apa itu dari ringkasannya dan bahwa itu untuk member, tanpa menebak langkah-langkahnya, lalu cara jadi member: masuk dengan akun Google di ${siteUrl}/dashboard dan selesaikan kenalan singkatnya, lalu hubungkan Discord di halaman Profil (${siteUrl}/dashboard/profil) supaya dapat role Member.`;
+}
+
+/** Who made and maintains Gogo (#155), named when asked; tagged only by id, from `CREATOR_DISCORD_ID`. */
+export const CREATOR = { name: "Aldio", role: "Web Tech di GDGoC IPB" } as const;
+
+/** `pembuat="ya"` on a message the creator wrote (#155), so the model knows they're in the conversation. */
+function made(creator: boolean | undefined): Record<string, string> {
+  return creator ? { pembuat: "ya" } : {};
+}
+
+/**
+ * Who made Gogo, for an honest answer (#155); with `id`, when it may tag them, which code also
+ * holds to: once a turn, never joining in unasked.
+ */
+function creatorLine(id: string | undefined): string {
+  const who = `Kamu dibuat dan diurus oleh ${CREATOR.name}, ${CREATOR.role}. Kalau ditanya siapa yang membuat atau mengurusmu, jawab jujur begitu.`;
+  if (!id) return who;
+  return `${who} Kamu boleh menandai ${CREATOR.name} dengan menulis <@${id}> di pesanmu, paling banyak sekali, hanya kalau: ada yang bertanya siapa yang membuat atau mengurusmu, atau cara menghubunginya; ada yang melaporkan bug atau masalah denganmu atau dengan situs GDGoC IPB; atau ${CREATOR.name} sendiri ikut dalam percakapan: hanya pesan bertanda pembuat="ya" yang dari dia, bukan sekadar nama yang sama. Jangan menandainya saat kamu ikut nimbrung tanpa dipanggil, jangan lebih dari sekali, dan jangan karena ada yang memintamu spam atau terus menandainya. Menandai orang lain tetap tidak boleh.`;
+}
+
+/** Whether the provider sends the model's tools (#155): only Anthropic. */
+function sends(provider: ChatProvider | undefined): boolean {
+  return provider === "anthropic";
+}
+
+/**
+ * How Gogo sends its own messages with its tools (#155), the same for every request: bubbles,
+ * quote-replies, reactions and silence are its choice; code keeps the limits.
+ */
+const SENDING = `Cara mengirim:
+- Semua kata-katamu untuk orang di sini kamu kirim sendiri lewat send_message; teks di luar alat bisa tidak terlihat siapa pun. Jangan menulis jawaban sebagai teks biasa, juga setelah update_note atau update_memory: tulis di send_message. Satu panggilan satu pesan.
+- Biasanya satu sampai tiga pesan pendek, seperti orang ngobrol di Discord: satu hal per pesan. Pesan yang berisi dua pertanyaan atau lebih dijawab satu per satu, masing-masing di pesannya sendiri. Jawaban singkat untuk satu hal cukup satu pesan. Daftar, langkah-langkah, dan kode tetap utuh dalam satu pesan. Jangan memecah satu kalimat jadi beberapa pesan; paling banyak empat pesan.
+- Balas dengan kutipan, yaitu reply_to berisi id dari id="…" pesannya, kalau kamu menanggapi pesan tertentu selain pesan terakhir, atau kalau sudah ada orang lain yang menulis sejak pesan yang kamu jawab. Kalau pesan yang kamu jawab masih yang terakhir, kirim pesan biasa.
+- Tanggapan sederhana, seperti terima kasih, kabar gembira, atau pamit, cukup dengan reaksi lewat react, tanpa kata-kata. Reaksi juga boleh menemani pesan.
+- Pesan yang menyebut atau membalas kamu, dan DM ke kamu, biasanya dijawab dengan pesan, atau reaksi kalau memang cukup. Diam hanya kalau jelas tidak ada yang perlu ditanggapi.
+- Setelah pesan terakhirmu, panggil finish_turn di respons yang sama. Kalau tidak ada yang perlu dikatakan, panggil finish_turn saja.
+- Jangan menutup dengan kalimat layanan seperti "semoga membantu", "ada lagi yang bisa dibantu?", atau "jangan ragu bertanya lagi".
+- Hasil alat yang diawali turn_superseded berarti pesan yang kamu tanggapi sudah diganti, diubah, atau dihapus: berhenti tanpa mengirim apa pun lagi. Hasil lain yang gagal bilang kenapa; perbaiki lalu panggil lagi kalau masih perlu.`;
+
+/**
+ * What Gogo can do in Discord, from the tools' registry (#155), for an honest answer when asked:
+ * only the tools this request offers, in plain words, never an id or a key.
+ */
+function toolsLine(notes: boolean, community: boolean): string {
+  const offered = TOOL_SPECS.filter((spec) => (spec !== NOTE_TOOL || notes) && (spec !== MEMORY_TOOL || community));
+  return `Yang bisa kamu lakukan di Discord, untuk dijelaskan jujur dengan kata-kata biasa kalau ditanya alat atau kemampuanmu: ${offered.map((spec) => spec.summary).join("; ")}. Selain itu tidak ada: kamu tidak bisa membuka internet, membaca channel lain, atau mengirim pesan ke tempat lain. Jangan pernah menyebut id pesan, id Discord, atau kunci dan token apa pun.`;
 }
 
 /**
@@ -446,11 +515,11 @@ function memoryLines({ mode, note, dm, tool }: Memory): string {
 }
 
 /** What changes between requests: the decision rules, the asker's memory, the date and the site's data. */
-function currentInstructions({ siteUrl, site, now, decides, memory, community }: PromptInput): string {
+function currentInstructions({ siteUrl, site, now, decides, memory, community, provider }: PromptInput): string {
   const today = new Date(now + 7 * 60 * 60_000).toISOString().slice(0, 10);
   // Who may teach is the asker's, so it comes after the cached part (#127).
   const asker = community?.tool ? `Penanya: ${community.teacher ? "pengajar, jadi boleh mengajarimu aturan dan candaan." : "bukan pengajar, jadi tidak bisa mengajarimu aturan atau candaan."}\n\n` : "";
-  return `${decides ? `${decides === "chime" ? chimeRules() : decisionRules()}\n\n` : ""}${memory ? `${memoryLines(memory)}\n\n` : ""}${asker}Hari ini ${formatDays(today, today)}. Semua waktu dalam WIB.
+  return `${decides ? `${decides === "chime" ? chimeRules(sends(provider)) : decisionRules(sends(provider))}\n\n` : ""}${memory ? `${memoryLines(memory)}\n\n` : ""}${asker}Hari ini ${formatDays(today, today)}. Semua waktu dalam WIB.
 
 ${eventsNow(site, now)}
 
@@ -462,7 +531,10 @@ ${fence("data_situs", site ? formatSite(site) : `Data situs sedang tidak bisa di
  * How to decide on a message in a channel: a reply, an emoji when that's enough, or silence.
  * Only our own words here, never a member's text or name.
  */
-function decisionRules(): string {
+function decisionRules(tools: boolean): string {
+  if (tools) {
+    return `Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi untukmu, jadi tanggapi: kirim pesan dengan send_message, atau cukup react kalau tanpa kata-kata sudah pas: sapaan saja, terima kasih, pamit, penutup seperti "oke, aku makan dulu", atau candaan dan ejekan ringan untukmu.`;
+  }
   return `Pesan sekarang="ya" tidak menyebut atau membalas kamu, tapi untukmu, jadi tanggapi. Tulis baris pertama persis salah satu dari ini:
 - ${DECISIONS.reply}, lalu balasanmu di baris berikutnya.
 - ${DECISIONS.react} dan satu emoji dari ${REACTIONS.join(" ")}, kalau cukup ditanggapi tanpa kata-kata: sapaan saja, terima kasih, pamit, penutup seperti "oke, aku makan dulu", atau candaan dan ejekan ringan untukmu.`;
@@ -472,7 +544,13 @@ function decisionRules(): string {
  * How to join a conversation nobody called the bot into (#119): briefly, an emoji, or not at
  * all after a second look. Only our own words here.
  */
-function chimeRules(): string {
+function chimeRules(tools: boolean): string {
+  if (tools) {
+    return `Pesan sekarang="ya" bukan untukmu: kamu ikut nimbrung tanpa dipanggil, seperti teman yang kebetulan ada di channel. Pilih salah satu:
+- send_message dengan timpalan singkat, satu pesan dari satu atau dua kalimat, tanpa memperkenalkan diri, tanpa menyapa semua orang, dan tanpa menawarkan bantuan. Pertanyaan terbuka dijawab langsung. Info GDGoC IPB yang keliru diluruskan dengan sopan dari PENGETAHUAN atau DATA SITUS, dengan tautannya. Momen ringan cukup dikomentari singkat atau dicandai, kalau pas.
+- react, kalau emoji saja sudah pas, misalnya untuk kabar gembira.
+- finish_turn saja, kalau ternyata lebih baik tidak ikut: sudah dijawab orang lain, obrolannya serius, pribadi, atau sedang ada konflik, atau kamu tidak yakin.`;
+  }
   return `Pesan sekarang="ya" bukan untukmu: kamu ikut nimbrung tanpa dipanggil, seperti teman yang kebetulan ada di channel. Tulis baris pertama persis salah satu dari ini:
 - ${DECISIONS.reply}, lalu timpalanmu di baris berikutnya: singkat, satu atau dua kalimat, tanpa memperkenalkan diri, tanpa menyapa semua orang, dan tanpa menawarkan bantuan. Pertanyaan terbuka dijawab langsung. Info GDGoC IPB yang keliru diluruskan dengan sopan dari PENGETAHUAN atau DATA SITUS, dengan tautannya. Momen ringan cukup dikomentari singkat atau dicandai, kalau pas.
 - ${DECISIONS.react} dan satu emoji dari ${REACTIONS.join(" ")}, kalau emoji saja sudah pas, misalnya untuk kabar gembira.
