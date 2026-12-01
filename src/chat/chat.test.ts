@@ -6,7 +6,7 @@ import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS } from "./facts.ts";
 import { CHAT_TEXT, CHAT_TEXT_EN, CREATOR_TAG_COOLDOWN_MS, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
-import { ModelError } from "./gemini.ts";
+import { ModelError, type WebUse } from "./gemini.ts";
 import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
 import { channelPolicy } from "./policy.ts";
 import type { ChannelSetting } from "../site/sync.ts";
@@ -139,6 +139,59 @@ describe("member-only knowledge (#150)", () => {
     const { send: sendNoServer, requests: noServer } = setup({ knowledge, memberRoleId: MEMBER_ROLE, config: { dms: true } });
     await sendNoServer({ dm: true, mention: false });
     expect(summary(noServer[0]?.system)).toBe(true);
+  });
+});
+
+describe("web search for members (#157)", () => {
+  const MEMBER_ROLE = "123456789012345678";
+  const LINK = "https://nodejs.org/en/blog/release/v26.13.1";
+  const used = (extra: Partial<WebUse> = {}): WebUse => ({ searches: ["node.js lts terbaru"], reads: [], found: [LINK, "https://nodejs.org/en/about/previous-releases"], errors: [], ...extra });
+  const claude = (answers: FakeAnswer[]) => setup({ config: { provider: "anthropic" }, memberRoleId: MEMBER_ROLE, answers });
+
+  it("offers the web tools on a member's turn only, and only with Anthropic", async () => {
+    const { send, requests } = claude(["Oke."]);
+    await send({ memberRoles: [MEMBER_ROLE] });
+    await send({ memberRoles: ["999999999999999999"] });
+    expect(requests.map((request) => request.webTools)).toEqual([true, undefined]);
+    const gemini = setup({ memberRoleId: MEMBER_ROLE });
+    await gemini.send({ memberRoles: [MEMBER_ROLE] });
+    expect(gemini.requests[0]?.webTools).toBeUndefined();
+    // Without MEMBER_ROLE_ID nobody is a member, so nobody gets them.
+    const unset = setup({ config: { provider: "anthropic" } });
+    await unset.send({ memberRoles: [MEMBER_ROLE] });
+    expect(unset.requests[0]?.webTools).toBeUndefined();
+  });
+
+  it("keeps the links the web brought back in that turn only, in a message the model sends or in its plain answer", async () => {
+    const { send } = claude([
+      { text: "", finished: true, web: used(), calls: [{ send: { content: `LTS terbaru v26.13.1: ${LINK}#notes, bukan https://evil.example/x` } }, { finish: true }] },
+      { text: `Sumbernya ${LINK}/`, web: used() },
+      `Yang tadi: ${LINK}`,
+    ]);
+    const sent = await send({ memberRoles: [MEMBER_ROLE] });
+    expect(said(sent)).toEqual([`LTS terbaru v26.13.1: ${LINK}#notes, bukan`]);
+    const plain = await send({ memberRoles: [MEMBER_ROLE] });
+    expect(said(plain)).toEqual([`Sumbernya ${LINK}/`]);
+    // The next turn searched nothing: what an earlier one found is no longer a link it may give.
+    const later = await send({ memberRoles: [MEMBER_ROLE] });
+    expect(said(later)).toEqual(["Yang tadi:"]);
+  });
+
+  it("logs how many searches and reads a turn made and the errors, never a query or a link, and warns of a name or an id in one", async () => {
+    const { send, entries } = claude([
+      { text: "Pencarian lagi gagal, jadi aku belum bisa cek.", web: used({ reads: ["https://nodejs.org/en/download"], errors: ["too_many_requests"] }) },
+      { text: "Nggak ketemu.", web: used({ searches: ["budi santoso ipb"] }) },
+      { text: "Nggak ketemu.", web: used({ searches: [], reads: [`https://example.org/u/${IDS.author}`] }) },
+    ]);
+    await send({ memberRoles: [MEMBER_ROLE] });
+    const answered = entries().find((entry) => entry.msg === "chat answered");
+    expect(answered).toMatchObject({ searches: 1, reads: 1, webErrors: "too_many_requests" });
+    expect(JSON.stringify(entries())).not.toMatch(/node\.js lts|nodejs\.org/);
+    expect(entries().some((entry) => entry.msg === "a web query held a name or a Discord id")).toBe(false);
+    await send({ memberRoles: [MEMBER_ROLE] });
+    await send({ memberRoles: [MEMBER_ROLE] });
+    expect(entries().filter((entry) => entry.msg === "a web query held a name or a Discord id")).toHaveLength(2);
+    expect(JSON.stringify(entries())).not.toMatch(/budi santoso ipb|example\.org/);
   });
 });
 

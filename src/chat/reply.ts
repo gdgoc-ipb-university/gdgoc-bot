@@ -18,6 +18,19 @@ export interface AllowedLinks {
   channels?: ReadonlySet<string>;
   /** People whose mention `<@id>` survives cleaning: only the creator, whom a message of the model's own may tag (#155). */
   users?: ReadonlySet<string>;
+  /**
+   * The pages a web search or a page read brought back in this turn (#157), as `citedKey` gives
+   * them: the links the answer may cite. One set per turn, which grows as results arrive.
+   */
+  cited?: ReadonlySet<string>;
+}
+
+/** A link as the turn's cited set holds it: without its fragment or a trailing slash, so the model may write it either way. */
+export function citedKey(link: string): string {
+  if (!URL.canParse(link)) return link;
+  const url = new URL(link);
+  url.hash = "";
+  return normalize(url.href);
 }
 
 /** The site's own hosts are those of `SITE_URL` and of the knowledge's sources, such as Tech League's. */
@@ -39,7 +52,7 @@ export function isAllowed(link: string, allowed: AllowedLinks): boolean {
   if (!URL.canParse(link)) return false;
   const url = new URL(link);
   if (url.protocol !== "https:" || url.username || url.password) return false;
-  return allowed.hosts.has(url.host) || allowed.links.has(normalize(link));
+  return allowed.hosts.has(url.host) || allowed.links.has(normalize(link)) || allowed.cited?.has(citedKey(link)) === true;
 }
 
 /**
