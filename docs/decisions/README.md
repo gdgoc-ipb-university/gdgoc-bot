@@ -33,7 +33,7 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0010](0010-chat-on-claude-haiku.md) | The chat answers through Claude Haiku on Anthropic's API (proposed); partly superseded by [0020](0020-chat-on-claude-sonnet-auto-thinking.md) | 2026-11-22 |
 | [0011](0011-the-model-decides-when-the-chat-replies.md) | The model decides when the chat replies, without a hold (proposed); amended by [0021](0021-the-model-sends-its-own-messages.md) | 2026-11-23 |
 | [0012](0012-opt-in-member-notes.md) | Gogo keeps an opt-in note per member (proposed) | 2026-11-23 |
-| [0013](0013-chat-answers-general-questions.md) | The chat answers general questions, with GDGoC IPB knowledge on top (proposed) | 2026-11-23 |
+| [0013](0013-chat-answers-general-questions.md) | The chat answers general questions, with GDGoC IPB knowledge on top (proposed); amended by [0022](0022-web-search-for-members.md) | 2026-11-23 |
 | [0014](0014-chat-reads-images.md) | The chat reads images, stickers and GIFs, not video (proposed) | 2026-11-23 |
 | [0015](0015-community-memory.md) | Gogo learns facts about the community (proposed) | 2026-11-23 |
 | [0016](0016-gogo-syncs-with-the-website.md) | Gogo syncs its memory and settings with the website (proposed); partly superseded by [0017](0017-private-test-channels-stay-with-the-env.md) | 2026-11-24 |
@@ -41,4 +41,5 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0018](0018-bot-runs-release-on-mitya.md) | The bot runs `release` on Mitya | 2026-11-26 |
 | [0019](0019-website-how-to-member-detail-no-plugs.md) | Gogo explains the website, member-only flows only to members, and plugs no event that isn't happening | 2026-11-30 |
 | [0020](0020-chat-on-claude-sonnet-auto-thinking.md) | The chat answers through Claude Sonnet 5.5, deciding for itself how much to think | 2026-12-01 |
-| [0021](0021-the-model-sends-its-own-messages.md) | The model sends its own messages, and code keeps safety, pacing and limits | 2026-12-01 |
+| [0021](0021-the-model-sends-its-own-messages.md) | The model sends its own messages, and code keeps safety, pacing and limits; amended by [0022](0022-web-search-for-members.md) | 2026-12-01 |
+| [0022](0022-web-search-for-members.md) | Gogo searches the web and reads pages for members | 2026-11-30 |
