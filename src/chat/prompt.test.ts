@@ -463,6 +463,17 @@ describe("web search for members (#157)", () => {
     }
   });
 
+  it("offers nobody the web with CHAT_WEB off, and says only that it can't browse", () => {
+    for (const input of [{ ...member, web: false }, { ...guest, web: false }]) {
+      const request = buildRequest(input);
+      expect(request).not.toHaveProperty("webTools");
+      expect(request.system).not.toMatch(/web_search|Internet, untuk member|role Member, dan yang sedang|untuknya, karena mencari/);
+      expect(request.system).toContain("Kamu tidak bisa membuka internet, jadi info yang bisa berubah mungkin sudah tidak terbaru.");
+      expect(request.system).toContain("kamu tidak bisa membuka internet, membaca channel lain, atau mengirim pesan ke tempat lain");
+    }
+    expect(buildRequest({ ...member, web: true }).webTools).toBe(true);
+  });
+
   it("leaves the other providers as they were, member or not", () => {
     for (const provider of ["gemini", "openrouter"] as const) {
       const request = buildRequest({ ...INPUT, provider, member: true });

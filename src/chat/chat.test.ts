@@ -156,10 +156,13 @@ describe("web search for members (#157)", () => {
     const gemini = setup({ memberRoleId: MEMBER_ROLE });
     await gemini.send({ memberRoles: [MEMBER_ROLE] });
     expect(gemini.requests[0]?.webTools).toBeUndefined();
-    // Without MEMBER_ROLE_ID nobody is a member, so nobody gets them.
+    // Without MEMBER_ROLE_ID nobody is a member, so nobody gets them; with CHAT_WEB off, nobody either.
     const unset = setup({ config: { provider: "anthropic" } });
     await unset.send({ memberRoles: [MEMBER_ROLE] });
     expect(unset.requests[0]?.webTools).toBeUndefined();
+    const off = setup({ config: { provider: "anthropic", web: false }, memberRoleId: MEMBER_ROLE });
+    await off.send({ memberRoles: [MEMBER_ROLE] });
+    expect(off.requests[0]?.webTools).toBeUndefined();
   });
 
   it("keeps the links the web brought back in that turn only, in a message the model sends or in its plain answer", async () => {

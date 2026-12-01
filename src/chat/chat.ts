@@ -868,6 +868,7 @@ export function createChat(options: ChatOptions) {
       decides: deciding,
       asker: named(message.author.id),
       member,
+      web: config.web,
       question,
       ...refOf(message.id),
       askerIsCreator: byCreator(message.author.id),

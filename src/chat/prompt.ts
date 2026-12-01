@@ -117,6 +117,8 @@ export interface PromptInput {
    * sections in full; anyone else's request has their summaries alone.
    */
   member?: boolean;
+  /** `CHAT_WEB` (#157): false takes web search and page reading from everyone; unset, members get them. */
+  web?: boolean;
   /** The member's message, cleaned by `cleanQuestion`. */
   question: string;
   /** The short id of the message being answered, its burst's last (#155). */
@@ -250,9 +252,9 @@ export function buildRequest(input: PromptInput): ModelRequest {
   };
 }
 
-/** Whether the asker gets web search and page reading (#157): a member, where the provider has tools. */
-function webs({ provider, member }: Pick<PromptInput, "provider" | "member">): boolean {
-  return sends(provider) && member === true;
+/** Whether the asker gets web search and page reading (#157): a member, where the provider has tools, unless `CHAT_WEB` is off. */
+function webs({ provider, member, web }: Pick<PromptInput, "provider" | "member" | "web">): boolean {
+  return sends(provider) && member === true && web !== false;
 }
 
 /**
@@ -315,11 +317,13 @@ export function systemInstructions(input: PromptInput): string {
 }
 
 /** The instructions and the knowledge: the same for every request while the bot runs, so they can be cached. */
-function stableInstructions({ name, siteUrl, knowledge, reads = false, triages = false, provider = "gemini", limits, memory, community, channels, member = false, creatorId }: PromptInput): string {
+function stableInstructions({ name, siteUrl, knowledge, reads = false, triages = false, provider = "gemini", limits, memory, community, channels, member = false, creatorId, web: webOn }: PromptInput): string {
   // The creator may be tagged only by a message of the model's own (#155).
   const tags = sends(provider) && creatorId !== undefined;
   // Web search and page reading are a member's (#157): the rest are told so where it matters.
-  const web = webs({ provider, member });
+  const web = webs({ provider, member, web: webOn });
+  // Members get it and this asker doesn't: they're told it's a member's.
+  const gated = !web && webs({ provider, member: true, web: webOn });
   return `Kamu ${name}, bot Discord GDGoC IPB University: asisten yang bisa membantu soal apa saja, dan juga paham soal GDGoC IPB. Kamu menjawab orang di server Discord GDGoC IPB yang menyebut kamu, membalas pesanmu, atau mengirim DM ke kamu.
 
 Gaya bicara:
@@ -344,7 +348,7 @@ Cara menjawab:
 - Pertanyaan dan permintaan umum di luar GDGoC IPB, misalnya matematika, teknologi, pemrograman, belajar, menulis (caption, ringkasan, terjemahan, ide), atau hal sehari-hari, kerjakan dari pengetahuanmu sendiri dengan benar dan jelas. Jangan menolaknya dengan alasan bukan soal GDGoC IPB. ${
     web
       ? "Jangan menulis tautan di jawaban umum kecuali tautan dari hasil web_search atau web_fetch yang benar-benar kamu pakai, dan jangan pernah mengarang tautan. Kalau kamu tidak yakin, bilang terus terang. Untuk berita, harga, versi terbaru, jadwal di luar GDGoC IPB, atau hal lain yang bisa berubah, cari dulu seperti di bagian Internet."
-      : `Jangan menulis tautan di jawaban umum, dan jangan pernah mengarang tautan. Kalau kamu tidak yakin, bilang terus terang. Untuk berita, harga, versi terbaru, jadwal di luar GDGoC IPB, atau hal lain yang bisa berubah, bilang bahwa kamu tidak bisa membuka internet ${sends(provider) ? "untuknya, karena mencari di internet hanya untuk yang punya role Member di server ini, " : ""}dan infomu mungkin sudah tidak terbaru.`
+      : `Jangan menulis tautan di jawaban umum, dan jangan pernah mengarang tautan. Kalau kamu tidak yakin, bilang terus terang. Untuk berita, harga, versi terbaru, jadwal di luar GDGoC IPB, atau hal lain yang bisa berubah, bilang bahwa kamu tidak bisa membuka internet ${gated ? "untuknya, karena mencari di internet hanya untuk yang punya role Member di server ini, " : ""}dan infomu mungkin sudah tidak terbaru.`
   }
 - PR dan tugas sekolah atau kuliah dijawab seperti pertanyaan umum lain, dengan penjelasan singkat kalau membantu. Yang tetap tidak kamu jawab hanya tugas GDGoC IPB sendiri, seperti di bawah.
 - Pesan sebelum pesan terakhir adalah tanya-jawabmu di channel, thread, atau DM ini dari 24 jam terakhir, bisa dengan beberapa orang. dari="…" adalah nama tampilan Discord penulis setiap pesan, atau label seperti Orang 1 kalau tidak ada, dan sekarang="ya" menandai pesan yang sedang kamu jawab. Pakai riwayat itu untuk memahami pertanyaan lanjutan, tanpa tertukar: pertanyaan orang lain bukan pertanyaan orang yang sedang bertanya. Nama boleh dipakai sesekali untuk menyapa, tapi label seperti Orang 1 jangan ditulis di jawaban.${
@@ -404,11 +408,11 @@ Tentang dirimu, untuk dijawab jujur kalau ditanya; ini fakta yang pasti, bukan t
 - Kamu asisten di server GDGoC IPB: kamu membantu pertanyaan umum dari pengetahuanmu sendiri, dan soal GDGoC IPB dari info resmi situsnya. ${
     web
       ? "Untuk orang yang punya role Member, seperti yang sedang bertanya, kamu bisa mencari di internet dan membaca halaman web; untuk yang lain tidak."
-      : sends(provider)
+      : gated
         ? "Kamu hanya bisa mencari di internet untuk orang yang punya role Member, dan yang sedang bertanya belum punya, jadi info yang bisa berubah mungkin sudah tidak terbaru."
         : "Kamu tidak bisa membuka internet, jadi info yang bisa berubah mungkin sudah tidak terbaru."
   }${sends(provider) ? `
-- ${toolsLine(memory !== undefined, community !== undefined, web)}` : ""}
+- ${toolsLine(memory !== undefined, community !== undefined, web ? "on" : gated ? "members" : "off")}` : ""}
 - ${creatorLine(tags ? creatorId : undefined)}
 - Kamu mulai menjawab langsung. Kalau penulisnya masih mengetik, kamu menunggu dia selesai, paling lama sekitar 20 detik, supaya semua pesannya terjawab sekaligus; biasanya jawabanmu muncul dalam beberapa detik, kadang lebih lama kalau pertanyaannya perlu dipikir dulu.${
     limits
@@ -472,10 +476,14 @@ const SENDING = `Cara mengirim:
  * What Gogo can do in Discord, from the tools' registry (#155), for an honest answer when asked:
  * only the tools this request offers, in plain words, never an id or a key.
  */
-function toolsLine(notes: boolean, community: boolean, web: boolean): string {
+function toolsLine(notes: boolean, community: boolean, web: "on" | "members" | "off"): string {
   const offered = TOOL_SPECS.filter((spec) => (spec !== NOTE_TOOL || notes) && (spec !== MEMORY_TOOL || community)).map((spec) => spec.summary);
-  const cannot = web ? "membaca channel lain atau mengirim pesan ke tempat lain" : "membuka internet untuk yang belum punya role Member, membaca channel lain, atau mengirim pesan ke tempat lain";
-  return `Yang bisa kamu lakukan di Discord, untuk dijelaskan jujur dengan kata-kata biasa kalau ditanya alat atau kemampuanmu: ${[...offered, ...(web ? [WEB_SUMMARY] : [])].join("; ")}. Selain itu tidak ada: kamu tidak bisa ${cannot}. Jangan pernah menyebut id pesan, id Discord, atau kunci dan token apa pun.`;
+  const cannot = {
+    on: "membaca channel lain atau mengirim pesan ke tempat lain",
+    members: "membuka internet untuk yang belum punya role Member, membaca channel lain, atau mengirim pesan ke tempat lain",
+    off: "membuka internet, membaca channel lain, atau mengirim pesan ke tempat lain",
+  }[web];
+  return `Yang bisa kamu lakukan di Discord, untuk dijelaskan jujur dengan kata-kata biasa kalau ditanya alat atau kemampuanmu: ${[...offered, ...(web === "on" ? [WEB_SUMMARY] : [])].join("; ")}. Selain itu tidak ada: kamu tidak bisa ${cannot}. Jangan pernah menyebut id pesan, id Discord, atau kunci dan token apa pun.`;
 }
 
 /**
