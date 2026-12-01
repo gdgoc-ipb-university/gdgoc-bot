@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { ANSWER_LIMIT, WITHHELD, allowedLinks, cleanAnswer, isAllowed } from "./reply.ts";
+import { ANSWER_LIMIT, WITHHELD, allowedLinks, citedKey, cleanAnswer, isAllowed } from "./reply.ts";
 
 const KNOWLEDGE: Knowledge = {
   sections: [
@@ -32,6 +32,28 @@ describe("allowedLinks", () => {
     const allowed = allowedLinks("https://www.example.com", KNOWLEDGE, undefined);
     expect(isAllowed("https://events.example.org/final", allowed)).toBe(false);
     expect(isAllowed("https://www.example.com/program", allowed)).toBe(true);
+  });
+});
+
+describe("links the web brought back (#157)", () => {
+  const cited = { ...ALLOWED, cited: new Set(["https://nodejs.org/en/blog/release/v26.13.1", "https://example.org/a?b=1"].map(citedKey)) };
+
+  it("allows exactly the pages a search or a read returned, with or without a fragment or a trailing slash", () => {
+    expect(isAllowed("https://nodejs.org/en/blog/release/v26.13.1", cited)).toBe(true);
+    expect(isAllowed("https://nodejs.org/en/blog/release/v26.13.1/", cited)).toBe(true);
+    expect(isAllowed("https://nodejs.org/en/blog/release/v26.13.1#notes", cited)).toBe(true);
+    expect(isAllowed("https://example.org/a?b=1", cited)).toBe(true);
+
+    expect(isAllowed("https://nodejs.org/en/blog/release/v26.13.0", cited)).toBe(false);
+    expect(isAllowed("https://nodejs.org/", cited)).toBe(false);
+    expect(isAllowed("https://example.org/a?b=2", cited)).toBe(false);
+    expect(isAllowed("http://nodejs.org/en/blog/release/v26.13.1", cited)).toBe(false);
+    expect(isAllowed("https://nodejs.org/en/blog/release/v26.13.1", ALLOWED)).toBe(false);
+  });
+
+  it("keeps a cited link in an answer and drops the rest", () => {
+    expect(cleanAnswer("Rilisnya https://nodejs.org/en/blog/release/v26.13.1, kata https://evil.example/x.", cited)).toBe("Rilisnya https://nodejs.org/en/blog/release/v26.13.1, kata.");
+    expect(cleanAnswer("[catatan rilis](https://nodejs.org/en/blog/release/v26.13.1)", cited)).toBe("[catatan rilis](https://nodejs.org/en/blog/release/v26.13.1)");
   });
 });
 

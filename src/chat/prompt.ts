@@ -34,6 +34,12 @@ export interface ModelRequest {
   memoryTool?: boolean;
   /** A digest (#118): no one to answer, no thinking, and no answer after the tool's round. */
   digest?: boolean;
+  /**
+   * Web search and page reading (#157), only for an asker with the Member role, where the
+   * provider has tools. Left out for everyone else, which makes the tool list, and so the
+   * cached prefix, differ by membership as the knowledge already does (#150).
+   */
+  webTools?: boolean;
 }
 
 export interface Turn {
@@ -240,7 +246,13 @@ export function buildRequest(input: PromptInput): ModelRequest {
     stable: stable.length,
     ...(input.memory ? { noteTool: input.memory.tool } : {}),
     ...(input.community ? { remembered: remembered.length, memoryTool: input.community.tool } : {}),
+    ...(webs(input) ? { webTools: true } : {}),
   };
+}
+
+/** Whether the asker gets web search and page reading (#157): a member, where the provider has tools. */
+function webs({ provider, member }: Pick<PromptInput, "provider" | "member">): boolean {
+  return sends(provider) && member === true;
 }
 
 /**

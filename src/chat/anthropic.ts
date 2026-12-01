@@ -8,13 +8,16 @@ import type {
   BetaTextBlockParam,
   BetaTool,
   BetaToolResultBlockParam,
+  BetaToolUnion,
   BetaToolUseBlock,
   BetaUsage,
+  BetaWebFetchTool20260209,
+  BetaWebSearchTool20260209,
   MessageCreateParamsNonStreaming as BetaMessageCreateParamsNonStreaming,
 } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { ThinkingLevel } from "../config.ts";
 import { memoryEditOf } from "./facts.ts";
-import { MAX_OUTPUT_TOKENS, ModelError, type AnswerOptions, type ChatModel, type ModelAnswer } from "./gemini.ts";
+import { MAX_OUTPUT_TOKENS, ModelError, type AnswerOptions, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
 import { FINISH_TOOL, MEMORY_TOOL as MEMORY, NOTE_TOOL as NOTE, REACT_TOOL, SEND_TOOL, TOOL_SPECS, malformed, reactInput, sendInput, type ToolResult, type ToolSpec } from "./tools.ts";
 
 /**
@@ -59,6 +62,28 @@ export const MEMORY_EDITS_PER_DIGEST = 3;
 export const MAX_ROUNDS = 6;
 export const MAX_CALLS = 8;
 export const TURN_BUDGET_MS = 90_000;
+/** Searches and page reads one request may make (#157); a turn makes at most `MAX_ROUNDS` requests. */
+export const WEB_SEARCHES = 3;
+export const WEB_READS = 3;
+/** The most of a page the model reads, in tokens (#157). */
+export const WEB_PAGE_TOKENS = 8_000;
+/**
+ * A turn with the web tools gets twice the time, and each of its requests this long (#157):
+ * a search that filters its results runs code on Anthropic's side, and a few searches and
+ * reads in one request can take most of a minute.
+ */
+export const WEB_TURN_FACTOR = 2;
+export const WEB_TIMEOUT_MS = 120_000;
+/** Where the chapter is, so a search finds what is near it: never where the asker is. */
+const CHAPTER_LOCATION = { type: "approximate", city: "Bogor", region: "West Java", country: "ID", timezone: "Asia/Jakarta" } as const;
+/**
+ * Anthropic's web search and page reading with dynamic filtering (#157), after the chat's own
+ * tools, for a member's answer only. They run on Anthropic's side: their calls and results come
+ * back in the response, and go back with it unchanged.
+ */
+export const WEB_SEARCH_TOOL: BetaWebSearchTool20260209 = { type: "web_search_20260209", name: "web_search", max_uses: WEB_SEARCHES, user_location: CHAPTER_LOCATION };
+export const WEB_FETCH_TOOL: BetaWebFetchTool20260209 = { type: "web_fetch_20260209", name: "web_fetch", max_uses: WEB_READS, max_content_tokens: WEB_PAGE_TOKENS };
+export const WEB_TOOLS: readonly BetaToolUnion[] = [WEB_SEARCH_TOOL, WEB_FETCH_TOOL];
 /** A message's or reaction's waits, the writer's typing and another turn holding the channel among them. */
 export const TOOL_TIMEOUT_MS = 60_000;
 /** What the model reads back from a tool it may not use on this message. */
@@ -78,7 +103,7 @@ const BROKEN = "Alat ini gagal dijalankan.";
 
 /** Only the part of the SDK the chat uses, so tests can stand in for it. */
 export interface AnthropicClient {
-  beta: { messages: { create(body: BetaMessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<BetaMessage> } };
+  beta: { messages: { create(body: BetaMessageCreateParamsNonStreaming, options?: { signal?: AbortSignal; timeout?: number }): Promise<BetaMessage> } };
 }
 
 export interface AnthropicOptions {
@@ -93,7 +118,7 @@ export interface AnthropicOptions {
   watch?: AnthropicWatch;
   /** Replaced in tests. */
   client?: AnthropicClient;
-  /** A turn's time, `TURN_BUDGET_MS`; shorter in tests. */
+  /** A turn's time, `TURN_BUDGET_MS`, twice that with the web tools; shorter in tests. */
   turnMs?: number;
 }
 
@@ -185,7 +210,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
   };
 
   return {
-    async answer({ system, turns, brief, stable, remembered, noteTool, memoryTool, digest }, options) {
+    async answer({ system, turns, brief, stable, remembered, noteTool, memoryTool, digest, webTools }, options) {
       // Images go before the text of their turn (#110).
       const messages: BetaMessageParam[] = turns.map((turn) => ({
         role: turn.role === "model" ? "assistant" : "user",
@@ -195,6 +220,8 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
       }));
       // A triage decides in a few tokens, as quietly as the model allows, and never writes a note.
       const thinking = thinkingOf(model, brief || digest ? "minimal" : thinkingLevel);
+      // A member's answer may search and read the web (#157); a triage or a digest never.
+      const web = webTools === true && !brief && !digest;
       const body: BetaMessageCreateParamsNonStreaming = {
         model,
         max_tokens: (brief ? BRIEF_MAX_TOKENS : digest ? DIGEST_MAX_TOKENS : MAX_OUTPUT_TOKENS) + (thinks(thinking) ? THINKING_MAX_TOKENS : 0),
@@ -202,20 +229,32 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
         messages,
         ...thinking,
         // An answer's later rounds read the conversation so far from the cache (#155).
-        ...(brief ? {} : { tools: [...TOOLS], ...(digest ? {} : { cache_control: { type: "ephemeral" as const } }) }),
+        ...(brief ? {} : { tools: [...TOOLS, ...(web ? WEB_TOOLS : [])], ...(digest ? {} : { cache_control: { type: "ephemeral" as const } }) }),
         ...fallbackOf(model),
       };
       // The turn's time, and the chat's own cancellation, which ends it sooner.
-      const budget = AbortSignal.timeout(turnMs);
+      const limit = web ? WEB_TURN_FACTOR * turnMs : turnMs;
+      const budget = AbortSignal.timeout(limit);
       const turn = brief ? options?.signal : options?.signal ? AbortSignal.any([options.signal, budget]) : budget;
       const tools: TurnTools = { noteTool, memoryTool, digest, edits: 0, note: undefined, finished: false, late: false, acted: 0, delivered: 0, sent: 0 };
       const responses: BetaMessage[] = [];
+      const used: WebUse = { searches: [], reads: [], found: [], errors: [] };
       let calls = 0;
       try {
         for (const transcript = [...messages]; ; ) {
-          const message = await sdk.beta.messages.create({ ...body, messages: [...transcript] }, turn ? { signal: turn } : undefined);
+          const request = { ...(turn ? { signal: turn } : {}), ...(web ? { timeout: WEB_TIMEOUT_MS } : {}) };
+          const message = await sdk.beta.messages.create({ ...body, messages: [...transcript] }, Object.keys(request).length > 0 ? request : undefined);
           responses.push(message);
           if (brief) break;
+          // What the web brought back may be cited at once, by a message in this same round (#157).
+          const found = webOf(message, used);
+          if (found.length > 0) options?.cite?.(found);
+          // A long search paused on Anthropic's side: the turn goes back as it came, with nothing after it, and resumes there.
+          if (message.stop_reason === "pause_turn") {
+            transcript.push({ role: "assistant", content: message.content });
+            if (responses.length >= MAX_ROUNDS) break;
+            continue;
+          }
           // A first answer that ended with neither words nor a tool call is asked once more, counted as a request.
           if (!digest && responses.length === 1 && message.stop_reason === "end_turn" && !textOf(message)) continue;
           // Tools run only on a turn that stopped to call them: never on one cut short or refused.
@@ -248,7 +287,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
         // Anything but the SDK's own error is a bug here, and stays one.
         if (!(error instanceof Anthropic.AnthropicError)) throw error;
         // The turn ran out of time: no incident, as nothing is wrong with the key or Anthropic yet.
-        if (budget.aborted && !options?.signal?.aborted && !brief) throw new ModelError("timeout", `did not finish its turn within ${turnMs} ms`, { provider: "anthropic" });
+        if (budget.aborted && !options?.signal?.aborted && !brief) throw new ModelError("timeout", `did not finish its turn within ${limit} ms`, { provider: "anthropic" });
         // Cancelled by the chat: nothing went wrong.
         const incident = error instanceof Anthropic.APIUserAbortError ? undefined : incidentOf(error);
         if (incident) tell((watch) => watch.failed(incident));
@@ -268,6 +307,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
         ...(tools.note !== undefined ? { note: tools.note } : {}),
         ...(tools.finished ? { finished: true } : {}),
         ...(responses.length > 1 ? { requests: responses.length } : {}),
+        ...(used.searches.length + used.reads.length + used.found.length + used.errors.length > 0 ? { web: used } : {}),
       };
     },
   };
@@ -429,6 +469,30 @@ function errorCode(body: unknown): string | undefined {
   const inner = isRecord(body) && isRecord(body.error) ? body.error : undefined;
   const details = inner && isRecord(inner.details) ? inner.details : undefined;
   return details && typeof details.error_code === "string" ? details.error_code : undefined;
+}
+
+/**
+ * What one response did on the web (#157), added to `used`: the queries and addresses the model
+ * sent, whether it called the tools itself or from the code that filters their results, and
+ * the links and error codes that came back. Returns the links that came back.
+ */
+function webOf(message: BetaMessage, used: WebUse): string[] {
+  const found: string[] = [];
+  for (const block of Array.isArray(message.content) ? message.content : []) {
+    if (block.type === "server_tool_use") {
+      const input: unknown = block.input;
+      if (block.name === "web_search" && isRecord(input) && typeof input.query === "string") used.searches.push(input.query);
+      if (block.name === "web_fetch" && isRecord(input) && typeof input.url === "string") used.reads.push(input.url);
+    } else if (block.type === "web_search_tool_result") {
+      if (Array.isArray(block.content)) found.push(...block.content.map((result) => result.url).filter((url) => typeof url === "string"));
+      else used.errors.push(block.content.error_code);
+    } else if (block.type === "web_fetch_tool_result") {
+      if (block.content.type === "web_fetch_result") found.push(block.content.url);
+      else used.errors.push(block.content.error_code);
+    }
+  }
+  used.found.push(...found);
+  return found;
 }
 
 /** The message's text blocks, without thinking or `fallback` blocks. */

@@ -15,6 +15,11 @@ import {
   THINKING_MAX_TOKENS,
   TOOLS,
   TOOL_TIMEOUT_MS,
+  WEB_PAGE_TOKENS,
+  WEB_READS,
+  WEB_SEARCHES,
+  WEB_TIMEOUT_MS,
+  WEB_TOOLS,
   createAnthropic,
   incidentOf,
   quietOf,
@@ -714,6 +719,131 @@ describe("the tool loop (#155)", () => {
   it("ends as blocked when a later round is refused", async () => {
     const { model } = script({ stop_reason: "tool_use", content: [use("toolu_1", "send_message", { content: "Halo!" })] }, { stop_reason: "refusal", content: [] });
     expect((await failure(model.answer(REQUEST, { actions: acting() }))).kind).toBe("blocked");
+  });
+});
+
+describe("web search and page reading (#157)", () => {
+  const block = (value: Record<string, unknown>) => value as unknown as BetaMessage["content"][number];
+  const fromCode = { type: "code_execution_20260120", tool_id: "srvtoolu_0" };
+  const searched = (id: string, query: string, urls: string[] | string) => [
+    block({ type: "server_tool_use", id, name: "web_search", input: { query }, caller: fromCode }),
+    block({
+      type: "web_search_tool_result",
+      tool_use_id: id,
+      caller: fromCode,
+      content: Array.isArray(urls) ? urls.map((url) => ({ type: "web_search_result", url, title: "Rilis", encrypted_content: "enc", page_age: null })) : { type: "web_search_tool_result_error", error_code: urls },
+    }),
+  ];
+  const read = (id: string, url: string, error?: string) => [
+    block({ type: "server_tool_use", id, name: "web_fetch", input: { url }, caller: { type: "direct" } }),
+    block({
+      type: "web_fetch_tool_result",
+      tool_use_id: id,
+      caller: { type: "direct" },
+      content: error ? { type: "web_fetch_tool_result_error", error_code: error } : { type: "web_fetch_result", url, retrieved_at: null, content: { type: "document", source: { type: "text", media_type: "text/plain", data: "…" } } },
+    }),
+  ];
+  const use = (id: string, name: string, input: unknown) => block({ type: "tool_use", id, name, input, caller: { type: "direct" } });
+  const sending = (id: string, content: string) => use(id, "send_message", { content });
+  const said = (text: string) => block({ type: "text", text, citations: null });
+  const acting = (overrides: Partial<TurnActions> = {}): TurnActions => ({
+    send: vi.fn<TurnActions["send"]>(async () => ({ content: "Terkirim." })),
+    react: vi.fn<TurnActions["react"]>(async () => ({ content: "Reaksi terpasang." })),
+    finish: vi.fn<TurnActions["finish"]>(() => ({ content: "Giliran selesai.", end: true })),
+    ...overrides,
+  });
+  function script(...responses: Partial<BetaMessage>[]) {
+    const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming, options?: { signal?: AbortSignal; timeout?: number }) => {
+      void body;
+      void options;
+      return message(responses[Math.min(create.mock.calls.length, responses.length) - 1] ?? {});
+    });
+    return { create, model: createAnthropic({ apiKey: KEY, model: "claude-sonnet-5-5", thinkingLevel: "auto", client: { beta: { messages: { create } } } }) };
+  }
+
+  it("offers both tools, bounded, after the chat's own on a member's answer, and never on a triage or a digest", async () => {
+    expect(WEB_TOOLS).toEqual([
+      { type: "web_search_20260209", name: "web_search", max_uses: WEB_SEARCHES, user_location: { type: "approximate", city: "Bogor", region: "West Java", country: "ID", timezone: "Asia/Jakarta" } },
+      { type: "web_fetch_20260209", name: "web_fetch", max_uses: WEB_READS, max_content_tokens: WEB_PAGE_TOKENS },
+    ]);
+    const { model, create } = setup({});
+    await model.answer({ ...REQUEST, webTools: true });
+    await model.answer(REQUEST);
+    await model.answer({ ...REQUEST, webTools: true, digest: true });
+    await model.answer({ ...REQUEST, webTools: true, brief: true });
+    const [member, guest, digest, triage] = create.mock.calls.map(([body]) => body);
+    expect(member?.tools).toEqual([...TOOLS, ...WEB_TOOLS]);
+    expect(guest?.tools).toEqual([...TOOLS]);
+    expect(digest?.tools).toEqual([...TOOLS]);
+    expect(triage).not.toHaveProperty("tools");
+    // A web request may take longer than the client's own timeout; the rest keep it.
+    expect(create.mock.calls.map(([, options]) => (options as { timeout?: number } | undefined)?.timeout)).toEqual([WEB_TIMEOUT_MS, undefined, undefined, undefined]);
+  });
+
+  it("resumes a paused turn by sending it back as it came, with nothing after it", async () => {
+    const paused: Partial<BetaMessage> = { stop_reason: "pause_turn", content: [...searched("srvtoolu_1", "node lts", ["https://nodejs.org/en/blog"])] };
+    const done: Partial<BetaMessage> = { stop_reason: "tool_use", content: [sending("toolu_1", "LTS-nya v26. https://nodejs.org/en/blog"), use("toolu_2", "finish_turn", {})] };
+    const { model, create } = script(paused, done);
+    const send = vi.fn<TurnActions["send"]>(async () => ({ content: "Terkirim." }));
+    const answer = await model.answer({ ...REQUEST, webTools: true }, { actions: acting({ send }) });
+    expect(create).toHaveBeenCalledTimes(2);
+    const resumed = create.mock.calls[1]?.[0];
+    expect(resumed?.messages.slice(0, -1)).toEqual(create.mock.calls[0]?.[0].messages);
+    expect(resumed?.messages.at(-1)).toEqual({ role: "assistant", content: message(paused).content });
+    expect(send).toHaveBeenCalledOnce();
+    expect(answer).toMatchObject({ finished: true, requests: 2 });
+  });
+
+  it("stops resuming at the turn's rounds", async () => {
+    const { model, create } = script({ stop_reason: "pause_turn", content: [...searched("srvtoolu_1", "node lts", ["https://nodejs.org/en/blog"]), said("Sebentar.")] });
+    await model.answer({ ...REQUEST, webTools: true }, { actions: acting() });
+    expect(create).toHaveBeenCalledTimes(MAX_ROUNDS);
+  });
+
+  it("tells the chat what the web brought back before the round's calls run, and returns what it searched, read and the errors", async () => {
+    const order: string[] = [];
+    const cite = vi.fn((links: readonly string[]) => void order.push(`cite ${links.join(" ")}`));
+    const actions = acting({ send: vi.fn<TurnActions["send"]>(async ({ content }) => (order.push(`send ${content}`), { content: "Terkirim." })) });
+    const first: Partial<BetaMessage> = {
+      stop_reason: "tool_use",
+      content: [
+        ...searched("srvtoolu_1", "node lts terbaru", ["https://nodejs.org/en/blog", "https://github.com/nodejs/Release"]),
+        ...read("srvtoolu_2", "https://nodejs.org/en/download"),
+        ...read("srvtoolu_3", "https://example.org/blocked", "url_not_accessible"),
+        sending("toolu_1", "Cek https://nodejs.org/en/blog"),
+      ],
+    };
+    const { model, create } = script(first, { stop_reason: "tool_use", content: [...searched("srvtoolu_4", "node 26 eol", "too_many_requests"), use("toolu_2", "finish_turn", {})] });
+    const answer = await model.answer({ ...REQUEST, webTools: true }, { actions, cite });
+    expect(order).toEqual(["cite https://nodejs.org/en/blog https://github.com/nodejs/Release https://nodejs.org/en/download", "send Cek https://nodejs.org/en/blog"]);
+    // A round that brought nothing back tells the chat nothing.
+    expect(cite).toHaveBeenCalledOnce();
+    expect(answer.web).toEqual({
+      searches: ["node lts terbaru", "node 26 eol"],
+      reads: ["https://nodejs.org/en/download", "https://example.org/blocked"],
+      found: ["https://nodejs.org/en/blog", "https://github.com/nodejs/Release", "https://nodejs.org/en/download"],
+      errors: ["url_not_accessible", "too_many_requests"],
+    });
+    // The server's blocks go back unchanged, with the calls' results after them.
+    expect(create.mock.calls[1]?.[0].messages.at(-2)).toEqual({ role: "assistant", content: message(first).content });
+  });
+
+  it("returns no web use for a turn that used none", async () => {
+    const { model } = script({ content: [said("Halo!")] });
+    expect(await model.answer({ ...REQUEST, webTools: true })).not.toHaveProperty("web");
+  });
+
+  it("gives a turn with the web tools twice the time", async () => {
+    const create = vi.fn(async (body: BetaMessageCreateParamsNonStreaming, options?: { signal?: AbortSignal }): Promise<BetaMessage> => {
+      void body;
+      // Longer than a turn without the web, shorter than one with it.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (options?.signal?.aborted) throw new Anthropic.APIUserAbortError();
+      return message({});
+    });
+    const model = createAnthropic({ apiKey: KEY, model: MODEL, thinkingLevel: "low", client: { beta: { messages: { create } } }, turnMs: 150 });
+    expect((await failure(model.answer(REQUEST))).kind).toBe("timeout");
+    await expect(model.answer({ ...REQUEST, webTools: true })).resolves.toMatchObject({ text: "Final daring 17 Januari 2027." });
   });
 });
 

@@ -2,7 +2,7 @@ import { ChannelType, type Message, type MessageCreateOptions, type MessageReply
 import { vi } from "vitest";
 import type { ChatConfig } from "../config.ts";
 import type { MemoryEdit } from "./facts.ts";
-import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer } from "./gemini.ts";
+import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
 import type { ReactInput, SendInput, ToolResult } from "./tools.ts";
@@ -187,7 +187,7 @@ export type FakeCall = { send: SendInput } | { react: ReactInput } | { finish: t
 export type FakeAnswer =
   | string
   | Error
-  | { text: string; finishReason?: string; note?: string; requests?: number; edits?: MemoryEdit[]; calls?: FakeCall[]; finished?: boolean; error?: Error };
+  | { text: string; finishReason?: string; note?: string; requests?: number; edits?: MemoryEdit[]; calls?: FakeCall[]; finished?: boolean; error?: Error; web?: WebUse };
 
 /**
  * A model that answers with the next text, or the last one again, or fails with an error.
@@ -218,10 +218,12 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     }
     const next = script[Math.min(sent.length, script.length) - 1] ?? "";
     if (next instanceof Error) throw next;
-    const { text, finishReason = "STOP", note, requests: count, edits = [], calls = [], finished, error } = typeof next === "string" ? { text: next } : next;
+    const { text, finishReason = "STOP", note, requests: count, edits = [], calls = [], finished, error, web } = typeof next === "string" ? { text: next } : next;
     for (const edit of edits) if (request.memoryTool && options?.remember) remembered.push(options.remember(edit));
     const actions = options?.actions;
     const signal = options?.signal ?? new AbortController().signal;
+    // What the web brought back reaches the chat before the round's calls run, as with Anthropic (#157).
+    if (web) options?.cite?.(web.found);
     for (const call of actions ? calls : []) {
       const result = "send" in call ? await actions?.send(call.send, signal) : "react" in call ? await actions?.react(call.react, signal) : actions?.finish();
       if (result) results.push(result);
@@ -229,7 +231,7 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     }
     if (error) throw error;
     return {
-      ...(finished ? { finished } : {}), text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test", ...(note === undefined ? {} : { note }), ...(count ? { requests: count } : {}) };
+      ...(finished ? { finished } : {}), text, finishReason, promptTokens: 2000, answerTokens: 30, thoughtTokens: 300, model: "gemini-test", ...(note === undefined ? {} : { note }), ...(count ? { requests: count } : {}), ...(web ? { web } : {}) };
   });
   /** Holds every request until the returned function is called. */
   const pause = () => {
