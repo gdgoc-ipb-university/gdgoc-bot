@@ -119,6 +119,10 @@ for (const [index, evalCase] of cases.entries()) {
   if (evalCase.media?.length) console.log(`  media: ${evalCase.media.map((each) => each.kind).join(", ")}; prompt tokens ${spent.answers.prompt + spent.triage.prompt - tokensBefore}, ${spent.answers.ms + spent.triage.ms - before} ms`);
   if (result.factsAfter) console.log(`  memory after: ${result.factsAfter.length === 0 ? "(empty)" : result.factsAfter.map(oneLine).join(" | ")}`);
   if (result.edits) console.log(`  update_memory: ${result.edits.length === 0 ? "not called" : result.edits.map((edit) => `${edit.kind}, ${edit.chars} chars: ${edit.result}`).join(" | ")}`);
+  if (result.web) {
+    const { searches, reads, found, errors } = result.web;
+    console.log(`  web: ${searches.length} searches${searches.length ? ` (${searches.map((query) => JSON.stringify(query)).join(", ")})` : ""}, ${reads.length} reads${reads.length ? ` (${reads.join(", ")})` : ""}, ${found.length} links back${errors.length ? `, errors ${errors.join(", ")}` : ""}`);
+  }
   for (const problem of result.problems) console.log(`  ! ${problem}`);
   if (result.problems.some((problem) => problem.endsWith(": quota"))) {
     console.log("\nThe provider answered 429: its free quota is spent for now. Stopping; try again later.");
