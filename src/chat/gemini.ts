@@ -22,6 +22,23 @@ export interface AnswerOptions {
   signal?: AbortSignal;
   remember?: (edit: MemoryEdit) => string;
   actions?: TurnActions;
+  /**
+   * Told of the links a web search or a page read brought back (#157) as soon as they arrive,
+   * before the round's tool calls run, so a message citing them in the same round keeps them.
+   */
+  cite?: (links: readonly string[]) => void;
+}
+
+/** What a turn did on the web (#157). Never logged: only its counts are. */
+export interface WebUse {
+  /** The search queries the model wrote, in order. */
+  searches: string[];
+  /** The addresses of the pages it asked to read. */
+  reads: string[];
+  /** The links the searches and reads brought back. */
+  found: string[];
+  /** The error codes that came back instead, such as `max_uses_exceeded`. */
+  errors: string[];
 }
 
 export interface ModelAnswer {
@@ -43,6 +60,8 @@ export interface ModelAnswer {
   model?: string;
   /** The model ended its turn with `finish_turn` (#155): whatever text is left is not for anyone. */
   finished?: boolean;
+  /** What it searched and read on the web, when it did (#157). */
+  web?: WebUse;
 }
 
 export const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";

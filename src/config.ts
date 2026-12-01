@@ -119,6 +119,8 @@ export interface ChatConfig {
   chimeDailyLimit?: number;
   /** A staff-only channel where each change the chat makes to the community memory is posted (#118); unset, only logged. */
   memoryLogChannelId?: string | undefined;
+  /** `CHAT_WEB` (#157): web search and page reading for members, with Anthropic; unset, on. False turns it off for everyone. */
+  web?: boolean;
 }
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
@@ -338,6 +340,8 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (dmSwitch !== "true" && dmSwitch !== "false") problems.push("CHAT_DMS is not true or false");
   const followSwitch = optional("CHAT_FOLLOW")?.toLowerCase() ?? "true";
   if (followSwitch !== "true" && followSwitch !== "false") problems.push("CHAT_FOLLOW is not true or false");
+  const webSwitch = optional("CHAT_WEB")?.toLowerCase() ?? "true";
+  if (webSwitch !== "true" && webSwitch !== "false") problems.push("CHAT_WEB is not true or false");
   const limit = optional("CHAT_DAILY_LIMIT");
   const dailyLimit =
     limit !== undefined
@@ -409,6 +413,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             channelIds: chatChannelIds,
             dms: dmSwitch === "true",
             follow: followSwitch === "true",
+            web: webSwitch === "true",
             dailyLimit,
             userDailyLimit,
             triageDailyLimit,

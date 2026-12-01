@@ -1,4 +1,4 @@
-import { WITHHELD, cleanAnswer, type AllowedLinks } from "./reply.ts";
+import { WITHHELD, cleanAnswer, droppedLinks, type AllowedLinks } from "./reply.ts";
 import { MESSAGE_LIMIT, type ReactInput, type SendInput, type ToolResult, type TurnActions } from "./tools.ts";
 
 /**
@@ -28,6 +28,8 @@ export const DELIVERY_TEXT = {
   tooLong: `Tidak terkirim: lebih dari 2.000 karakter. Pecah jadi beberapa pesan yang lebih pendek.`,
   empty: "Tidak terkirim: tidak ada yang tersisa setelah mention, @everyone, @here, dan tautan yang tidak diberikan kepadamu dibuang. Tulis ulang tanpa itu.",
   withheld: "Tidak terkirim: pesan itu tampak memuat flag, kode tim, atau kode undangan, yang tidak boleh kamu bagikan. Tulis ulang tanpa itu.",
+  uncited: (links: readonly string[]) =>
+    `Tidak terkirim: ${links.join(", ")} bukan alamat hasil web_search atau halaman yang kamu buka dengan web_fetch di pesan ini, jadi tidak boleh ditulis. Tulis ulang tanpa tautan itu, atau buka dulu halamannya dengan web_fetch.`,
   unknown: (ref: string) => `Tidak ada pesan dengan id ${ref} di percakapan ini. Panggil lagi dengan id dari id="…" sebuah pesan, atau tanpa id.`,
   sendCap: `Tidak terkirim: paling banyak ${SENDS_PER_TURN} pesan per giliran. Akhiri dengan finish_turn.`,
   reactCap: `Tidak dipasang: paling banyak ${REACTIONS_PER_TURN} reaksi per giliran.`,
@@ -198,6 +200,9 @@ export function createDelivery(options: DeliveryOptions) {
     async send({ content, replyTo: ref }: SendInput, signal: AbortSignal): Promise<ToolResult> {
       if (!current()) return superseded();
       if (content.length > MESSAGE_LIMIT) return failed(DELIVERY_TEXT.tooLong);
+      // After a search or a read, a link it may not give is refused rather than cut from the middle of a sentence (#157).
+      const uncited = (links.cited?.size ?? 0) > 0 ? droppedLinks(stripMarkers(content), links) : [];
+      if (uncited.length > 0) return failed(DELIVERY_TEXT.uncited(uncited));
       const cleaned = cleanAnswer(stripMarkers(content), creator ? { ...links, users: new Set([creator.id]) } : links, MESSAGE_LIMIT);
       if (cleaned === WITHHELD) return failed(DELIVERY_TEXT.withheld);
       if (!cleaned) return failed(DELIVERY_TEXT.empty);

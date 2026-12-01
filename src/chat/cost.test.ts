@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { costMicroUsd } from "./cost.ts";
+import { WEB_SEARCH_MICRO_USD, costMicroUsd } from "./cost.ts";
 
 describe("costMicroUsd (#129)", () => {
   it("prices fresh, cached and written prompt tokens and output, thinking included, in millionths of a dollar", () => {
@@ -15,5 +15,11 @@ describe("costMicroUsd (#129)", () => {
     // Sonnet 5, where a declined request falls back, reads its cache at 0.2.
     expect(costMicroUsd({ ...tokens, model: "claude-sonnet-5" })).toBe(2_000 + 1_600 + 2_500 + 3_000);
     expect(costMicroUsd({ ...tokens, model: "claude-sonnet-9" })).toBe(costMicroUsd({ ...tokens, model: "claude-sonnet-5-5" }));
+  });
+
+  it("adds a cent for each web search, and nothing for a page read beyond its tokens (#157)", () => {
+    const none = { promptTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, answerTokens: 0, thoughtTokens: 0, model: "claude-sonnet-5-5" };
+    expect(costMicroUsd({ ...none, web: { searches: ["a", "b"], reads: ["https://example.org/"], found: [], errors: [] } })).toBe(2 * WEB_SEARCH_MICRO_USD);
+    expect(WEB_SEARCH_MICRO_USD).toBe(10_000);
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { DELIVERY_TEXT, READING_MS, REACTIONS_PER_TURN, SENDS_PER_TURN, TYPING_MS, createDelivery, sleep, stripMarkers, type DeliveryOptions, type Outlet } from "./delivery.ts";
 import { createChannelLocks } from "./locks.ts";
-import { allowedLinks } from "./reply.ts";
+import { allowedLinks, citedKey } from "./reply.ts";
 import { KNOWLEDGE } from "./test-chat.ts";
 
 const LINKS = allowedLinks("https://www.example.com", KNOWLEDGE, undefined);
@@ -98,6 +98,20 @@ describe("createDelivery", () => {
     expect(await actions.send({ content: "x".repeat(2_001) }, open())).toEqual({ content: DELIVERY_TEXT.tooLong, error: true });
     expect(await actions.send({ content: "<@555555555555555555>" }, open())).toEqual({ content: DELIVERY_TEXT.empty, error: true });
     expect(sent).toEqual([]);
+  });
+
+  it("after a search or a read, refuses a message with a link it didn't find rather than drop it mid-sentence (#157)", async () => {
+    const page = "https://www.python.org/downloads/";
+    const cited = new Set<string>();
+    const { actions, sent } = setup({ links: { ...LINKS, cited } });
+    // Before the web brought anything back, a link nobody gave is dropped as always.
+    expect(await actions.send({ content: "Lihat https://evil.example/x ya" }, open())).toEqual({ content: DELIVERY_TEXT.sent });
+    cited.add(citedKey(page));
+    const release = "https://www.python.org/downloads/release/python-3152/";
+    expect(await actions.send({ content: `Rilisnya di ${release} dan daftarnya di ${page}` }, open())).toEqual({ content: DELIVERY_TEXT.uncited([release]), error: true });
+    // Links the site gave, the pages found, and links in code stay fine.
+    expect(await actions.send({ content: `Daftarnya di ${page}, info GDGoC di https://www.example.com/program\n\`\`\`\ncurl ${release}\n\`\`\`` }, open())).toEqual({ content: DELIVERY_TEXT.sent });
+    expect(sent.map((each) => each.content)).toEqual(["Lihat ya", `Daftarnya di ${page}, info GDGoC di https://www.example.com/program\n\`\`\`\ncurl ${release}\n\`\`\``]);
   });
 
   it("sends at most four messages and puts at most four reactions in a turn", async () => {

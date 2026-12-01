@@ -19,9 +19,9 @@ import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
-import { FACT_RETENTION_MS, applyEdit, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
+import { FACT_RETENTION_MS, applyEdit, namesIn, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
 import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
-import { WITHHELD, allowedLinks, cleanAnswer } from "./reply.ts";
+import { WITHHELD, allowedLinks, citedKey, cleanAnswer } from "./reply.ts";
 import { createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
 import { createChannelLocks } from "./locks.ts";
 
@@ -144,7 +144,7 @@ export interface ChatOptions {
   fetchImage?: typeof fetch;
   /** `STAFF_ROLE_IDS`, for what the chat does differently for staff (#119, #127). */
   staffRoleIds?: readonly string[];
-  /** `MEMBER_ROLE_ID`: who gets the knowledge's member-only sections in full (#150); unset, nobody does. */
+  /** `MEMBER_ROLE_ID`: who gets the knowledge's member-only sections in full (#150), and web search (#157); unset, nobody does. */
   memberRoleId?: string;
   /** `CREATOR_DISCORD_ID`: who made Gogo, the one person a message of its own may tag (#155); unset, nobody. */
   creatorId?: string;
@@ -868,6 +868,7 @@ export function createChat(options: ChatOptions) {
       decides: deciding,
       asker: named(message.author.id),
       member,
+      web: config.web,
       question,
       ...refOf(message.id),
       askerIsCreator: byCreator(message.author.id),
@@ -887,7 +888,9 @@ export function createChat(options: ChatOptions) {
     // Names a fact may not hold: everyone the chat sees here, and the members Discord has cached.
     const names = [...new Set([...[...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)].map(named), ...memberNames(message)])];
     // The creator's mention survives cleaning; only a message of the model's own may tag them (#155).
-    const links = { ...allowedLinks(siteUrl, knowledge, site, channels), ...(creatorId ? { users: new Set([creatorId]) } : {}) };
+    // The pages the web brought back this turn may be cited too, as they arrive (#157).
+    const cited = new Set<string>();
+    const links = { ...allowedLinks(siteUrl, knowledge, site, channels), cited, ...(creatorId ? { users: new Set([creatorId]) } : {}) };
 
     // A chime-in takes its slot before it shows typing or reacts, and only if none came first in the
     // channel meanwhile; a turn that then shows nothing gives the slot back (#119).
@@ -934,6 +937,7 @@ export function createChat(options: ChatOptions) {
       signal,
       remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id, teacher, at: countedAt(message) }, burst),
       actions: delivery.actions,
+      cite: (found: readonly string[]) => found.forEach((link) => cited.add(citedKey(link))),
     };
 
     /**
@@ -962,6 +966,8 @@ export function createChat(options: ChatOptions) {
       const noted = writable && result ? keepNote(message, where, result.note, kept?.note, kept !== undefined, startedAt, instruction === "forget-all") : false;
       // Someone whose memory was off asked to be remembered: it's on now, and they're told how to see it (#100).
       if (noted && !kept) await delivery.say(say.notedFirst, undefined, signal);
+      const web = webLogged(result, [...names, named(message.author.id)]);
+      if (web.named) log.warn("a web query held a name or a Discord id", { where });
       log.info("chat answered", {
         where,
         followed,
@@ -977,6 +983,9 @@ export function createChat(options: ChatOptions) {
         answerTokens: result?.answerTokens,
         model: result?.model,
         thoughtTokens: result?.thoughtTokens,
+        searches: web.searches,
+        reads: web.reads,
+        webErrors: web.errors,
         ...logged,
       });
     };
@@ -1412,4 +1421,16 @@ function sayIt(seen: Seen, all: readonly Seen[], named: (id: string) => string):
   const replied = seen.replyTo === undefined ? undefined : all.find((other) => other.id === seen.replyTo);
   const to = replied && (replied.self ? "kamu" : named(replied.author));
   return { speaker: seen.self ? undefined : named(seen.author), text: seen.text, at: seen.at, replyTo: to };
+}
+
+/**
+ * What the log keeps of a turn's web use (#157): how many searches and page reads, and the error
+ * codes, never a query or an address; and whether a query or address held a name from the
+ * conversation or a Discord id, which the instructions forbid and only the log can tell after.
+ */
+function webLogged(result: ModelAnswer | undefined, names: readonly string[]): { searches?: number; reads?: number; errors?: string; named: boolean } {
+  const web = result?.web;
+  if (!web) return { named: false };
+  const named = [...web.searches, ...web.reads].some((sent) => namesIn(sent, names) || /\d{17,20}/.test(sent));
+  return { searches: web.searches.length, reads: web.reads.length, ...(web.errors.length > 0 ? { errors: web.errors.join(",") } : {}), named };
 }

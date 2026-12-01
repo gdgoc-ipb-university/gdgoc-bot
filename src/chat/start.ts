@@ -188,6 +188,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     communityMemory: config.provider === "anthropic",
     digestDailyLimit: config.provider === "anthropic" && options.reads ? config.digestDailyLimit : 0,
     memoryLog: config.memoryLogChannelId !== undefined,
+    // Web search and page reading for members (#157): with Anthropic, CHAT_WEB on, and a Member role to tell them by.
+    web: config.provider === "anthropic" && config.web !== false && options.memberRoleId !== undefined,
   });
 
   return {
