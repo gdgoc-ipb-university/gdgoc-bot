@@ -27,13 +27,17 @@ export function priceOf(model: string | undefined): Price {
   return USD_PER_MTOK[model ?? ""] ?? (USD_PER_MTOK[DEFAULT_ANTHROPIC_MODEL] as Price);
 }
 
-/** What an answer cost at the price of the model that gave it, in millionths of a US dollar, for the daily counts (#129). */
-export function costMicroUsd(answer: Pick<ModelAnswer, "promptTokens" | "cacheReadTokens" | "cacheWriteTokens" | "answerTokens" | "thoughtTokens" | "model">): number {
+/** A web search, at $10 per 1,000 on top of the tokens (#157); reading a page costs only its tokens. */
+export const WEB_SEARCH_MICRO_USD = 10_000;
+
+/** What an answer cost at the price of the model that gave it, its web searches included, in millionths of a US dollar, for the daily counts (#129). */
+export function costMicroUsd(answer: Pick<ModelAnswer, "promptTokens" | "cacheReadTokens" | "cacheWriteTokens" | "answerTokens" | "thoughtTokens" | "model" | "web">): number {
   const price = priceOf(answer.model);
   const read = answer.cacheReadTokens ?? 0;
   const written = answer.cacheWriteTokens ?? 0;
   const fresh = Math.max(0, (answer.promptTokens ?? 0) - read - written);
   const output = (answer.answerTokens ?? 0) + (answer.thoughtTokens ?? 0);
   // Tokens times dollars per million tokens is millionths of a dollar.
-  return fresh * price.input + written * price.cacheWrite + read * price.cacheRead + output * price.output;
+  const searches = (answer.web?.searches.length ?? 0) * WEB_SEARCH_MICRO_USD;
+  return fresh * price.input + written * price.cacheWrite + read * price.cacheRead + output * price.output + searches;
 }
