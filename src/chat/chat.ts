@@ -279,7 +279,7 @@ export function createChat(options: ChatOptions) {
         log.info("community memory changed", { action: applied.changed.action, factId: applied.changed.fact.id });
         factChanged?.(applied.changed);
         if (applied.changed.action === "save" && by.at) count(by.at, { learned: 1 });
-      } else log.info("community memory change refused", { action: edit.action });
+      } else log.info("community memory change refused", { action: edit.action, kind: edit.kind ?? "fact", why: applied.refused });
       return applied.result;
     } catch (error) {
       log.error("could not change the community memory", { error });
