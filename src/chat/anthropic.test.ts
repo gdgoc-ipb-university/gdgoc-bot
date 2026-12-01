@@ -727,7 +727,7 @@ describe("the tool loop (#155)", () => {
     const [refused, held] = results(create.mock.calls[1]?.[0]);
     expect(refused).toEqual({ type: "tool_result", tool_use_id: "toolu_1", content: "Tidak terkirim: tautan itu tidak boleh.", is_error: true });
     expect(held).toMatchObject({ type: "tool_result", tool_use_id: "toolu_2", is_error: true });
-    expect(String(held?.content)).toMatch(/^Belum selesai: ada pesan di respons ini yang tidak terkirim\./);
+    expect(typeof held?.content === "string" ? held.content : "").toMatch(/^Belum selesai: ada pesan di respons ini yang tidak terkirim\./);
     expect(answer).toMatchObject({ finished: true, requests: 2 });
 
     // A message refused because the turn is over still ends it with the finish.
