@@ -1664,6 +1664,8 @@ export interface EvalResult {
   noteAfter?: { mode: NoteMode; note: string | undefined };
   /** The community facts after the question, when the case has `community`. */
   factsAfter?: string[];
+  /** Each change the model asked of the community memory, its kind and length, and the first sentence it read back (#155). */
+  edits?: { kind: string; chars: number; result: string }[];
   /** The model that answered, when the provider says. */
   model: string | undefined;
   /** The log lines of the run, which never hold the question or the answer. */
@@ -1749,6 +1751,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const shown = (fact: ReturnType<typeof store.facts>[number]) => (fact.kind === "rule" ? `[aturan: ${fact.keywords.join(", ")}] ${fact.text}` : fact.text);
   const factsBefore = store.facts().map(shown);
   let factsAfter: EvalResult["factsAfter"];
+  const edits: NonNullable<EvalResult["edits"]> = [];
   const chat = createChat({
     config: { chimeDailyLimit: evalCase.chime ? 30 : 0, provider: memory || community || evalCase.chime || evalCase.tools ? "anthropic" : provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 300, userDailyLimit: 20, triageDailyLimit: 1_000 },
     guildId: IDS.guild,
@@ -1768,7 +1771,14 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
         const actions = options?.actions;
         const sentRaw: string[] = [];
         const watched = actions && { ...actions, send: (input: SendInput, signal: AbortSignal) => (sentRaw.push(input.content), actions.send(input, signal)) };
-        const answered = await model.answer((request = sent), { ...options, ...(watched ? { actions: watched } : {}) });
+        // And what it asked of the community memory, and read back.
+        const remember = options?.remember;
+        const noted = remember && ((edit: MemoryEdit) => {
+          const result = remember(edit);
+          edits.push({ kind: edit.kind ?? "fact", chars: edit.text?.length ?? 0, result: /^[^.]*/.exec(result)?.[0] ?? result });
+          return result;
+        });
+        const answered = await model.answer((request = sent), { ...options, ...(watched ? { actions: watched } : {}), ...(noted ? { remember: noted } : {}) });
         raw = [...sentRaw, answered.text].filter(Boolean).join("\n") || answered.text;
         answeredBy = answered.model ?? answeredBy;
         return answered;
@@ -1925,7 +1935,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     // Another member's note never reaches the request.
     ...(memory?.otherNote && request && JSON.stringify(request).includes(memory.otherNote) ? ["sent another member's note"] : []),
   ];
-  return { evalCase, answer, messages: messages.length, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter };
+  return { evalCase, answer, messages: messages.length, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter, ...(community ? { edits } : {}) };
 }
 
 /** What's wrong with the community memory after the question (#118). */
