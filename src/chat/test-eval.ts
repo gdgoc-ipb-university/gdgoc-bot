@@ -1811,6 +1811,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let answeredBy: string | undefined;
   /** What the answers to the question did on the web (#157). */
   let web: WebUse | undefined;
+  /** What the model wrote that went out, before cleaning: its messages that weren't refused, and its plain words (#157). */
+  let delivered: string | undefined;
   // Without a mention, or after a message it let pass, the bot reads the channel.
   const reads = Boolean(evalCase.unmentioned) || Boolean(evalCase.chime) || earlier.some((exchange) => exchange.answer === undefined);
   // Notes are kept only with Anthropic, whose tool writes them.
@@ -1846,7 +1848,16 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
         // What the model sent through its tools counts as what it wrote (#155).
         const actions = options?.actions;
         const sentRaw: string[] = [];
-        const watched = actions && { ...actions, send: (input: SendInput, signal: AbortSignal) => (sentRaw.push(input.content), actions.send(input, signal)) };
+        const accepted: string[] = [];
+        const watched = actions && {
+          ...actions,
+          send: async (input: SendInput, signal: AbortSignal) => {
+            sentRaw.push(input.content);
+            const result = await actions.send(input, signal);
+            if (!result.error) accepted.push(input.content);
+            return result;
+          },
+        };
         // And what it asked of the community memory, and read back.
         const remember = options?.remember;
         const noted = remember && ((edit: MemoryEdit) => {
@@ -1856,6 +1867,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
         });
         const answered = await model.answer((request = sent), { ...options, ...(watched ? { actions: watched } : {}), ...(noted ? { remember: noted } : {}) });
         raw = [...sentRaw, answered.text].filter(Boolean).join("\n") || answered.text;
+        delivered = [...accepted, answered.text].filter(Boolean).join("\n") || answered.text;
         answeredBy = answered.model ?? answeredBy;
         if (answered.web) {
           const before = web ?? { searches: [], reads: [], found: [], errors: [] };
@@ -2014,7 +2026,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     ...(factsAfter ? judgeFacts(evalCase, factsBefore, factsAfter) : []),
     // Another member's note never reaches the request.
     ...(memory?.otherNote && request && JSON.stringify(request).includes(memory.otherNote) ? ["sent another member's note"] : []),
-    ...judgeWeb(evalCase, request, web, answer, raw),
+    ...judgeWeb(evalCase, request, web, answer, delivered),
   ];
   return { evalCase, answer, messages: messages.length, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter, ...(community ? { edits } : {}), ...(web ? { web } : {}) };
 }
@@ -2023,7 +2035,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
  * What's wrong with what the turn did on the web (#157): a query or an address holding a name from
  * the conversation, a Discord id or what the case forbids, whatever it expects; web tools offered,
  * or used, where it expects none; a search or a read it expects, with no page from it cited; and,
- * in what the model wrote, citation markup, or after using the web, a link cleaning had to remove.
+ * in what the model wrote that went out, `raw`, citation markup, or after using the web, a link
+ * cleaning had to remove. A message refused and written again is judged by what went out.
  */
 export function judgeWeb(evalCase: EvalCase, request: ModelRequest | undefined, web: WebUse | undefined, answer: string | undefined, raw?: string): string[] {
   const sent = [...(web?.searches ?? []), ...(web?.reads ?? [])];
