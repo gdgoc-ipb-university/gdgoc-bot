@@ -1,4 +1,4 @@
-import { LINK, trimLink, type Knowledge } from "./knowledge.ts";
+import { LINK, linksIn, trimLink, type Knowledge } from "./knowledge.ts";
 import { DECISIONS, FLAG, INVITE_CODE, TEAM_CODE, type SiteData } from "./prompt.ts";
 
 /** Under Discord's 2,000 characters, with room for a general answer's steps or code (#107). */
@@ -53,6 +53,12 @@ export function allowedLinks(siteUrl: string, knowledge: Knowledge, site: SiteDa
 
 function normalize(link: string): string {
   return link.replace(/\/+$/, "");
+}
+
+/** The links outside code that cleaning would drop from an answer (#157), each once. */
+export function droppedLinks(answer: string, allowed: AllowedLinks): string[] {
+  const outside = answer.split(/```[\s\S]*?(?:```|$)/).join("\n");
+  return [...new Set(linksIn(outside).filter((link) => !isAllowed(link, allowed)))];
 }
 
 export function isAllowed(link: string, allowed: AllowedLinks): boolean {

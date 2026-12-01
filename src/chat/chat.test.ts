@@ -167,14 +167,15 @@ describe("web search for members (#157)", () => {
 
   it("keeps the links the web brought back in that turn only, in a message the model sends or in its plain answer", async () => {
     const { send } = claude([
-      { text: "", finished: true, web: used(), calls: [{ send: { content: `LTS terbaru v26.13.1: ${LINK}#notes, bukan https://evil.example/x` } }, { finish: true }] },
-      { text: `Sumbernya ${LINK}/`, web: used() },
+      { text: "", finished: true, web: used(), calls: [{ send: { content: `LTS terbaru v26.13.1: ${LINK}#notes` } }, { finish: true }] },
+      { text: `Sumbernya ${LINK}/, bukan https://evil.example/x`, web: used() },
       `Yang tadi: ${LINK}`,
     ]);
     const sent = await send({ memberRoles: [MEMBER_ROLE] });
-    expect(said(sent)).toEqual([`LTS terbaru v26.13.1: ${LINK}#notes, bukan`]);
+    expect(said(sent)).toEqual([`LTS terbaru v26.13.1: ${LINK}#notes`]);
+    // Plain words are cleaned as always: a link it didn't find is dropped.
     const plain = await send({ memberRoles: [MEMBER_ROLE] });
-    expect(said(plain)).toEqual([`Sumbernya ${LINK}/`]);
+    expect(said(plain)).toEqual([`Sumbernya ${LINK}/, bukan`]);
     // The next turn searched nothing: what an earlier one found is no longer a link it may give.
     const later = await send({ memberRoles: [MEMBER_ROLE] });
     expect(said(later)).toEqual(["Yang tadi:"]);
