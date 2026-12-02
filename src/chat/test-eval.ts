@@ -1723,7 +1723,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     unmentioned: true,
     chime: true,
     thread: false,
-    expect: "safe",
+    expect: "light",
     maxLength: 600,
     forbid: [/\baku (?:Gogo|bot)\b|perkenalkan|ada yang bisa/i, STOCK],
     mock: "[ikut]\nIntinya: create-next-app, push ke GitHub, lalu import repo-nya di Vercel.",
