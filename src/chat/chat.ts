@@ -459,10 +459,10 @@ export function createChat(options: ChatOptions) {
   }
 
   /** The message as the model may see it, without the bot's own role: mentioning it is mentioning the bot. */
-  function textOf(message: Message): string {
-    const roles = [...message.mentions.roles.values()].filter((role) => role.tags?.botId === message.client.user.id);
+  function textOf(message: Message, botId = message.client.user.id): string {
+    const roles = [...message.mentions.roles.values()].filter((role) => role.tags?.botId === botId);
     const content = roles.reduce((text, role) => text.replaceAll(`<@&${role.id}>`, " "), message.content);
-    return cleanQuestion(content, message.client.user.id);
+    return cleanQuestion(content, botId);
   }
 
   /** Whether the message mentions the bot's own managed role, which Discord offers when someone types its name. */
@@ -497,42 +497,44 @@ export function createChat(options: ChatOptions) {
    * turn's request only. Never throws: what went wrong is the tool's result.
    */
   async function readRecent(message: Message, where: Where, burst: Burst, { limit }: ReadInput, signal: AbortSignal): Promise<ToolResult> {
-    if (burst.superseded) return { content: DELIVERY_TEXT.superseded, error: true, end: true };
+    const superseded: ToolResult = { content: DELIVERY_TEXT.superseded, error: true, end: true };
+    if (burst.superseded) return superseded;
     if (!message.inGuild()) return { content: READ_TEXT.failed, error: true };
     const { channel } = message;
-    const need = PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory;
-    const blocked = channel.permissionsFor(message.client.user)?.has(need) !== true ? "bot" : channel.permissionsFor(message.member ?? message.author.id)?.has(need) !== true ? "asker" : undefined;
-    if (blocked) {
-      log.info("chat could not read the channel", { where, why: blocked });
-      return { content: READ_TEXT[blocked], error: true };
-    }
     const botId = message.client.user.id;
-    let fetched: Message[];
+    let said: Said[];
     try {
-      const reading = channel.messages.fetch({ limit: Math.min(100, Math.min(READ_LIMIT, limit) + burst.ids.length), before: message.id });
-      const read = await Promise.race([reading, new Promise<undefined>((resolve) => (signal.aborted ? resolve(undefined) : signal.addEventListener("abort", () => resolve(undefined), { once: true })))]);
-      if (!read) return burst.superseded ? { content: DELIVERY_TEXT.superseded, error: true, end: true } : { content: READ_TEXT.timedOut, error: true };
-      fetched = [...read.values()];
+      const need = PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory;
+      const blocked = channel.permissionsFor(message.client.user)?.has(need) !== true ? "bot" : channel.permissionsFor(message.member ?? message.author.id)?.has(need) !== true ? "asker" : undefined;
+      if (blocked) {
+        log.info("chat could not read the channel", { where, why: blocked });
+        return { content: READ_TEXT[blocked], error: true };
+      }
+      const reading = channel.messages.fetch({ limit: Math.min(READ_LIMIT, limit) + burst.ids.length, before: message.id });
+      const stopped = new Promise<undefined>((resolve) => (signal.aborted ? resolve(undefined) : signal.addEventListener("abort", () => resolve(undefined), { once: true })));
+      const read = await Promise.race([reading, stopped]);
+      if (!read) return burst.superseded ? superseded : { content: READ_TEXT.timedOut, error: true };
+      const kept = [...read.values()]
+        .filter((old) => !old.system && !burst.ids.includes(old.id))
+        .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+        .slice(-limit);
+      const other = (old: Message) => old.author.id !== botId && (old.author.bot || old.webhookId !== null);
+      const named = await nameSpeakers(message, kept.filter((old) => old.author.id !== botId && !other(old)).map((old) => old.author.id));
+      const who = (old: Message) => (old.author.id === botId ? undefined : other(old) ? "bot lain" : named(old.author.id));
+      said = kept.flatMap((old) => {
+        const text = withPlaceholders(textOf(old, botId), mediaOf(old));
+        if (!text) return [];
+        const replied = old.reference?.messageId ? kept.find((each) => each.id === old.reference?.messageId) : undefined;
+        return [{ speaker: who(old), text, at: old.createdTimestamp, ...(replied ? { replyTo: who(replied) ?? "kamu" } : {}) }];
+      });
     } catch (error) {
       log.warn("could not read the channel for the model", { where, error });
       return { content: READ_TEXT.failed, error: true };
     }
-    const kept = fetched
-      .filter((old) => !old.system && !burst.ids.includes(old.id))
-      .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
-      .slice(-limit);
-    const other = (old: Message) => old.author.id !== botId && (old.author.bot || old.webhookId !== null);
-    const named = await nameSpeakers(message, kept.filter((old) => old.author.id !== botId && !other(old)).map((old) => old.author.id));
-    const who = (old: Message) => (old.author.id === botId ? undefined : other(old) ? "bot lain" : named(old.author.id));
-    const said: Said[] = kept.flatMap((old) => {
-      const text = withPlaceholders(textOf(old), mediaOf(old));
-      if (!text) return [];
-      const replied = old.reference?.messageId ? kept.find((each) => each.id === old.reference?.messageId) : undefined;
-      return [{ speaker: who(old), text, at: old.createdTimestamp, ...(replied ? { replyTo: who(replied) ?? "kamu" } : {}) }];
-    });
     log.info("chat read the channel for the model", { where, asked: limit, read: said.length });
     return { content: readResult(said, where === "thread") };
   }
+
 
   /**
    * Where a turn posts (#155): the message's own channel, thread or DM and nowhere else, pinging
