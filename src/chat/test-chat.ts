@@ -5,7 +5,7 @@ import type { MemoryEdit } from "./facts.ts";
 import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
-import type { ReactInput, SendInput, ToolResult } from "./tools.ts";
+import type { ReactInput, ReadInput, SendInput, ToolResult } from "./tools.ts";
 
 /** Made-up ids for the chat's tests. */
 export const IDS = {
@@ -89,6 +89,8 @@ export interface FakeMessageOptions {
   roles?: { id: string; tags?: { botId?: string } }[];
   /** When it was last edited; never by default. */
   editedAt?: number;
+  /** Permissions the bot or the author lacks in the channel, as `PermissionFlagsBits`; none by default (#156). */
+  lacks?: { bot?: bigint; author?: bigint };
 }
 
 let lastId = 0;
@@ -111,6 +113,11 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
     isThread: () => Boolean(options.thread),
     parentId: options.thread ? IDS.channel : null,
     sendTyping: vi.fn(async () => {}),
+    // Whether the bot, by its user, or the author, by their member or id, has every permission asked (#156).
+    permissionsFor: (who: unknown) => {
+      const lacks = (who as { id?: string } | undefined)?.id === IDS.bot ? options.lacks?.bot : options.lacks?.author;
+      return { has: (bits: bigint) => (bits & (lacks ?? 0n)) === 0n };
+    },
     send: vi.fn(async (message: MessageCreateOptions) => {
       sent.push(message);
       replies.push(message);
@@ -182,7 +189,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
 }
 
 /** A tool call the fake model makes through the turn's actions, as the Anthropic loop does (#155). */
-export type FakeCall = { send: SendInput } | { react: ReactInput } | { finish: true };
+export type FakeCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { finish: true };
 
 export type FakeAnswer =
   | string
@@ -225,7 +232,9 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     // What the web brought back reaches the chat before the round's calls run, as with Anthropic (#157).
     if (web) options?.cite?.(web.found);
     for (const call of actions ? calls : []) {
-      const result = "send" in call ? await actions?.send(call.send, signal) : "react" in call ? await actions?.react(call.react, signal) : actions?.finish();
+      const closed: ToolResult = { content: "Alat ini tidak tersedia di pesan ini.", error: true };
+      const result =
+        "send" in call ? await actions?.send(call.send, signal) : "react" in call ? await actions?.react(call.react, signal) : "read" in call ? ((await actions?.read?.(call.read, signal)) ?? closed) : actions?.finish();
       if (result) results.push(result);
       if (result?.end) break;
     }

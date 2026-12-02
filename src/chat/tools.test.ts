@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { REACTIONS } from "./prompt.ts";
-import { MEMORY_TOOL, REACT_TOOL, TOOL_SPECS, malformed, reactInput, sendInput } from "./tools.ts";
+import { MEMORY_TOOL, READ_TOOL, REACT_TOOL, TOOL_SPECS, malformed, reactInput, readInput, sendInput } from "./tools.ts";
 
 describe("the tools' schemas", () => {
   it("are strict: closed objects whose required fields they all know", () => {
@@ -47,6 +47,22 @@ describe("reactInput", () => {
     expect(reactInput({ emoji: "🤡" })).toMatch(/emoji harus salah satu dari/);
     expect(reactInput({ emoji: "👍", message_id: 2 })).toMatch(/message_id/);
     expect(reactInput(null)).toBe("input harus objek");
+  });
+});
+
+describe("readInput (#156)", () => {
+  it("reads how many messages, 20 when unset, kept within 1 and 20", () => {
+    expect(readInput({})).toEqual({ limit: 20 });
+    expect(readInput({ limit: null })).toEqual({ limit: 20 });
+    expect(readInput({ limit: 5 })).toEqual({ limit: 5 });
+    expect(readInput({ limit: 0 })).toEqual({ limit: 1 });
+    expect(readInput({ limit: 500 })).toEqual({ limit: 20 });
+    expect(readInput({ limit: "5" })).toMatch(/limit/);
+    expect(readInput(null)).toBe("input harus objek");
+  });
+
+  it("takes no channel: only the turn's own can be read", () => {
+    expect(Object.keys(READ_TOOL.input_schema.properties)).toEqual(["limit"]);
   });
 });
 
