@@ -129,6 +129,26 @@ export const READ_TOOL: ToolSpec = {
   summary: "membaca sampai 20 pesan terakhir di channel atau thread tempat kamu ditanya, tidak di channel lain",
 };
 
+/** The longest thread name Discord takes. */
+export const THREAD_NAME_LIMIT = 100;
+
+/**
+ * A public thread on the message being answered, for long help (#156): the turn's messages go
+ * there from then on. It takes a name only: no channel, no other message.
+ */
+export const THREAD_TOOL: ToolSpec = {
+  name: "start_thread",
+  description:
+    "Buka thread publik dari pesan orang yang bertanya, untuk bantuan yang panjang. Setelah itu send_message mengirim ke thread itu sampai giliranmu selesai. Hanya di channel, sekali per giliran, dan tidak saat kamu ikut nimbrung tanpa dipanggil. Thread tertutup sendiri setelah sehari tanpa pesan.",
+  input_schema: {
+    type: "object",
+    properties: { name: { type: "string", description: "Judul thread: topiknya, singkat, paling panjang 100 karakter, tanpa nama orang." } },
+    required: ["name"],
+    additionalProperties: false,
+  },
+  summary: "membuka thread publik dari pesan orang yang bertanya kepadamu, untuk bantuan yang panjang",
+};
+
 /**
  * Web search and page reading (#157), Anthropic's own tools rather than ours, so no spec here: what
  * they do in plain words, for Gogo to tell a member who asks.
@@ -136,7 +156,7 @@ export const READ_TOOL: ToolSpec = {
 export const WEB_SUMMARY = "mencari di internet dan membaca halaman web, untuk orang yang punya role Member";
 
 /** Every tool, in the order they're sent: the same on every answer and digest, whatever a turn may use. */
-export const TOOL_SPECS: readonly ToolSpec[] = [SEND_TOOL, REACT_TOOL, FINISH_TOOL, NOTE_TOOL, MEMORY_TOOL, READ_TOOL];
+export const TOOL_SPECS: readonly ToolSpec[] = [SEND_TOOL, REACT_TOOL, FINISH_TOOL, NOTE_TOOL, MEMORY_TOOL, READ_TOOL, THREAD_TOOL];
 
 /** What a tool call gives back to the model; `end` ends the turn after this round. */
 export interface ToolResult {
@@ -165,6 +185,20 @@ export interface TurnActions {
   finish(): ToolResult;
   /** Reads the turn's own channel or thread (#156); unset where there's nothing to read, as in a DM. */
   read?(input: ReadInput, signal: AbortSignal): Promise<ToolResult>;
+  /** Starts a thread on the message being answered, where the turn's messages go next (#156); unset in a DM. */
+  thread?(input: ThreadInput, signal: AbortSignal): Promise<ToolResult>;
+}
+
+export interface ThreadInput {
+  name: string;
+}
+
+/** `start_thread`'s input, or why it's malformed. */
+export function threadInput(input: unknown): ThreadInput | string {
+  if (!isRecord(input)) return "input harus objek";
+  const { name } = input;
+  if (typeof name !== "string" || !name.trim()) return "name harus teks yang tidak kosong";
+  return { name: name.trim() };
 }
 
 export interface ReadInput {

@@ -481,6 +481,7 @@ const SENDING = `Cara mengirim:
 - Setelah pesan terakhirmu, panggil finish_turn di respons yang sama. Kalau tidak ada yang perlu dikatakan, panggil finish_turn saja.
 - Jangan menutup dengan kalimat layanan seperti "semoga membantu", "ada lagi yang bisa dibantu?", atau "jangan ragu bertanya lagi".
 - Pesan di channel atau thread ini yang tidak ada di percakapan yang kamu lihat bisa kamu baca dengan read_recent_messages, misalnya kalau ditanya apa yang tadi dibicarakan. Alat itu hanya membaca channel atau thread tempat kamu ditanya: kalau diminta membaca channel lain, bilang kamu tidak bisa.
+- Untuk bantuan yang panjang, misalnya langkah-langkah dari awal sampai akhir, penjelasan beberapa bagian, atau kode yang butuh beberapa pesan, buka thread dulu dengan start_thread dari pesan orang yang bertanya, lalu kirim jawabanmu lewat send_message seperti biasa: pesannya masuk ke thread itu. Jawaban yang cukup satu atau dua pesan tetap di sini, tanpa thread. Jangan buka thread saat kamu ikut nimbrung tanpa dipanggil, di DM, atau kalau sudah di dalam thread.
 - Hasil alat yang diawali turn_superseded berarti pesan yang kamu tanggapi sudah diganti, diubah, atau dihapus: berhenti tanpa mengirim apa pun lagi. Hasil lain yang gagal bilang kenapa; perbaiki lalu panggil lagi kalau masih perlu.`;
 
 /**

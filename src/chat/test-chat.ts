@@ -5,7 +5,7 @@ import type { MemoryEdit } from "./facts.ts";
 import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
-import type { ReactInput, ReadInput, SendInput, ToolResult } from "./tools.ts";
+import type { ReactInput, ReadInput, SendInput, ThreadInput, ToolResult } from "./tools.ts";
 
 /** Made-up ids for the chat's tests. */
 export const IDS = {
@@ -91,6 +91,8 @@ export interface FakeMessageOptions {
   editedAt?: number;
   /** Permissions the bot or the author lacks in the channel, as `PermissionFlagsBits`; none by default (#156). */
   lacks?: { bot?: bigint; author?: bigint };
+  /** Starting a thread on it throws this (#156). */
+  threadError?: Error;
 }
 
 let lastId = 0;
@@ -130,6 +132,21 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
       }),
     },
   };
+  /** The thread the bot started on it, and what it sent and typed there (#156). */
+  const threads: { name: string; autoArchiveDuration: number | undefined; sent: MessageCreateOptions[]; typed: number }[] = [];
+  const startThread = vi.fn(async ({ name, autoArchiveDuration }: { name: string; autoArchiveDuration?: number }) => {
+    if (options.threadError) throw options.threadError;
+    const thread = { name, autoArchiveDuration, sent: [] as MessageCreateOptions[], typed: 0 };
+    threads.push(thread);
+    return {
+      id: IDS.thread,
+      sendTyping: async () => void thread.typed++,
+      send: async (sent: MessageCreateOptions) => {
+        thread.sent.push(sent);
+        return { id: `92000000000000${String(thread.sent.length).padStart(4, "0")}` };
+      },
+    };
+  });
   const authorId = options.author?.id ?? IDS.author;
   const names = options.names ?? MEMBERS[authorId] ?? { nickname: null, globalName: null };
   const fetchMember = vi.fn(async (id: string) => {
@@ -179,17 +196,19 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
       reactions.push(emoji);
       return {};
     }),
+    hasThread: false,
+    startThread,
     reply: vi.fn(async (reply: MessageReplyOptions) => {
       replies.push(reply);
       return options.replyId ? { id: options.replyId } : {};
     }),
     client: { user: { id: IDS.bot, displayName: "Gogo" }, guilds: { cache: new Map(serverRoles === undefined ? [] : [[IDS.guild, { members: { fetch: fetchServerMember } }]]) } },
   };
-  return { message: message as unknown as Message, raw: message, replies, reactions, sent, reactedTo, channel, fetchServerMember };
+  return { message: message as unknown as Message, raw: message, replies, reactions, sent, reactedTo, channel, fetchServerMember, threads, startThread };
 }
 
 /** A tool call the fake model makes through the turn's actions, as the Anthropic loop does (#155). */
-export type FakeCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { finish: true };
+export type FakeCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { thread: ThreadInput } | { finish: true };
 
 export type FakeAnswer =
   | string
@@ -233,8 +252,14 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
     if (web) options?.cite?.(web.found);
     for (const call of actions ? calls : []) {
       const closed: ToolResult = { content: "Alat ini tidak tersedia di pesan ini.", error: true };
-      const result =
-        "send" in call ? await actions?.send(call.send, signal) : "react" in call ? await actions?.react(call.react, signal) : "read" in call ? ((await actions?.read?.(call.read, signal)) ?? closed) : actions?.finish();
+      const calling = async (): Promise<ToolResult | undefined> => {
+        if ("send" in call) return actions?.send(call.send, signal);
+        if ("react" in call) return actions?.react(call.react, signal);
+        if ("read" in call) return (await actions?.read?.(call.read, signal)) ?? closed;
+        if ("thread" in call) return (await actions?.thread?.(call.thread, signal)) ?? closed;
+        return actions?.finish();
+      };
+      const result = await calling();
       if (result) results.push(result);
       if (result?.end) break;
     }

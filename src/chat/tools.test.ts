@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { REACTIONS } from "./prompt.ts";
-import { MEMORY_TOOL, READ_TOOL, REACT_TOOL, TOOL_SPECS, malformed, reactInput, readInput, sendInput } from "./tools.ts";
+import { MEMORY_TOOL, READ_TOOL, REACT_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, sendInput, threadInput } from "./tools.ts";
 
 describe("the tools' schemas", () => {
   it("are strict: closed objects whose required fields they all know", () => {
@@ -63,6 +63,15 @@ describe("readInput (#156)", () => {
 
   it("takes no channel: only the turn's own can be read", () => {
     expect(Object.keys(READ_TOOL.input_schema.properties)).toEqual(["limit"]);
+  });
+});
+
+describe("threadInput (#156)", () => {
+  it("reads the thread's name, and takes no channel or message", () => {
+    expect(threadInput({ name: " Setup Next.js " })).toEqual({ name: "Setup Next.js" });
+    expect(threadInput({ name: "  " })).toMatch(/name/);
+    expect(threadInput({})).toMatch(/name/);
+    expect(Object.keys(THREAD_TOOL.input_schema.properties)).toEqual(["name"]);
   });
 });
 
