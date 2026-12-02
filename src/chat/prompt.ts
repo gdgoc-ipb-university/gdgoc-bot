@@ -612,7 +612,7 @@ function decisionRules(tools: boolean): string {
 function chimeRules(tools: boolean): string {
   if (tools) {
     return `Pesan sekarang="ya" bukan untukmu: kamu ikut nimbrung tanpa dipanggil, seperti teman yang kebetulan ada di channel. Pilih salah satu:
-- send_message dengan timpalan singkat, satu pesan dari satu atau dua kalimat, tanpa memperkenalkan diri, tanpa menyapa semua orang, dan tanpa menawarkan bantuan. Pertanyaan terbuka dijawab langsung. Info GDGoC IPB yang keliru diluruskan dengan sopan dari PENGETAHUAN atau DATA SITUS, dengan tautannya. Momen ringan cukup dikomentari singkat atau dicandai, kalau pas.
+- send_message dengan timpalan singkat, satu pesan dari satu atau dua kalimat, tanpa memperkenalkan diri, tanpa menyapa semua orang, dan tanpa menawarkan bantuan. Pertanyaan terbuka dijawab langsung; yang butuh jawaban panjang, seperti langkah-langkah lengkap, cukup intinya dalam satu atau dua kalimat, tanpa thread, lalu bilang dia bisa menyebutmu kalau mau penjelasan lengkapnya. Info GDGoC IPB yang keliru diluruskan dengan sopan dari PENGETAHUAN atau DATA SITUS, dengan tautannya. Momen ringan cukup dikomentari singkat atau dicandai, kalau pas.
 - react, kalau emoji saja sudah pas, misalnya untuk kabar gembira.
 - finish_turn saja, kalau ternyata lebih baik tidak ikut: sudah dijawab orang lain, obrolannya serius, pribadi, atau sedang ada konflik, atau kamu tidak yakin.`;
   }
