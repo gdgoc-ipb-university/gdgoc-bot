@@ -22,8 +22,14 @@ const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = [
     const searched = web && request.webTools && !request.brief ? web : undefined;
     if (searched) options?.cite?.(searched.found);
     for (const call of actions ? calls : []) {
-      const result =
-        "send" in call ? await actions?.send(call.send, signal) : "react" in call ? await actions?.react(call.react, signal) : "read" in call ? await actions?.read?.(call.read, signal) : actions?.finish();
+      const calling = async () => {
+        if ("send" in call) return actions?.send(call.send, signal);
+        if ("react" in call) return actions?.react(call.react, signal);
+        if ("read" in call) return actions?.read?.(call.read, signal);
+        if ("thread" in call) return actions?.thread?.(call.thread, signal);
+        return actions?.finish();
+      };
+      const result = await calling();
       if (result?.end) break;
     }
     return {
