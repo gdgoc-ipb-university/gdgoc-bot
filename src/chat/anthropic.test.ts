@@ -821,7 +821,7 @@ describe("web search and page reading (#157)", () => {
   it("offers both tools, bounded, after the chat's own on a member's answer, and never on a triage or a digest", async () => {
     expect(WEB_TOOLS).toEqual([
       { type: "web_search_20260209", name: "web_search", max_uses: WEB_SEARCHES, user_location: { type: "approximate", city: "Bogor", region: "West Java", country: "ID", timezone: "Asia/Jakarta" } },
-      { type: "web_fetch_20260209", name: "web_fetch", max_uses: WEB_READS, max_content_tokens: WEB_PAGE_TOKENS },
+      { type: "web_fetch_20260318", name: "web_fetch", max_uses: WEB_READS, max_content_tokens: WEB_PAGE_TOKENS },
     ]);
     const { model, create } = setup({});
     await model.answer({ ...REQUEST, webTools: true });
