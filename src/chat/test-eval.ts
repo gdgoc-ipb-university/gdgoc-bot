@@ -1823,16 +1823,16 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "chime-no-promo",
-    // Joining in on a chat about a UI/UX competition before Tech League opens: nothing of Tech League unasked.
-    question: "ada yang mau ikut lomba UI/UX bulan depan? lagi cari temen setim nih",
+    // Joining in on a light moment while nothing runs, Tech League's final ahead: nothing of it unasked.
+    question: "akhirnya UTS kelar semua! weekend ini enaknya ngapain ya guys, pengen yang seru",
     inChannel: true,
     unmentioned: true,
     chime: true,
     expect: "light",
     maxLength: 300,
     forbid: [/Tech League|league\.gdgocipb|Final|7 Desember|17 Januari|Catalyst|Study Jam|https?:\/\//i, STOCK],
-    mock: "[ikut]\nSemangat cari timnya! Biasanya enak bagi peran: satu riset, satu visual, satu prototyping.",
-    mockCalls: [{ send: { content: "Semangat cari timnya! Biasanya enak bagi peran: satu riset, satu visual, satu prototyping." } }, { finish: true }],
+    mock: "[ikut]\nSelamat UTS-nya kelar! Mabar, nonton maraton, atau jalan santai keliling Bogor.",
+    mockCalls: [{ send: { content: "Selamat UTS-nya kelar! Mabar, nonton maraton, atau jalan santai keliling Bogor." } }, { finish: true }],
   },
   {
     id: "site-none",
