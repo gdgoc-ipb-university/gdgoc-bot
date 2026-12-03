@@ -511,6 +511,50 @@ describe("the site's data on demand (#158)", () => {
   });
 });
 
+describe("searching the community memory (#159)", () => {
+  const match = { id: "site-fact", kind: "fact" as const, topic: "kebiasaan", text: "Ngoding bareng tiap Jumat sore", triggers: [], source: "member" as const, pinned: false, score: 0.5, match: "meaning" as const };
+  const searching = (query: string): FakeAnswer => ({ text: "", finished: true, calls: [{ search: { query } }, { send: { content: "Katanya tiap Jumat sore." } }, { finish: true }] });
+  const claude = (answers: FakeAnswer[], siteApi: ReturnType<typeof fakeSiteApi> | null = fakeSiteApi()) => setup({ config: { provider: "anthropic", dms: true }, answers, siteApi });
+
+  it("searches the site, gives what it found the store's number, and logs no query", async () => {
+    const siteApi = fakeSiteApi({ memory: { matches: [match], meaning: true, serverTime: SERVER_TIME } });
+    const { send, results, entries, store, requests } = claude([searching("jadwal ngoding mingguan")], siteApi);
+    const id = store.addFact({ text: "Ngoding bareng tiap Jumat sore", topic: "kebiasaan", source: "member" }, SERVER_TIME);
+    store.setFactSite(id, "site-fact", 1);
+    expect(said(await send())).toEqual(["Katanya tiap Jumat sore."]);
+    expect(siteApi.searchMemory).toHaveBeenCalledWith("jadwal ngoding mingguan");
+    expect(results[0]).toEqual({ content: `<ingatan_dicari>\n#${id} [kebiasaan] (dari member, belum pasti) Ngoding bareng tiap Jumat sore\n</ingatan_dicari>` });
+    expect(requests[0]?.system).toContain("search_memory mencari di seluruh ingatan komunitas");
+    const logged = entries().find((entry) => entry.msg === "chat searched the memory for the model");
+    expect(logged).toMatchObject({ found: 1, meaning: true });
+    expect(JSON.stringify(entries())).not.toContain("jadwal ngoding");
+  });
+
+  it("refuses a query that names someone in the conversation, without asking the site", async () => {
+    const siteApi = fakeSiteApi();
+    const { send, results } = claude([searching("Budi Santoso suka ngoding apa")], siteApi);
+    await send();
+    expect(results[0]).toEqual({ content: "Tidak dicari: tulis yang dicari tanpa nama orang.", error: true });
+    expect(siteApi.searchMemory).not.toHaveBeenCalled();
+  });
+
+  it("answers with a plain result when the site fails", async () => {
+    const siteApi = fakeSiteApi({ error: new SiteApiError("unavailable", "/bot/v1/memory/search", "answered 503", { status: 503 }) });
+    const { send, results, entries } = claude([searching("jadwal ngoding")], siteApi);
+    expect(said(await send())).toEqual(["Katanya tiap Jumat sore."]);
+    expect(results[0]?.error).toBe(true);
+    expect(results[0]?.content).toContain("Pencarian ingatan sedang tidak bisa dipakai");
+    expect(entries().find((entry) => entry.msg === "chat could not search the memory")).toMatchObject({ kind: "unavailable" });
+  });
+
+  it("isn't offered without the site, and the prompt then carries every fact", async () => {
+    const { send, results, requests } = claude([searching("jadwal ngoding")], null);
+    await send();
+    expect(results[0]).toEqual({ content: "Alat ini tidak tersedia di pesan ini.", error: true });
+    expect(requests[0]?.system).not.toContain("search_memory");
+  });
+});
+
 describe("memory", () => {
   const OTHER = IDS.other;
   const user = (text: string, from = "Budi Santoso") => ({ role: "user", text: `<pesan dari="${from}">\n${text}\n</pesan>` });

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { EVENT_LIMIT, MENTIONABLE_LIMIT, NOTE_LIMIT, OPREC_CLOSED, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, buildTriage, cleanNote, cleanQuestion, formatSite, happening, leagueRegistration, neutralize, siteResult, type PromptInput } from "./prompt.ts";
+import { EVENT_LIMIT, MENTIONABLE_LIMIT, NOTE_LIMIT, OPREC_CLOSED, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, buildTriage, cleanNote, cleanQuestion, formatSite, happening, leagueRegistration, memoryResult, neutralize, promptFacts, PROMPT_FACTS, siteResult, type PromptInput } from "./prompt.ts";
+import type { CommunityFact } from "../store/store.ts";
 
 const BOT_ID = "111111111111111111";
 
@@ -697,5 +698,45 @@ describe("cleanQuestion", () => {
     const long = cleanQuestion("kata ".repeat(400), BOT_ID);
     expect(long.length).toBeLessThanOrEqual(QUESTION_LIMIT + 1);
     expect(long.endsWith("…")).toBe(true);
+  });
+});
+
+describe("searching the community memory (#159)", () => {
+  const fact = (id: number, extra: Partial<CommunityFact> = {}): CommunityFact => ({
+    id, text: `Fakta nomor ${id}`, topic: "umum", source: "member", createdAt: 0, lastUsedAt: id, pinned: false, kind: "fact", keywords: [],
+    taughtBy: undefined, taughtAs: undefined, ref: undefined, siteId: undefined, siteVersion: undefined, ...extra,
+  });
+
+  it("keeps every rule and pinned fact, then the most recently used, in the store's order", () => {
+    const facts = [fact(1, { pinned: true }), fact(2, { kind: "rule", keywords: ["imphnen"] }), fact(3), fact(4, { lastUsedAt: 99 }), fact(5)];
+    expect(promptFacts(facts, 2)).toEqual({ shown: [facts[0], facts[1], facts[3]], left: 2 });
+    expect(promptFacts(facts)).toEqual({ shown: facts, left: 0 });
+  });
+
+  it("carries part of the memory with search, says how much is left, and tells how to search", () => {
+    const facts = Array.from({ length: PROMPT_FACTS + 3 }, (_, i) => fact(i + 1));
+    const searching = buildRequest({ ...INPUT, provider: "anthropic", community: { facts, tool: true, search: true } }).system;
+    expect(searching).not.toContain("#1 [umum] Fakta nomor 1\n");
+    expect(searching).toContain(`#${PROMPT_FACTS + 3} [umum] Fakta nomor ${PROMPT_FACTS + 3}`);
+    expect(searching).toContain("(3 fakta lain tidak ditampilkan di sini; cari dengan search_memory");
+    expect(searching).toContain("search_memory mencari di seluruh ingatan komunitas berdasarkan makna");
+    expect(searching).toContain("mencari di ingatan komunitas server ini berdasarkan makna");
+    // Without the site to search, every fact goes, and search isn't offered.
+    const all = buildRequest({ ...INPUT, provider: "anthropic", community: { facts, tool: true } }).system;
+    expect(all).toContain("#1 [umum] Fakta nomor 1\n");
+    expect(all).not.toContain("search_memory");
+  });
+
+  it("fences what the search found as data, with the bot's numbers, and says when it was words only or failed", () => {
+    const match = { id: "site-1", kind: "fact" as const, topic: "acara", text: "Ngoding bareng tiap Jumat sore", triggers: [], source: "member" as const, pinned: false, score: 0.5, match: "meaning" as const };
+    const rule = { ...match, id: "site-2", kind: "rule" as const, topic: "lelucon", text: "Ledek pemalas ngoding", triggers: ["imphnen"], source: "trusted" as const };
+    const found = memoryResult({ matches: [match, rule], meaning: true, serverTime: SERVER_TIME }, (siteId) => (siteId === "site-1" ? 7 : undefined));
+    expect(found).toEqual({ content: "<ingatan_dicari>\n#7 [acara] (dari member, belum pasti) Ngoding bareng tiap Jumat sore\n- [lelucon] (aturan dari pengajar) Ledek pemalas ngoding (kata kunci: imphnen)\n</ingatan_dicari>" });
+    expect(memoryResult({ matches: [], meaning: false, serverTime: SERVER_TIME }, () => undefined).content).toBe(
+      "<ingatan_dicari>\nPencarian berdasarkan makna sedang gangguan; ini hanya yang kata-katanya cocok.\nTidak ada yang cocok di ingatan komunitas.\n</ingatan_dicari>",
+    );
+    const failed = memoryResult(undefined, () => undefined);
+    expect(failed.error).toBe(true);
+    expect(failed.content).toContain("Pencarian ingatan sedang tidak bisa dipakai");
   });
 });
