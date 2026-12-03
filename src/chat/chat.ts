@@ -20,9 +20,10 @@ import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, namesIn, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
-import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, readResult, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { WITHHELD, allowedLinks, citedKey, cleanAnswer } from "./reply.ts";
-import { createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
+import { DELIVERY_TEXT, createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
+import { READ_LIMIT, type ReadInput, type ToolResult } from "./tools.ts";
 import { createChannelLocks } from "./locks.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -75,6 +76,14 @@ export const CREATOR_TAG_COOLDOWN_MS = 10 * 60_000;
 
 /** What the model reads when it tries to react in a channel set to quiet, joining in or answering unasked (#129, #155). */
 export const QUIET_NO_REACTIONS = "Channel ini diatur tenang: jangan beri reaksi sebagai ganti jawaban. Kirim pesan singkat, atau akhiri dengan finish_turn.";
+
+/** What the model reads back when `read_recent_messages` can't read (#156): it carries on from what it sees. */
+export const READ_TEXT = {
+  bot: "Tidak bisa dibaca: kamu tidak punya izin melihat channel ini atau membaca riwayat pesannya. Jawab dari percakapan yang kamu lihat, dan bilang terus terang kalau tidak bisa melihat pesan yang dimaksud.",
+  asker: "Tidak bisa dibaca: orang yang bertanya tidak punya izin melihat channel ini atau membaca riwayat pesannya, jadi kamu juga tidak boleh membacakannya. Jawab dari percakapan yang kamu lihat.",
+  failed: "Tidak bisa dibaca: Discord menolak atau tidak menjawab. Jawab dari percakapan yang kamu lihat, dan bilang terus terang kalau tidak bisa melihat pesan yang dimaksud.",
+  timedOut: "Tidak bisa dibaca: Discord terlalu lama menjawab. Jawab dari percakapan yang kamu lihat.",
+};
 
 /** What /status shows of the chat: the day's use, and the model that last answered since the start. */
 export interface ChatReport extends ChatStatus {
@@ -450,10 +459,10 @@ export function createChat(options: ChatOptions) {
   }
 
   /** The message as the model may see it, without the bot's own role: mentioning it is mentioning the bot. */
-  function textOf(message: Message): string {
-    const roles = [...message.mentions.roles.values()].filter((role) => role.tags?.botId === message.client.user.id);
+  function textOf(message: Message, botId = message.client.user.id): string {
+    const roles = [...message.mentions.roles.values()].filter((role) => role.tags?.botId === botId);
     const content = roles.reduce((text, role) => text.replaceAll(`<@&${role.id}>`, " "), message.content);
-    return cleanQuestion(content, message.client.user.id);
+    return cleanQuestion(content, botId);
   }
 
   /** Whether the message mentions the bot's own managed role, which Discord offers when someone types its name. */
@@ -480,6 +489,52 @@ export function createChat(options: ChatOptions) {
     const text = cleanQuestion(content, message.client.user.id);
     if (text) buffer.add(message.channelId, { id, author: message.client.user.id, self: true, at: now(), replyTo, text });
   }
+
+  /**
+   * Reads the turn's own channel or thread for the model (#156): the messages before the one it
+   * answers, its burst's left out, from Discord, when the asker and the bot may both see them
+   * there. Masked as the conversation is, by display name, and kept nowhere: they live in this
+   * turn's request only. Never throws: what went wrong is the tool's result.
+   */
+  async function readRecent(message: Message, where: Where, burst: Burst, { limit }: ReadInput, signal: AbortSignal): Promise<ToolResult> {
+    const superseded: ToolResult = { content: DELIVERY_TEXT.superseded, error: true, end: true };
+    if (burst.superseded) return superseded;
+    if (!message.inGuild()) return { content: READ_TEXT.failed, error: true };
+    const { channel } = message;
+    const botId = message.client.user.id;
+    let said: Said[];
+    try {
+      const need = PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory;
+      const blocked = channel.permissionsFor(message.client.user)?.has(need) !== true ? "bot" : channel.permissionsFor(message.member ?? message.author.id)?.has(need) !== true ? "asker" : undefined;
+      if (blocked) {
+        log.info("chat could not read the channel", { where, why: blocked });
+        return { content: READ_TEXT[blocked], error: true };
+      }
+      const reading = channel.messages.fetch({ limit: Math.min(READ_LIMIT, limit) + burst.ids.length, before: message.id });
+      const stopped = new Promise<undefined>((resolve) => (signal.aborted ? resolve(undefined) : signal.addEventListener("abort", () => resolve(undefined), { once: true })));
+      const read = await Promise.race([reading, stopped]);
+      if (!read) return burst.superseded ? superseded : { content: READ_TEXT.timedOut, error: true };
+      const kept = [...read.values()]
+        .filter((old) => !old.system && !burst.ids.includes(old.id))
+        .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+        .slice(-limit);
+      const other = (old: Message) => old.author.id !== botId && (old.author.bot || old.webhookId !== null);
+      const named = await nameSpeakers(message, kept.filter((old) => old.author.id !== botId && !other(old)).map((old) => old.author.id));
+      const who = (old: Message) => (old.author.id === botId ? undefined : other(old) ? "bot lain" : named(old.author.id));
+      said = kept.flatMap((old) => {
+        const text = withPlaceholders(textOf(old, botId), mediaOf(old));
+        if (!text) return [];
+        const replied = old.reference?.messageId ? kept.find((each) => each.id === old.reference?.messageId) : undefined;
+        return [{ speaker: who(old), text, at: old.createdTimestamp, ...(replied ? { replyTo: who(replied) ?? "kamu" } : {}) }];
+      });
+    } catch (error) {
+      log.warn("could not read the channel for the model", { where, error });
+      return { content: READ_TEXT.failed, error: true };
+    }
+    log.info("chat read the channel for the model", { where, asked: limit, read: said.length });
+    return { content: readResult(said, where === "thread") };
+  }
+
 
   /**
    * Where a turn posts (#155): the message's own channel, thread or DM and nowhere else, pinging
@@ -936,7 +991,8 @@ export function createChat(options: ChatOptions) {
     const answering = {
       signal,
       remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id, teacher, at: countedAt(message) }, burst),
-      actions: delivery.actions,
+      // Only a channel or a thread has messages to read (#156); in a DM the exchanges are all there already.
+      actions: where === "dm" ? delivery.actions : { ...delivery.actions, read: (input: ReadInput, waits: AbortSignal) => readRecent(message, where, burst, input, waits) },
       cite: (found: readonly string[]) => found.forEach((link) => cited.add(citedKey(link))),
     };
 
