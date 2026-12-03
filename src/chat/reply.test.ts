@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { ANSWER_LIMIT, WITHHELD, allowedLinks, citedKey, cleanAnswer, isAllowed } from "./reply.ts";
+import { ANSWER_LIMIT, WITHHELD, allowedLinks, citedKey, cleanAnswer, isAllowed, withoutCallMarkup } from "./reply.ts";
 
 const KNOWLEDGE: Knowledge = {
   sections: [
@@ -87,6 +87,11 @@ describe("cleanAnswer", () => {
     );
   });
 
+  it("keeps the space before a word that starts with a dot, and drops it before punctuation that ends a word (#183)", () => {
+    expect(cleanAnswer("Isi di .env lokal, bukan di .git atau .NET. Jangan di-push .", ALLOWED)).toBe("Isi di .env lokal, bukan di .git atau .NET. Jangan di-push.");
+    expect(cleanAnswer("Jalankan ./build.sh , lalu cek ( hasilnya ) !", ALLOWED)).toBe("Jalankan ./build.sh, lalu cek (hasilnya)!");
+  });
+
   it.each([
     ["a flag", "Flagnya GDGoCIPB{welcome-to-our-discord-server}, semangat!"],
     ["an invite code", "Kode undangan timnya ABCD-2345."],
@@ -132,6 +137,39 @@ describe("cleanAnswer", () => {
     const answer = "Kalimat yang cukup panjang untuk diulang. ".repeat(45);
     expect(cleanAnswer(answer, ALLOWED, 2_000)).toBe(answer.trim());
     expect((cleanAnswer(answer, ALLOWED) ?? "").length).toBeLessThanOrEqual(ANSWER_LIMIT);
+  });
+});
+
+describe("tool-call markup written as text (#183)", () => {
+  /** A tool call as the model sometimes writes it instead of making it, with a namespace prefix when given. */
+  const tag = (name: string, attributes = "") => `<${name}${attributes}>`;
+  const call = (tool: string, input: Record<string, string>, prefix = "", closed = true) =>
+    [
+      tag(`${prefix}invoke`, ` name="${tool}"`),
+      ...Object.entries(input).map(([key, value]) => `${tag(`${prefix}parameter`, ` name="${key}"`)}${value}${closed ? tag(`/${prefix}parameter`) : ""}`),
+      closed ? tag(`/${prefix}invoke`) : "",
+    ].join("\n");
+
+  it("keeps only the content of a written send_message, cleaned like any answer", () => {
+    expect(cleanAnswer(call("send_message", { content: "Banyak yang gratis: GitHub Pages atau Netlify.", reply_to: "m3" }), ALLOWED)).toBe("Banyak yang gratis: GitHub Pages atau Netlify.");
+    expect(cleanAnswer(`Oke.\n${call("send_message", { content: "Daftar di https://evil.example/x ya." })}`, ALLOWED)).toBe("Oke.\n\nDaftar di ya.");
+  });
+
+  it("drops a written call to any other tool whole, its input included", () => {
+    expect(cleanAnswer(call("update_note", { note: "Track Web, sekolah di SMA 1." }), ALLOWED)).toBeUndefined();
+    expect(cleanAnswer(`Siap, nanti aku ingat.\n${call("update_note", { note: "Track Web." })}\n${call("finish_turn", {})}`, ALLOWED)).toBe("Siap, nanti aku ingat.");
+  });
+
+  it("takes a call cut off at the end, a wrapper, a prefix and stray tags out too", () => {
+    const wrapped = `${tag("x:function_calls")}\n${call("send_message", { content: "Port 3000." }, "x:", false)}`;
+    expect(withoutCallMarkup(wrapped).trim()).toBe("Port 3000.");
+    expect(cleanAnswer(`Halo ${tag("/parameter")}${tag("/x:function_calls")}semua`, ALLOWED)).toBe("Halo semua");
+    expect(withoutCallMarkup("Pakai <involve> dan <parameters> di HTML-mu.")).toBe("Pakai <involve> dan <parameters> di HTML-mu.");
+  });
+
+  it("still withholds a secret inside a written call", () => {
+    expect(cleanAnswer(call("send_message", { content: "Kode tim kamu K7P2QX." }), ALLOWED)).toBe(WITHHELD);
+    expect(cleanAnswer(call("update_note", { note: "Kode tim K7P2QX." }), ALLOWED)).toBeUndefined();
   });
 });
 
