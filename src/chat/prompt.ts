@@ -584,9 +584,10 @@ export function promptFacts(facts: readonly CommunityFact[], limit = PROMPT_FACT
 /**
  * How Gogo searches the community memory (#159), while the site can be searched: the same for
  * every request, after the memory's rules. One short line: a longer one tipped answers to good
- * news into reacting beside the message in the live eval.
+ * news into reacting beside the message in the live eval, and without its last sentence the
+ * model sent web_search malformed input.
  */
-const SEARCH_RULES = `- search_memory mencari di seluruh ingatan komunitas berdasarkan makna, juga fakta yang tidak tampil di INGATAN KOMUNITAS, tapi tidak pernah catatan Memori siapa pun. Kalau ditanya soal kesepakatan, kebiasaan, istilah, atau cerita server ini dan INGATAN KOMUNITAS tidak menjawabnya, cari dulu dengan kata-katamu sendiri, tanpa nama orang; kalau tidak ketemu, bilang terus terang, jangan menebak. Hasilnya ikut aturan di atas.`;
+const SEARCH_RULES = `- search_memory mencari di seluruh ingatan komunitas berdasarkan makna, juga fakta yang tidak tampil di INGATAN KOMUNITAS, tapi tidak pernah catatan Memori siapa pun. Kalau ditanya soal kesepakatan, kebiasaan, istilah, atau cerita server ini dan INGATAN KOMUNITAS tidak menjawabnya, cari dulu dengan kata-katamu sendiri, tanpa nama orang; kalau tidak ketemu, bilang terus terang, jangan menebak. Hasilnya ikut aturan di atas. search_memory hanya untuk ingatan komunitas, bukan internet.`;
 
 /**
  * The community's facts, fenced as data: staff's, then members' as hearsay, then the rules teachers
