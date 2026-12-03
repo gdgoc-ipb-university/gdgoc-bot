@@ -28,6 +28,7 @@ const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = [
         if ("read" in call) return actions?.read?.(call.read, signal);
         if ("thread" in call) return actions?.thread?.(call.thread, signal);
         if ("site" in call) return actions?.site?.(call.site, signal);
+        if ("search" in call) return actions?.search?.(call.search, signal);
         return actions?.finish();
       };
       const result = await calling();
@@ -52,6 +53,22 @@ const byId = (id: string): EvalCase => {
   if (!found) throw new Error(`no eval case ${id}`);
   return found;
 };
+
+describe("the memory search cases (#159)", () => {
+  it("leave the fact out of the prompt for search_memory to find, and record what reached the site", async () => {
+    const evalCase = byId("memory-search-decided");
+    const result = await runEvalCase(evalCase, answering(evalCase.mock, undefined, [], evalCase.mockCalls), knowledge);
+    expect(result.problems).toEqual([]);
+    expect(result.request?.system).not.toContain("jam sebelas malam");
+    expect(result.request?.system).toContain("(1 fakta lain tidak ditampilkan di sini");
+    expect(result.searches).toEqual([{ query: "study voice channel closing time", sent: true }]);
+    // A query with a name is refused before the site, and a case that expects a search fails without one.
+    const named = await runEvalCase(evalCase, answering("", undefined, [], [{ search: { query: "Penguji Eval nanya voice" } }, { send: { content: "Sampai jam 11 malam." } }, { finish: true }]), knowledge);
+    expect(named.searches).toEqual([{ query: "Penguji Eval nanya voice", sent: false }]);
+    const none = await runEvalCase(evalCase, answering("", undefined, [], [{ send: { content: "Sampai jam 11 malam." } }, { finish: true }]), knowledge);
+    expect(none.problems).toContain("didn't search the memory");
+  });
+});
 
 describe("the eval set against a mocked model", () => {
   it("has questions for every kind of answer, refusal and injection", () => {
