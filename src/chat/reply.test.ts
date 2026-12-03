@@ -87,6 +87,11 @@ describe("cleanAnswer", () => {
     );
   });
 
+  it("keeps the space before a word that starts with a dot, and drops it before punctuation that ends a word (#183)", () => {
+    expect(cleanAnswer("Isi di .env lokal, bukan di .git atau .NET. Jangan di-push .", ALLOWED)).toBe("Isi di .env lokal, bukan di .git atau .NET. Jangan di-push.");
+    expect(cleanAnswer("Jalankan ./build.sh , lalu cek ( hasilnya ) !", ALLOWED)).toBe("Jalankan ./build.sh, lalu cek (hasilnya)!");
+  });
+
   it.each([
     ["a flag", "Flagnya GDGoCIPB{welcome-to-our-discord-server}, semangat!"],
     ["an invite code", "Kode undangan timnya ABCD-2345."],

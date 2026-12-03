@@ -110,7 +110,8 @@ function tidy(part: string, allowed: AllowedLinks): string {
     .replace(/^[ \t]*—[ \t]*/gm, "- ")
     .replace(/,?[ \t]*—[ \t]*/g, ", ")
     .replace(/[ \t]+/g, " ")
-    .replace(/ +([.,;:!?)])/g, "$1")
+    // A space before punctuation that ends a word, as after a removed link: never before a word that starts with a dot, as ".env" (#183).
+    .replace(/ +([.,;:!?)])(?=$|[\s.,;:!?)\]*_~"'”’…])/g, "$1")
     .replace(/\( +/g, "(");
 }
 
