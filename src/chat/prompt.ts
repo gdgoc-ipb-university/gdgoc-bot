@@ -583,10 +583,10 @@ export function promptFacts(facts: readonly CommunityFact[], limit = PROMPT_FACT
 
 /**
  * How Gogo searches the community memory (#159), while the site can be searched: the same for
- * every request, after the memory's rules.
+ * every request, after the memory's rules. One short line: a longer one tipped answers to good
+ * news into reacting beside the message in the live eval.
  */
-const SEARCH_RULES = `- search_memory mencari di seluruh ingatan komunitas berdasarkan makna, termasuk fakta yang tidak tampil di INGATAN KOMUNITAS. Kalau ditanya soal kesepakatan, keputusan, kebiasaan, istilah, channel, atau cerita server ini dan INGATAN KOMUNITAS tidak jelas menjawabnya, panggil search_memory dulu sebelum bilang tidak tahu. Tulis yang dicari dengan kata-katamu sendiri, singkat, tanpa nama orang. Hasilnya ikut aturan yang sama: fakta dari member tetap belum pasti, dan info resmi GDGoC IPB tetap dari PENGETAHUAN dan DATA SITUS.
-- Ingatan komunitas tidak pernah berisi catatan Memori siapa pun, jadi search_memory tidak bisa dipakai untuk mencari tahu tentang orang tertentu. Kalau hasilnya kosong atau pencarian sedang tidak bisa dipakai, bilang terus terang kamu tidak menemukannya, jangan menebak.`;
+const SEARCH_RULES = `- search_memory mencari di seluruh ingatan komunitas berdasarkan makna, juga fakta yang tidak tampil di INGATAN KOMUNITAS, tapi tidak pernah catatan Memori siapa pun. Kalau ditanya soal kesepakatan, kebiasaan, istilah, atau cerita server ini dan INGATAN KOMUNITAS tidak menjawabnya, cari dulu dengan kata-katamu sendiri, tanpa nama orang; kalau tidak ketemu, bilang terus terang, jangan menebak. Hasilnya ikut aturan di atas.`;
 
 /**
  * The community's facts, fenced as data: staff's, then members' as hearsay, then the rules teachers
