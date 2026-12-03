@@ -12,7 +12,7 @@ import type {
   BetaToolUseBlock,
   BetaUsage,
   BetaWebFetchTool20260318,
-  BetaWebSearchTool20260318,
+  BetaWebSearchTool20260209,
   MessageCreateParamsNonStreaming as BetaMessageCreateParamsNonStreaming,
 } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { ThinkingLevel } from "../config.ts";
@@ -79,12 +79,13 @@ const CHAPTER_LOCATION = { type: "approximate", city: "Bogor", region: "West Jav
 /**
  * Anthropic's web search and page reading with dynamic filtering (#157), after the chat's own
  * tools, for a member's answer only. They run on Anthropic's side: their calls and results come
- * back in the response, and go back with it unchanged. The `_20260318` versions (#189): with
- * `_20260209`, Sonnet 5.5 often called them directly with its input wrapped in `params`, which
- * Anthropic rejects as `invalid_tool_input`. `response_inclusion` stays `full`, so the result
- * blocks the turn cites from come back.
+ * back in the response, and go back with it unchanged. Page reading is on `_20260318` (#189):
+ * with `_20260209`, Sonnet 5.5 often called it directly with its input wrapped in `params`, which
+ * Anthropic rejects as `invalid_tool_input`; its `response_inclusion` stays `full`, so the result
+ * blocks the turn cites from come back. Search stays on `_20260209`: on `_20260318` the model
+ * wrote citation markup into its messages in the live eval.
  */
-export const WEB_SEARCH_TOOL: BetaWebSearchTool20260318 = { type: "web_search_20260318", name: "web_search", max_uses: WEB_SEARCHES, user_location: CHAPTER_LOCATION };
+export const WEB_SEARCH_TOOL: BetaWebSearchTool20260209 = { type: "web_search_20260209", name: "web_search", max_uses: WEB_SEARCHES, user_location: CHAPTER_LOCATION };
 export const WEB_FETCH_TOOL: BetaWebFetchTool20260318 = { type: "web_fetch_20260318", name: "web_fetch", max_uses: WEB_READS, max_content_tokens: WEB_PAGE_TOKENS };
 export const WEB_TOOLS: readonly BetaToolUnion[] = [WEB_SEARCH_TOOL, WEB_FETCH_TOOL];
 /** A message's or reaction's waits, the writer's typing and another turn holding the channel among them. */
