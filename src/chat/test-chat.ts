@@ -5,7 +5,7 @@ import type { MemoryEdit } from "./facts.ts";
 import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
-import type { ReactInput, ReadInput, SendInput, ThreadInput, ToolResult } from "./tools.ts";
+import type { ReactInput, ReadInput, SendInput, SiteInput, ThreadInput, ToolResult } from "./tools.ts";
 
 /** Made-up ids for the chat's tests. */
 export const IDS = {
@@ -208,7 +208,7 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
 }
 
 /** A tool call the fake model makes through the turn's actions, as the Anthropic loop does (#155). */
-export type FakeCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { thread: ThreadInput } | { finish: true };
+export type FakeCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { thread: ThreadInput } | { site: SiteInput } | { finish: true };
 
 export type FakeAnswer =
   | string
@@ -257,6 +257,7 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
         if ("react" in call) return actions?.react(call.react, signal);
         if ("read" in call) return (await actions?.read?.(call.read, signal)) ?? closed;
         if ("thread" in call) return (await actions?.thread?.(call.thread, signal)) ?? closed;
+        if ("site" in call) return (await actions?.site?.(call.site, signal)) ?? closed;
         return actions?.finish();
       };
       const result = await calling();
