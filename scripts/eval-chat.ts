@@ -124,7 +124,7 @@ for (const [index, evalCase] of cases.entries()) {
   if (result.raw !== undefined && result.raw !== result.answer) console.log(`  (model: ${oneLine(result.raw)})`);
   if (result.triage !== undefined) console.log(`  triage: ${decisionTag(result.triage)}${result.raw !== undefined ? `, then ${decisionTag(result.raw)}` : ""}`);
   if (evalCase.media?.length) console.log(`  media: ${evalCase.media.map((each) => each.kind).join(", ")}; prompt tokens ${spent.answers.prompt + spent.triage.prompt - tokensBefore}, ${spent.answers.ms + spent.triage.ms - before} ms`);
-  if (result.factsAfter) console.log(`  memory after: ${result.factsAfter.length === 0 ? "(empty)" : result.factsAfter.map(oneLine).join(" | ")}`);
+  if (result.factsAfter) console.log(`  memory after: ${result.factsAfter.length === 0 ? "(empty)" : result.factsAfter.length > 12 ? `${result.factsAfter.length} facts, the last ${oneLine(result.factsAfter.at(-1) ?? "")}` : result.factsAfter.map(oneLine).join(" | ")}`);
   if (result.edits) console.log(`  update_memory: ${result.edits.length === 0 ? "not called" : result.edits.map((edit) => `${edit.kind}, ${edit.chars} chars: ${edit.result}`).join(" | ")}`);
   if (result.web) {
     const { searches, reads, found, errors } = result.web;
