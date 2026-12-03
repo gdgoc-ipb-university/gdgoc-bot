@@ -18,7 +18,7 @@ import type {
 import type { ThinkingLevel } from "../config.ts";
 import { memoryEditOf } from "./facts.ts";
 import { MAX_OUTPUT_TOKENS, ModelError, type AnswerOptions, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
-import { FINISH_TOOL, MEMORY_TOOL as MEMORY, NOTE_TOOL as NOTE, REACT_TOOL, SEND_TOOL, TOOL_SPECS, malformed, reactInput, sendInput, type ToolResult, type ToolSpec } from "./tools.ts";
+import { FINISH_TOOL, MEMORY_TOOL as MEMORY, NOTE_TOOL as NOTE, REACT_TOOL, READ_TOOL, SEND_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, sendInput, threadInput, type ToolResult, type ToolSpec } from "./tools.ts";
 
 /**
  * The chat's model on Anthropic's Messages API, Claude Sonnet by default (#86, #154), through
@@ -86,6 +86,10 @@ export const WEB_FETCH_TOOL: BetaWebFetchTool20260209 = { type: "web_fetch_20260
 export const WEB_TOOLS: readonly BetaToolUnion[] = [WEB_SEARCH_TOOL, WEB_FETCH_TOOL];
 /** A message's or reaction's waits, the writer's typing and another turn holding the channel among them. */
 export const TOOL_TIMEOUT_MS = 60_000;
+/** Reads of the channel one turn may make (#156); a call past them is refused. */
+export const READS_PER_TURN = 2;
+/** How long one read, or starting a thread, waits for Discord. */
+export const READ_TIMEOUT_MS = 15_000;
 /** What the model reads back from a tool it may not use on this message. */
 const CLOSED_TOOL = "Alat ini tidak tersedia di pesan ini.";
 /** What the model reads back after writing the note. */
@@ -241,7 +245,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
       const limit = web ? WEB_TURN_FACTOR * turnMs : turnMs;
       const budget = AbortSignal.timeout(limit);
       const turn = brief ? options?.signal : options?.signal ? AbortSignal.any([options.signal, budget]) : budget;
-      const tools: TurnTools = { noteTool, memoryTool, digest, edits: 0, note: undefined, finished: false, late: false, acted: 0, delivered: 0, sent: 0 };
+      const tools: TurnTools = { noteTool, memoryTool, digest, edits: 0, reads: 0, note: undefined, finished: false, late: false, acted: 0, delivered: 0, sent: 0 };
       const responses: BetaMessage[] = [];
       const used: WebUse = { searches: [], reads: [], found: [], errors: [] };
       let calls = 0;
@@ -336,6 +340,8 @@ interface TurnTools {
   memoryTool?: boolean;
   digest?: boolean;
   edits: number;
+  /** Reads of the channel so far (#156). */
+  reads: number;
   note: string | undefined;
   finished: boolean;
   late: boolean;
@@ -400,6 +406,19 @@ async function run(use: BetaToolUseBlock, turn: TurnTools, options: AnswerOption
         const most = turn.digest ? MEMORY_EDITS_PER_DIGEST : MEMORY_EDITS_PER_ANSWER;
         if (++turn.edits > most) return { content: `Tidak diubah: paling banyak ${most} perubahan ingatan sekaligus. Jangan bilang sudah diingat.`, error: true };
         return { content: remember(edit) + (actions && !turn.digest ? THEN_SEND : "") };
+      }
+      case READ_TOOL.name: {
+        const input = readInput(use.input);
+        if (typeof input === "string") return malformed(READ_TOOL.name, input);
+        if (!actions?.read) return closed;
+        if (++turn.reads > READS_PER_TURN) return { content: `Tidak dibaca: paling banyak ${READS_PER_TURN} kali per giliran. Jawab dari yang sudah kamu baca.`, error: true };
+        return await actions.read(input, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(READ_TIMEOUT_MS)]));
+      }
+      case THREAD_TOOL.name: {
+        const input = threadInput(use.input);
+        if (typeof input === "string") return malformed(THREAD_TOOL.name, input);
+        if (!actions?.thread) return closed;
+        return await actions.thread(input, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(READ_TIMEOUT_MS)]));
       }
       default:
         return { content: `Tidak ada alat ${use.name}. Alatmu: ${TOOL_SPECS.map((spec) => spec.name).join(", ")}.`, error: true };
