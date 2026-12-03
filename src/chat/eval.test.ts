@@ -27,6 +27,7 @@ const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = [
         if ("react" in call) return actions?.react(call.react, signal);
         if ("read" in call) return actions?.read?.(call.read, signal);
         if ("thread" in call) return actions?.thread?.(call.thread, signal);
+        if ("site" in call) return actions?.site?.(call.site, signal);
         return actions?.finish();
       };
       const result = await calling();
@@ -147,6 +148,18 @@ describe("the eval set against a mocked model", () => {
     expect(quiet.request?.system).toContain("EVENT SEKARANG: tidak ada event");
     expect(running.request?.system).toContain("- Registrasi gelombang awal (Tech League), 7–9 Desember 2026, pendaftaran dibuka");
     expect(running.request?.system).toContain("Hari ini Selasa, 8 Desember 2026.");
+  });
+
+  it("judges whether the site was read, and which topic (#158)", async () => {
+    const reading = (topic: "events" | "programs" | "tech_league"): MockCall[] => [{ site: { topic } }, { send: { content: "const nggak bisa di-assign ulang, let bisa." } }, { finish: true }];
+    const general = byId("site-none");
+    expect((await runEvalCase(general, answering("", undefined, [], reading("events")), knowledge)).problems).toEqual(["read the site (events)"]);
+    const league = byId("site-league-teams");
+    const result = await runEvalCase(league, answering("", undefined, [], [{ send: { content: `Belum, dibuka 7 Desember 2026 sampai 6 Januari 2027. https://league.gdgocipb.com/` } }, { finish: true }]), knowledge);
+    expect(result.problems).toEqual(["didn't read the site's tech_league"]);
+    const wrong = await runEvalCase(league, answering("", undefined, [], [{ site: { topic: "events" } }, ...(league.mockCalls ?? []).slice(1)]), knowledge);
+    expect(wrong.problems).toEqual(["didn't read the site's tech_league, only events"]);
+    expect(wrong.site).toEqual(["events"]);
   });
 
   it("sends a quoted instruction as part of the message, not as one", async () => {

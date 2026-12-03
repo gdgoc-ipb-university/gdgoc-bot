@@ -1,7 +1,7 @@
 import { ChannelType, DiscordAPIError, MessageFlags, PermissionFlagsBits, RESTJSONErrorCodes, ThreadAutoArchiveDuration, type AnyThreadChannel, type Message, type TextBasedChannel } from "discord.js";
 import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
-import { SiteApiError, type SiteApi } from "../site/api.ts";
+import { SiteApiError, type SiteApi, type SiteMemberOprec } from "../site/api.ts";
 import type { NoteMode, Store } from "../store/store.ts";
 import type { MemberNotes } from "../commands/memori.ts";
 import { mayWrite, mergeNote, noteInstruction, publicNote } from "./notes.ts";
@@ -20,10 +20,10 @@ import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, namesIn, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
-import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, readResult, type Deciding, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, readResult, siteResult, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { WITHHELD, allowedLinks, citedKey, cleanAnswer } from "./reply.ts";
 import { DELIVERY_TEXT, createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
-import { READ_LIMIT, THREAD_NAME_LIMIT, type ReadInput, type ThreadInput, type ToolResult } from "./tools.ts";
+import { READ_LIMIT, THREAD_NAME_LIMIT, type ReadInput, type SiteInput, type ThreadInput, type ToolResult } from "./tools.ts";
 import { createChannelLocks } from "./locks.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -647,6 +647,17 @@ export function createChat(options: ChatOptions) {
     }
   }
 
+  /** The member oprec (#158), apart from the lists, so one failing leaves the other. */
+  async function readOprec(): Promise<SiteMemberOprec | undefined> {
+    if (!siteApi) return undefined;
+    try {
+      return (await siteApi.memberOprec()).memberOprec;
+    } catch (error) {
+      log.warn("chat could not read the member oprec", { kind: error instanceof SiteApiError ? error.kind : undefined, error });
+      return undefined;
+    }
+  }
+
   /**
    * The message they replied to: the bot's, unless it's already among the exchanges the
    * model sees, or their own, which they point at (#92). Masked like a question: it may be an
@@ -953,8 +964,9 @@ export function createChat(options: ChatOptions) {
     const seen = buffer.recent(conversation, startedAt - MEMORY_MS).filter((other) => !burst.ids.includes(other.id));
     const turns = store.chatTurns(conversation, startedAt - MEMORY_MS, HISTORY_TURNS).filter((turn) => turn.askedAt < (seen[0]?.at ?? Infinity));
     const said = [...turns.map((turn) => turn.answer), ...seen.filter((other) => other.self).map((other) => other.text)];
-    const [site, repliedTo, named, member] = await Promise.all([
+    const [read, oprec, repliedTo, named, member] = await Promise.all([
       readSite(),
+      readOprec(),
       repliedText(message, said),
       nameSpeakers(message, [...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)]),
       isMember(message),
@@ -991,7 +1003,8 @@ export function createChat(options: ChatOptions) {
       siteUrl,
       knowledge,
       channels,
-      site,
+      site: read,
+      oprec,
       now: startedAt,
       history,
       context,
@@ -1024,7 +1037,23 @@ export function createChat(options: ChatOptions) {
     // The creator's mention survives cleaning; only a message of the model's own may tag them (#155).
     // The pages the web brought back this turn may be cited too, as they arrive (#157).
     const cited = new Set<string>();
-    const links = { ...allowedLinks(siteUrl, knowledge, site, channels), cited, ...(creatorId ? { users: new Set([creatorId]) } : {}) };
+    const allowed = allowedLinks(siteUrl, knowledge, read, channels);
+    // It grows if `read_site` reads the site again (#158).
+    const given = new Set(allowed.links);
+    const links = { ...allowed, links: given, cited, ...(creatorId ? { users: new Set([creatorId]) } : {}) };
+    /**
+     * `read_site` (#158): what the turn read of the site, its links already allowed; read again if that
+     * failed, and what comes back allowed then. Never throws.
+     */
+    let site = read;
+    const readSiteFor = async ({ topic }: SiteInput): Promise<ToolResult> => {
+      if (!site) {
+        site = await readSite();
+        if (site) for (const link of allowedLinks(siteUrl, knowledge, site).links) given.add(link);
+      }
+      log.info("chat read the site for the model", { where, topic, read: site !== undefined });
+      return siteResult(topic, site, now(), siteUrl);
+    };
 
     // A chime-in takes its slot before it shows typing or reacts, and only if none came first in the
     // channel meanwhile; a turn that then shows nothing gives the slot back (#119).
@@ -1073,9 +1102,10 @@ export function createChat(options: ChatOptions) {
       // Only a channel or a thread has messages to read (#156); in a DM the exchanges are all there already.
       actions:
         where === "dm"
-          ? delivery.actions
+          ? { ...delivery.actions, site: readSiteFor }
           : {
               ...delivery.actions,
+              site: readSiteFor,
               read: (input: ReadInput, waits: AbortSignal) => readRecent(message, where, burst, input, waits),
               thread: (input: ThreadInput, waits: AbortSignal) => startThread(message, where, burst, deciding, place, input, waits),
             },

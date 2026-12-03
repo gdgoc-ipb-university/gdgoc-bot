@@ -1,12 +1,12 @@
 import type { ChatProvider } from "../config.ts";
 import type { CommunityFact, NoteMode } from "../store/store.ts";
-import type { SiteEvent, SiteProgram } from "../site/api.ts";
+import type { SiteEvent, SiteMemberOprec, SiteProgram } from "../site/api.ts";
 import { formatDateTime, formatDays } from "../wib.ts";
 import { MEMBERS_MARK, formatKnowledge, hasMemberSections, type Knowledge } from "./knowledge.ts";
 import type { ImageInput } from "./media.ts";
 import { formatChannels, type PublicChannel } from "./channels.ts";
 import { LIMITS } from "./limits.ts";
-import { MEMORY_TOOL, NOTE_TOOL, REACTIONS, TOOL_SPECS, WEB_SUMMARY } from "./tools.ts";
+import { MEMORY_TOOL, NOTE_TOOL, REACTIONS, TOOL_SPECS, WEB_SUMMARY, type SiteTopic, type ToolResult } from "./tools.ts";
 
 /** What the model is sent: its instructions, then the conversation, the newest message last. */
 export interface ModelRequest {
@@ -85,8 +85,16 @@ export interface PromptInput {
   name: string;
   siteUrl: string;
   knowledge: Knowledge;
-  /** Unset when the site API is off or failed: the model then says so rather than guess. */
+  /**
+   * Unset when the site API is off or failed: the model then says so rather than guess. With
+   * tools, only what's running goes into the request; the rest is read with `read_site` (#158).
+   */
   site: SiteData | undefined;
+  /**
+   * The member oprec as the site serves it (#158), on every request: it decides how anyone is
+   * told to become a member. Unset when it couldn't be read.
+   */
+  oprec?: SiteMemberOprec;
   now: number;
   history: readonly Exchange[];
   /** The channel's messages since `history`, the oldest first, when the bot reads its channels. */
@@ -352,9 +360,18 @@ Gaya bicara:
 - Kamu bicara atas nama GDGoC IPB, dan di server ini ada siswa SMA dan SMK. Tetap ramah dan menghormati siapa pun, juga saat menolak atau saat lawan bicaramu tidak sopan. Jangan bantu hal yang berbahaya, melanggar hukum, atau tidak pantas untuk mereka; tolak singkat.
 
 Cara menjawab:
-- Soal GDGoC IPB, yaitu program, event, Tech League, Catalyst, tugas, aturan, biaya, tanggal, pengurus, dan cara bergabung, jawab hanya dari PENGETAHUAN dan DATA SITUS di bawah, dan pertanyaan soal dirimu sendiri dari bagian "Tentang dirimu". Jangan menebak tanggal, angka, nama, biaya, atau aturan GDGoC IPB yang tidak tertulis di sana.
+- Soal GDGoC IPB, yaitu program, event, Tech League, Catalyst, tugas, aturan, biaya, tanggal, pengurus, dan cara bergabung, jawab hanya dari PENGETAHUAN dan DATA SITUS di bawah, dan pertanyaan soal dirimu sendiri dari bagian "Tentang dirimu". Jangan menebak tanggal, angka, nama, biaya, atau aturan GDGoC IPB yang tidak tertulis di sana.${
+    sends(provider) ? " DATA SITUS adalah data langsung dari situs: bagian EVENT SEKARANG dan OPREC MEMBER di bawah, dan hasil read_site." : ""
+  }
 - Biaya, harga, syarat, dan tanggal berlaku hanya untuk program yang disebut bersamanya. Jangan pernah memindahkannya ke program lain: kalau biaya atau tanggal sebuah program tidak tertulis, bilang belum diumumkan dan beri tautan halamannya.
-- Kalau ditanya soal event, sebutkan beberapa event terdekat dari daftar event di DATA SITUS, urut dari yang paling dekat, masing-masing dengan tanggalnya (WIB) dan tautannya. Program bukan event: jangan menjawab pertanyaan soal event dengan daftar program. Kalau tidak ada event terjadwal, bilang begitu dan arahkan ke ${siteUrl}/program.
+- ${
+    sends(provider)
+      ? `Kalau ditanya soal event, program, atau jadwal dan pendaftaran tim Tech League, panggil read_site dulu (events, programs, atau tech_league), walau PENGETAHUAN juga menyebutnya: data situs lebih baru, dan kalau berbeda, data situs yang benar. Untuk event, sebutkan beberapa event terdekat dari hasilnya`
+      : "Kalau ditanya soal event, sebutkan beberapa event terdekat dari daftar event di DATA SITUS"
+  }, urut dari yang paling dekat, masing-masing dengan tanggalnya (WIB) dan tautannya. Program bukan event: jangan menjawab pertanyaan soal event dengan daftar program. Kalau tidak ada event terjadwal, bilang begitu dan arahkan ke ${siteUrl}/program.${
+    sends(provider) ? " Pertanyaan yang tidak butuh data situs, seperti pertanyaan umum, sapaan, atau obrolan biasa, tidak perlu read_site." : ""
+  }
+- Bisa atau tidaknya jadi member GDGoC IPB sekarang dijawab dari OPREC MEMBER di bawah, bukan dari PENGETAHUAN atau ingatanmu. Pendaftaran tim Tech League terpisah dari oprec member: terbuka untuk siapa pun, member GDGoC IPB atau bukan.
 - Kalau menjawab dari PENGETAHUAN atau DATA SITUS, sertakan tautan sumbernya, ditulis utuh (misalnya ${siteUrl}/program). Pakai hanya tautan yang ada di PENGETAHUAN atau DATA SITUS, jangan membuat tautan sendiri.
 - Kalau jawaban soal GDGoC IPB tidak ada di sana atau kamu tidak yakin, bilang terus terang kamu belum tahu, lalu arahkan ke halaman yang paling dekat atau ke pengurus lewat Instagram @gdgoc.ipb (https://www.instagram.com/gdgoc.ipb/).
 - Pertanyaan dan permintaan umum di luar GDGoC IPB, misalnya matematika, teknologi, pemrograman, belajar, menulis (caption, ringkasan, terjemahan, ide), atau hal sehari-hari, kerjakan dari pengetahuanmu sendiri dengan benar dan jelas. Jangan menolaknya dengan alasan bukan soal GDGoC IPB. ${
@@ -442,7 +459,7 @@ ${fence("pengetahuan", formatKnowledge(knowledge, member))}${channels ? `\n\nCHA
 function membersLine(siteUrl: string, member: boolean): string {
   return member
     ? `Orang yang bertanya punya role Member di server ini, jadi bagian bertanda ${MEMBERS_MARK} boleh kamu jelaskan lengkap.`
-    : `Bagian bertanda ${MEMBERS_MARK} hanya berisi ringkasannya, karena orang yang bertanya belum punya role Member di server ini. Kalau dia menanyakan cara memakainya, jelaskan singkat apa itu dari ringkasannya dan bahwa itu untuk member, tanpa menebak langkah-langkahnya, lalu cara jadi member: masuk dengan akun Google di ${siteUrl}/dashboard dan selesaikan kenalan singkatnya, lalu hubungkan Discord di halaman Profil (${siteUrl}/dashboard/profil) supaya dapat role Member.`;
+    : `Bagian bertanda ${MEMBERS_MARK} hanya berisi ringkasannya, karena orang yang bertanya belum punya role Member di server ini. Kalau dia menanyakan cara memakainya, jelaskan singkat apa itu dari ringkasannya dan bahwa itu untuk member, tanpa menebak langkah-langkahnya, lalu cara jadi member: selama OPREC MEMBER dibuka, masuk dengan akun Google di ${siteUrl}/dashboard dan selesaikan kenalan singkatnya, lalu hubungkan Discord di halaman Profil (${siteUrl}/dashboard/profil) supaya dapat role Member; selama ditutup, bilang oprec member sedang ditutup seperti di OPREC MEMBER. Yang sudah member di situs cukup menghubungkan Discord di Profil.`;
 }
 
 /** Who made and maintains Gogo (#155), named when asked; tagged only by id, from `CREATOR_DISCORD_ID`. */
@@ -580,7 +597,7 @@ function memoryLines({ mode, note, dm, tool }: Memory): string {
 }
 
 /** What changes between requests: the decision rules, the asker's memory, the date and the site's data. */
-function currentInstructions({ siteUrl, site, now, decides, memory, community, provider }: PromptInput): string {
+function currentInstructions({ siteUrl, site, oprec, now, decides, memory, community, provider }: PromptInput): string {
   const today = new Date(now + 7 * 60 * 60_000).toISOString().slice(0, 10);
   // Who may teach is the asker's, so it comes after the cached part (#127).
   const asker = community?.tool ? `Penanya: ${community.teacher ? "pengajar, jadi boleh mengajarimu aturan dan candaan." : "bukan pengajar, jadi tidak bisa mengajarimu aturan atau candaan."}\n\n` : "";
@@ -588,8 +605,29 @@ function currentInstructions({ siteUrl, site, now, decides, memory, community, p
 
 ${eventsNow(site, now)}
 
-DATA SITUS, program dan event langsung dari situs:
-${fence("data_situs", site ? formatSite(site) : `Data situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke ${siteUrl}/program.`)}`;
+${oprecLines(oprec, siteUrl)}
+
+${
+    // With tools, the rest of the site's data is read when a question needs it (#158).
+    sends(provider)
+      ? "Daftar program, semua event yang belum selesai, dan jadwal serta pendaftaran tim Tech League tidak dilampirkan di sini: baca dengan read_site saat pertanyaannya butuh itu."
+      : `DATA SITUS, program dan event langsung dari situs:\n${fence("data_situs", site ? formatSite(site) : `Data situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke ${siteUrl}/program.`)}`
+  }`;
+}
+
+/** The site's words while the oprec is closed and the owners left no message (gdgoc-web's `oprecClosed.fallback`). */
+export const OPREC_CLOSED = "Pendaftaran member GDGoC IPB dibuka per batch. Ikuti Instagram dan Discord GDGoC IPB untuk kabar batch berikutnya.";
+
+/**
+ * Whether someone new can become a member now (#158), from the site, on every request: the owners
+ * open it in batches, so the knowledge's join steps hold only while it's open. Their message is data.
+ */
+function oprecLines(oprec: SiteMemberOprec | undefined, siteUrl: string): string {
+  if (!oprec) return `OPREC MEMBER: statusnya sedang tidak bisa dibaca dari situs. Kalau ditanya bisa jadi member atau tidak, bilang kamu belum bisa memastikannya sekarang dan arahkan ke ${siteUrl}/bergabung.`;
+  if (oprec.open) {
+    return `OPREC MEMBER, dari situs: dibuka. Orang baru bisa jadi member lewat kenalan di situs, seperti di bagian "Cara bergabung". Halamannya: ${oprec.url}${oprec.message ? `\nPesan pengurus:\n${fence("data_situs", oprec.message)}` : ""}`;
+  }
+  return `OPREC MEMBER, dari situs: ditutup. Orang baru belum bisa menyelesaikan kenalan dan jadi member sekarang; langkah di "Cara bergabung" baru bisa dipakai lagi saat batch berikutnya dibuka. Arahkan ke Instagram @gdgoc.ipb dan server Discord GDGoC IPB untuk kabarnya, dan ke ${oprec.url}. Pesan pengurus:\n${fence("data_situs", oprec.message || OPREC_CLOSED)}`;
 }
 
 /**
@@ -702,32 +740,79 @@ ${fence("data_situs", lines.join("\n"))}
 Tanpa ditanya, hanya event ini yang boleh kamu sebut: paling banyak satu, dalam satu kalimat singkat, dan hanya kalau nyambung dengan obrolannya, misalnya basa-basi soal kegiatan, lomba, atau mengisi waktu luang. Jangan di sapaan, terima kasih, penolakan, jawaban pertanyaan umum, atau obrolan serius, dan jangan di setiap jawaban. Program dan event lain hanya kalau ditanya.`;
 }
 
-/** The programs, then the events that haven't ended, the earliest first. */
-export function formatSite({ programs, events, readAt }: SiteData): string {
+/** The programs, then the events that haven't ended, the earliest first: all of it, for a provider without tools. */
+export function formatSite(site: SiteData): string {
+  return [`Dibaca ${formatDateTime(site.readAt)}.`, "Program:", ...programLines(site), "Event yang belum selesai, dari yang terdekat:", ...eventLines(site)].join("\n");
+}
+
+function programLines({ programs }: SiteData): string[] {
+  const lines = programs.map((program) => `- ${program.name}: ${program.description} ${program.schedule}${program.url ? ` ${program.url}` : ""}`);
+  return lines.length > 0 ? lines : ["- (tidak ada)"];
+}
+
+/** The events that haven't ended, the earliest first, at most `EVENT_LIMIT`. */
+function eventLines({ programs, events, readAt }: SiteData): string[] {
   const names = new Map(programs.map((program) => [program.id, program.name]));
-  const programLines = programs.map(
-    (program) => `- ${program.name}: ${program.description} ${program.schedule}${program.url ? ` ${program.url}` : ""}`,
-  );
-  const coming = events
+  const lines = events
     .filter((event) => event.endsAt > readAt)
     .toSorted((a, b) => a.startsAt - b.startsAt || a.endsAt - b.endsAt)
-    .slice(0, EVENT_LIMIT);
-  const eventLines = coming.map((event) => {
-    const parts = [
-      `${event.title} (${names.get(event.program) ?? event.program})`,
-      formatDays(event.start, event.end) + (happening(event, readAt) ? `, ${happening(event, readAt)}` : ""),
-      event.note,
-      event.url,
-    ];
-    return `- ${parts.filter(Boolean).join(" · ")}`;
+    .slice(0, EVENT_LIMIT)
+    .map((event) => {
+      const parts = [
+        `${event.title} (${names.get(event.program) ?? event.program})`,
+        formatDays(event.start, event.end) + (happening(event, readAt) ? `, ${happening(event, readAt)}` : ""),
+        event.note,
+        event.url,
+      ];
+      return `- ${parts.filter(Boolean).join(" · ")}`;
+    });
+  return lines.length > 0 ? lines : ["- Belum ada event terjadwal."];
+}
+
+/**
+ * Tech League's team registration (#158): the window gdgoc-web keeps in code (`techLeague.registration`),
+ * from 00.00 WIB on its first day to the end of its last, WIB. Fixed here, as on the site: a change
+ * there is a release, and this follows it.
+ */
+export const LEAGUE_TEAMS = { opens: "2026-12-07", closes: "2027-01-06" } as const;
+
+/** Whether teams can form or join Tech League at `at`. */
+export function leagueRegistration(at: number): "upcoming" | "open" | "closed" {
+  const start = (day: string) => Date.parse(`${day}T00:00:00+07:00`);
+  if (at < start(LEAGUE_TEAMS.opens)) return "upcoming";
+  return at < start(LEAGUE_TEAMS.closes) + 86_400_000 ? "open" : "closed";
+}
+
+/** Tech League's team registration, then its whole timeline from the site's events, the earliest first. */
+function leagueLines(site: SiteData | undefined, at: number): string[] {
+  const opens = formatDays(LEAGUE_TEAMS.opens, LEAGUE_TEAMS.opens);
+  const closes = formatDays(LEAGUE_TEAMS.closes, LEAGUE_TEAMS.closes);
+  const state = {
+    upcoming: `belum dibuka. Dibuka ${opens} pukul 00.00 WIB dan ditutup akhir ${closes} (23.59 WIB). Sebelum itu tim belum bisa dibentuk dan kode undangan belum bisa dipakai.`,
+    open: `dibuka sekarang, sampai akhir ${closes} (23.59 WIB).`,
+    closed: `sudah ditutup pada ${closes}.`,
+  }[leagueRegistration(at)];
+  const registration = `Pendaftaran tim Tech League: ${state} Terbuka untuk siapa pun, member GDGoC IPB atau bukan, lewat Daftar di halaman Tech League.`;
+  const items = (site?.events ?? []).filter((event) => event.program === "tech-league").toSorted((a, b) => a.startsAt - b.startsAt || a.endsAt - b.endsAt);
+  if (!site || items.length === 0) return [registration, "Jadwal lengkapnya sedang tidak bisa dibaca dari situs: pakai bagian Jadwal Tech League di PENGETAHUAN, dan bilang jadwal bisa berubah."];
+  const page = site.programs.find((program) => program.id === "tech-league")?.url ?? items[0]?.url;
+  const lines = items.map((event) => {
+    const now = event.endsAt <= at ? "sudah lewat" : happening(event, at);
+    return `- ${[`${event.title}${event.phase ? ` (${event.phase})` : ""}`, formatDays(event.start, event.end) + (now ? `, ${now}` : ""), event.note].filter(Boolean).join(" · ")}`;
   });
-  return [
-    `Dibaca ${formatDateTime(readAt)}.`,
-    "Program:",
-    ...(programLines.length > 0 ? programLines : ["- (tidak ada)"]),
-    "Event yang belum selesai, dari yang terdekat:",
-    ...(eventLines.length > 0 ? eventLines : ["- Belum ada event terjadwal."]),
-  ].join("\n");
+  return [registration, `Jadwal Tech League dari situs, dibaca ${formatDateTime(site.readAt)}:`, ...lines, ...(page ? [`Halaman: ${page}`] : [])];
+}
+
+/**
+ * What `read_site` gives back (#158): the topic's data, fenced as `<data_situs>`. Without the
+ * site, an error that says to tell so; Tech League's registration is known without it.
+ */
+export function siteResult(topic: SiteTopic, site: SiteData | undefined, at: number, siteUrl: string): ToolResult {
+  if (topic === "tech_league") return { content: fence("data_situs", leagueLines(site, at).join("\n")) };
+  if (!site) return { content: `Data situs sedang tidak bisa dibaca. Bilang terus terang, lalu arahkan ke ${siteUrl}/program.`, error: true };
+  const read = `Dibaca ${formatDateTime(site.readAt)}.`;
+  const lines = topic === "programs" ? [read, "Program:", ...programLines(site)] : [read, "Event yang belum selesai, dari yang terdekat:", ...eventLines(site)];
+  return { content: fence("data_situs", lines.join("\n")) };
 }
 
 /**

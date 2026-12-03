@@ -144,6 +144,18 @@ describe("createSiteApi", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it("asks for the member oprec and checks its state (gdgoc-web#464)", async () => {
+    const answer = { memberOprec: EXAMPLE.memberOprec, serverTime: SERVER_TIME };
+    const { api, calls } = setup([ok(answer), ok({ memberOprec: { ...EXAMPLE.memberOprec, open: "no" }, serverTime: SERVER_TIME })]);
+    expect(await api.memberOprec()).toEqual(answer);
+    expect(calls[0]?.url).toBe(`${BASE}/bot/v1/member-oprec`);
+    // Cached for its minute, then asked again.
+    expect(await api.memberOprec()).toEqual(answer);
+    expect(calls).toHaveLength(1);
+    const { api: fresh } = setup([ok({ memberOprec: { ...EXAMPLE.memberOprec, open: "no" }, serverTime: SERVER_TIME })]);
+    expect((await failure(fresh.memberOprec())).message).toContain("memberOprec.open is not true or false");
+  });
+
   it("checks the events' days", async () => {
     const { api } = setup([ok({ events: [{ ...EXAMPLE.event, start: "17/01/2027" }], serverTime: SERVER_TIME })]);
     expect((await failure(api.events())).message).toContain("events[0].start is not a YYYY-MM-DD day");
