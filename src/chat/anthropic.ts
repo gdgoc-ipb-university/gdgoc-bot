@@ -18,7 +18,7 @@ import type {
 import type { ThinkingLevel } from "../config.ts";
 import { memoryEditOf } from "./facts.ts";
 import { MAX_OUTPUT_TOKENS, ModelError, type AnswerOptions, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
-import { FINISH_TOOL, MEMORY_TOOL as MEMORY, NOTE_TOOL as NOTE, REACT_TOOL, READ_TOOL, SEND_TOOL, TOOL_SPECS, malformed, reactInput, readInput, sendInput, type ToolResult, type ToolSpec } from "./tools.ts";
+import { FINISH_TOOL, MEMORY_TOOL as MEMORY, NOTE_TOOL as NOTE, REACT_TOOL, READ_TOOL, SEND_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, sendInput, threadInput, type ToolResult, type ToolSpec } from "./tools.ts";
 
 /**
  * The chat's model on Anthropic's Messages API, Claude Sonnet by default (#86, #154), through
@@ -88,7 +88,7 @@ export const WEB_TOOLS: readonly BetaToolUnion[] = [WEB_SEARCH_TOOL, WEB_FETCH_T
 export const TOOL_TIMEOUT_MS = 60_000;
 /** Reads of the channel one turn may make (#156); a call past them is refused. */
 export const READS_PER_TURN = 2;
-/** How long one read waits for Discord. */
+/** How long one read, or starting a thread, waits for Discord. */
 export const READ_TIMEOUT_MS = 15_000;
 /** What the model reads back from a tool it may not use on this message. */
 const CLOSED_TOOL = "Alat ini tidak tersedia di pesan ini.";
@@ -413,6 +413,12 @@ async function run(use: BetaToolUseBlock, turn: TurnTools, options: AnswerOption
         if (!actions?.read) return closed;
         if (++turn.reads > READS_PER_TURN) return { content: `Tidak dibaca: paling banyak ${READS_PER_TURN} kali per giliran. Jawab dari yang sudah kamu baca.`, error: true };
         return await actions.read(input, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(READ_TIMEOUT_MS)]));
+      }
+      case THREAD_TOOL.name: {
+        const input = threadInput(use.input);
+        if (typeof input === "string") return malformed(THREAD_TOOL.name, input);
+        if (!actions?.thread) return closed;
+        return await actions.thread(input, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(READ_TIMEOUT_MS)]));
       }
       default:
         return { content: `Tidak ada alat ${use.name}. Alatmu: ${TOOL_SPECS.map((spec) => spec.name).join(", ")}.`, error: true };

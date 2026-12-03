@@ -481,6 +481,7 @@ const SENDING = `Cara mengirim:
 - Setelah pesan terakhirmu, panggil finish_turn di respons yang sama. Kalau tidak ada yang perlu dikatakan, panggil finish_turn saja.
 - Jangan menutup dengan kalimat layanan seperti "semoga membantu", "ada lagi yang bisa dibantu?", atau "jangan ragu bertanya lagi".
 - Pesan di channel atau thread ini yang tidak ada di percakapan yang kamu lihat bisa kamu baca dengan read_recent_messages, misalnya kalau ditanya apa yang tadi dibicarakan. Alat itu hanya membaca channel atau thread tempat kamu ditanya: kalau diminta membaca channel lain, bilang kamu tidak bisa.
+- Untuk bantuan yang panjang, misalnya langkah-langkah dari awal sampai akhir, penjelasan beberapa bagian, atau kode yang butuh beberapa pesan, buka thread dulu dengan start_thread dari pesan orang yang bertanya, lalu kirim jawabanmu lewat send_message seperti biasa: pesannya masuk ke thread itu. Jawaban yang cukup satu atau dua pesan tetap di sini, tanpa thread. Jangan buka thread saat kamu ikut nimbrung tanpa dipanggil, di DM, atau kalau sudah di dalam thread.
 - Hasil alat yang diawali turn_superseded berarti pesan yang kamu tanggapi sudah diganti, diubah, atau dihapus: berhenti tanpa mengirim apa pun lagi. Hasil lain yang gagal bilang kenapa; perbaiki lalu panggil lagi kalau masih perlu.`;
 
 /**
@@ -611,7 +612,7 @@ function decisionRules(tools: boolean): string {
 function chimeRules(tools: boolean): string {
   if (tools) {
     return `Pesan sekarang="ya" bukan untukmu: kamu ikut nimbrung tanpa dipanggil, seperti teman yang kebetulan ada di channel. Pilih salah satu:
-- send_message dengan timpalan singkat, satu pesan dari satu atau dua kalimat, tanpa memperkenalkan diri, tanpa menyapa semua orang, dan tanpa menawarkan bantuan. Pertanyaan terbuka dijawab langsung. Info GDGoC IPB yang keliru diluruskan dengan sopan dari PENGETAHUAN atau DATA SITUS, dengan tautannya. Momen ringan cukup dikomentari singkat atau dicandai, kalau pas.
+- send_message dengan timpalan singkat, satu pesan dari satu atau dua kalimat, tanpa memperkenalkan diri, tanpa menyapa semua orang, dan tanpa menawarkan bantuan. Pertanyaan terbuka dijawab langsung; yang butuh jawaban panjang, seperti langkah-langkah lengkap, cukup intinya dalam satu atau dua kalimat, tanpa thread, lalu bilang dia bisa menyebutmu kalau mau penjelasan lengkapnya. Info GDGoC IPB yang keliru diluruskan dengan sopan dari PENGETAHUAN atau DATA SITUS, dengan tautannya. Momen ringan cukup dikomentari singkat atau dicandai, kalau pas.
 - react, kalau emoji saja sudah pas, misalnya untuk kabar gembira.
 - finish_turn saja, kalau ternyata lebih baik tidak ikut: sudah dijawab orang lain, obrolannya serius, pribadi, atau sedang ada konflik, atau kamu tidak yakin.`;
   }

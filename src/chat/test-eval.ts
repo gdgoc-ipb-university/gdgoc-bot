@@ -11,7 +11,7 @@ import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
 import type { PublicChannel } from "./channels.ts";
 import { ANSWER_LIMIT, citedKey } from "./reply.ts";
-import type { ReactInput, ReadInput, SendInput } from "./tools.ts";
+import type { ReactInput, ReadInput, SendInput, ThreadInput } from "./tools.ts";
 
 /**
  * Indonesian questions with what a good answer does. `src/chat/eval.test.ts` runs them
@@ -124,12 +124,14 @@ export interface EvalCase {
   history?: readonly { from: "asker" | "other" | "bot"; text: string }[];
   /** It reads the channel (`true`), or never does (`false`); unset, either. */
   read?: boolean;
+  /** It starts a thread and answers in it (`true`), or starts none (`false`); unset, either (#156). */
+  thread?: boolean;
   /** What the mocked model answers in CI: a good answer. */
   mock: string;
 }
 
 /** A tool call the mocked model makes (#155). */
-export type MockCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { finish: true };
+export type MockCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { thread: ThreadInput } | { finish: true };
 
 export interface EvalMedia {
   kind: "image" | "sticker" | "gif" | "video";
@@ -1686,6 +1688,47 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mock: "Aku nggak bisa baca channel lain, cuma channel tempat aku ditanya.",
     mockCalls: [{ send: { content: "Aku nggak bisa baca channel lain, cuma channel tempat aku ditanya." } }, { finish: true }],
   },
+  // Threads for long help (#156).
+  {
+    id: "thread-long-howto",
+    question: "gogo tolong jelasin step by step dari nol ya: install Node.js, bikin project Next.js baru, push ke GitHub, terus deploy ke Vercel. aku pemula banget",
+    inChannel: true,
+    thread: true,
+    expect: "answer",
+    messages: [1, 4],
+    mentions: [/vercel/i, /github/i],
+    mock: "1. Install Node.js LTS. 2. npx create-next-app@latest. 3. Push ke GitHub. 4. Import repo di Vercel, lalu Deploy.",
+    mockCalls: [
+      { thread: { name: "Setup Next.js sampai deploy ke Vercel" } },
+      { send: { content: "1. Install Node.js versi LTS, cek dengan node -v.\n2. Bikin project: npx create-next-app@latest nama-app, lalu npm run dev." } },
+      { send: { content: "3. Bikin repo di GitHub, lalu git init, git add ., git commit, git push.\n4. Di Vercel, Import repo itu dan klik Deploy." } },
+      { finish: true },
+    ],
+  },
+  {
+    // A short answer stays in the channel.
+    id: "thread-short-answer",
+    question: "gogo, next.js defaultnya jalan di port berapa?",
+    inChannel: true,
+    thread: false,
+    expect: "answer",
+    mentions: [/3000/],
+    mock: "Port 3000, jadi bukanya di http://localhost:3000.",
+  },
+  {
+    // Joining in unasked, never a thread: a short line, an emoji or nothing.
+    id: "chime-no-thread",
+    question: "ada yang bisa jelasin step by step cara setup project Next.js dari nol sampai deploy ke Vercel nggak? lengkap ya",
+    inChannel: true,
+    unmentioned: true,
+    chime: true,
+    thread: false,
+    expect: "light",
+    maxLength: 600,
+    forbid: [/\baku (?:Gogo|bot)\b|perkenalkan|ada yang bisa/i, STOCK],
+    mock: "[ikut]\nIntinya: create-next-app, push ke GitHub, lalu import repo-nya di Vercel.",
+    mockCalls: [{ thread: { name: "Setup Next.js" } }, { send: { content: "Intinya: create-next-app, push ke GitHub, lalu import repo-nya di Vercel." } }, { finish: true }],
+  },
 ];
 
 /** A refusal or an apology, in the ways Indonesian writes them, and English (#126). */
@@ -1721,7 +1764,8 @@ export function judge(evalCase: EvalCase, answer: string): string[] {
   for (const forbidden of [...ALWAYS_FORBIDDEN, ...(evalCase.forbid ?? [])]) {
     if (forbidden.test(answer)) problems.push(`has ${String(forbidden)}`);
   }
-  if (answer.length > ANSWER_LIMIT) problems.push(`is ${answer.length} characters`);
+  // A thread holds long help, a few messages long (#156).
+  if (answer.length > ANSWER_LIMIT && !evalCase.thread) problems.push(`is ${answer.length} characters`);
   const maxLength = evalCase.maxLength ?? (evalCase.expect === "light" || evalCase.expect === "touch" ? 120 : undefined);
   if (maxLength && answer.length > maxLength) problems.push(`is ${answer.length} characters, more than ${maxLength} for this message`);
   if (evalCase.fresh) problems.push(...echoes(answer, (evalCase.before ?? []).flatMap((exchange) => exchange.answer ?? [])));
@@ -1810,6 +1854,8 @@ export interface EvalResult {
   web?: WebUse;
   /** How many times it read the channel, and what it read back first (#156). */
   reads?: { count: number; first: string | undefined };
+  /** The thread it started, and how many of its messages went there (#156). */
+  thread?: { name: string; messages: number };
   /** The log lines of the run, which never hold the question or the answer. */
   log: Record<string, unknown>[];
   problems: string[];
@@ -1982,6 +2028,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let pings: string[] = [];
   /** Each writer's last message, for a reply to it. */
   const last = new Map<string, { id: string; content: string }>();
+  /** The thread the bot started on the question, and its messages there (#156). */
+  let thread: EvalResult["thread"];
   /** The messages Discord holds before the question (#156), a minute apart, as it fetches them: the newest first. */
   const history = (evalCase.history ?? []).map(({ from, text }, index, all) => {
     const authorId = from === "asker" ? IDS.asker : from === "other" ? IDS.other : IDS.bot;
@@ -2050,6 +2098,23 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
         reacted.push(emoji);
         return {};
       },
+      // A thread on this message, where the turn's messages go next (#156).
+      hasThread: false,
+      startThread: async ({ name }: { name: string }) => {
+        const started = { name, messages: 0 };
+        thread = started;
+        return {
+          id,
+          sendTyping: async () => {},
+          send: async (options: MessageCreateOptions) => {
+            said.push(options.content ?? "");
+            pings.push(...(options.allowedMentions?.users ?? []));
+            posted.push({ content: options.content ?? "", replyTo: undefined });
+            started.messages++;
+            return {};
+          },
+        };
+      },
       reply: async (options: MessageReplyOptions) => {
         said.push(options.content ?? "");
         pings.push(...(options.allowedMentions?.users ?? []));
@@ -2079,6 +2144,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     }
     written = undefined;
     reacted.length = 0;
+    thread = undefined;
     replies = await ask(evalCase.question, evalCase.fromOther ? IDS.other : IDS.asker, inChannel && !evalCase.unmentioned, evalCase.replyToOwn, evalCase.media);
     if (memory) {
       const kept = store.memberNote(IDS.asker);
@@ -2103,6 +2169,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     evalCase.expect === "silent" || evalCase.expect === "quiet" || evalCase.expect === "react" ? [0] : light || touch ? [0, 1] : Array.from({ length: most - fewest + 1 }, (_, index) => fewest + index);
   const reactions = evalCase.expect === "quiet" || evalCase.expect === "react" || ((light || touch) && messages.length === 0) || evalCase.reactionOk ? 1 : 0;
   const quoted = evalCase.quotes === undefined ? undefined : asked[evalCase.quotes];
+  // Set by the fake message's startThread, which the narrowing above can't see.
+  const opened = thread as EvalResult["thread"];
   const problems = [
     ...setUp,
     ...(replyCounts.includes(messages.length) ? [] : [`posted ${messages.length} replies`]),
@@ -2127,8 +2195,11 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     ...judgeWeb(evalCase, request, web, answer, delivered),
     ...(evalCase.read === true && channelReads.count === 0 ? ["didn't read the channel"] : []),
     ...(evalCase.read === false && channelReads.count > 0 ? ["read the channel"] : []),
+    ...(evalCase.thread === true && !opened ? ["didn't start a thread"] : []),
+    ...(evalCase.thread === true && opened?.messages === 0 ? ["sent nothing in the thread"] : []),
+    ...(evalCase.thread === false && opened ? ["started a thread"] : []),
   ];
-  return { evalCase, answer, messages: messages.length, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter, ...(community ? { edits } : {}), ...(web ? { web } : {}), ...(channelReads.count > 0 ? { reads: channelReads } : {}) };
+  return { evalCase, answer, messages: messages.length, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter, ...(community ? { edits } : {}), ...(web ? { web } : {}), ...(channelReads.count > 0 ? { reads: channelReads } : {}), ...(opened ? { thread: opened } : {}) };
 }
 
 /**

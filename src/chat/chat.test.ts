@@ -5,7 +5,7 @@ import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS } from "./facts.ts";
-import { CHAT_TEXT, CHAT_TEXT_EN, CREATOR_TAG_COOLDOWN_MS, READ_TEXT, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, CHAT_TEXT_EN, CREATOR_TAG_COOLDOWN_MS, READ_TEXT, THREAD_TEXT, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError, type WebUse } from "./gemini.ts";
 import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
 import { channelPolicy } from "./policy.ts";
@@ -258,6 +258,72 @@ describe("reading the channel for the model (#156)", () => {
     const { send, results } = claude([reading()]);
     await send({ dm: true, content: "tadi ngomongin apa?" });
     expect(results[0]).toEqual({ content: "Alat ini tidak tersedia di pesan ini.", error: true });
+  });
+});
+
+describe("starting a thread for long help (#156)", () => {
+  const TITLE = "Setup Next.js sampai deploy";
+  const long: FakeAnswer = { text: "", finished: true, calls: [{ thread: { name: TITLE } }, { send: { content: "Langkah 1: buat project.", replyTo: "m1" } }, { send: { content: "Langkah 2: deploy." } }, { finish: true }] };
+  const claude = (answers: FakeAnswer[], options: Parameters<typeof setup>[0] = {}) => setup({ ...options, config: { provider: "anthropic", dms: true, ...options.config }, answers });
+
+  it("starts a public thread on the asker's message, archived after a day, and sends the turn's messages there without a quote", async () => {
+    const { send, results, entries, store, requests } = claude([long, "Sama-sama!", "Oke."], { reads: true });
+    const fake = await send({ content: `<@${IDS.bot}> jelasin step by step setup next.js sampai deploy` });
+    expect(results[0]).toEqual({ content: THREAD_TEXT.started });
+    expect(fake.startThread).toHaveBeenCalledWith({ name: TITLE, autoArchiveDuration: 1440 });
+    expect(said(fake)).toEqual([]);
+    expect(fake.threads[0]?.sent.map((each) => [each.content, each.reply])).toEqual([
+      ["Langkah 1: buat project.", undefined],
+      ["Langkah 2: deploy.", undefined],
+    ]);
+    expect(fake.threads[0]?.typed).toBeGreaterThan(0);
+    expect(entries().some((entry) => entry.msg === "chat started a thread")).toBe(true);
+    // The exchange is the thread's: a follow-up there sees the question, then the answer.
+    expect(store.chatTurns(IDS.thread, 0, 12).map((turn) => turn.question)).toEqual(["jelasin step by step setup next.js sampai deploy"]);
+    expect(store.chatTurns(IDS.channel, 0, 12)).toEqual([]);
+    await send({ thread: true, content: `<@${IDS.bot}> makasih` });
+    const followUp = JSON.stringify(requests[1]?.turns);
+    expect(followUp.indexOf("jelasin step by step")).toBeGreaterThan(-1);
+    expect(followUp.indexOf("jelasin step by step")).toBeLessThan(followUp.indexOf("Langkah 2: deploy."));
+    // The channel keeps a line of its own that points there, and its question.
+    await send({ content: `<@${IDS.bot}> halo` });
+    expect(JSON.stringify(requests[2]?.turns)).toContain(`[thread: ${TITLE}]`);
+  });
+
+  it("starts one thread a turn, only in a channel, never when joining in unasked", async () => {
+    const twice: FakeAnswer = { text: "", finished: true, calls: [{ thread: { name: TITLE } }, { thread: { name: "Lagi" } }, { finish: true }] };
+    const { send, results } = claude([twice, long, long]);
+    const fake = await send();
+    expect(fake.startThread).toHaveBeenCalledOnce();
+    expect(results[1]).toEqual({ content: THREAD_TEXT.again });
+    // Each later turn: the thread call's result, then its two messages and the finish.
+    await send({ thread: true });
+    expect(results.at(-4)).toEqual({ content: THREAD_TEXT.inThread, error: true });
+    await send({ dm: true, content: "jelasin step by step dong" });
+    expect(results.at(-4)).toEqual({ content: "Alat ini tidak tersedia di pesan ini.", error: true });
+
+    const chiming = setup({ config: { provider: "anthropic", chimeDailyLimit: 30 }, reads: true, triage: ["[ikut]"], answers: [long] });
+    const joined = await chiming.send({ content: "ada yang tau cara setup next.js sampai deploy?", mention: false, author: { id: IDS.other } });
+    expect(joined.startThread).not.toHaveBeenCalled();
+    expect(chiming.results[0]).toEqual({ content: THREAD_TEXT.chime, error: true });
+    // The model carries on: its messages go to the channel.
+    expect(said(joined)).toEqual(["Langkah 1: buat project.", "Langkah 2: deploy."]);
+  });
+
+  it("says plainly when a permission is missing, Discord fails, or the name holds a code, and answers in the channel", async () => {
+    const { send, results, entries } = claude([long]);
+    const lacking = await send({ lacks: { bot: PermissionFlagsBits.CreatePublicThreads } });
+    expect(lacking.startThread).not.toHaveBeenCalled();
+    expect(said(lacking)).toEqual(["Langkah 1: buat project.", "Langkah 2: deploy."]);
+    await send({ lacks: { author: PermissionFlagsBits.SendMessagesInThreads } });
+    const failing = await send({ threadError: new Error("Missing Permissions") });
+    expect(said(failing)).toHaveLength(2);
+    const coded = claude([{ text: "", calls: [{ thread: { name: "Tim ABCD-EFGH" } }, { finish: true }] }]);
+    const named = await coded.send();
+    expect(named.startThread).not.toHaveBeenCalled();
+    expect(coded.results[0]).toEqual({ content: THREAD_TEXT.name, error: true });
+    expect(results.filter((result) => result.error).map((result) => result.content)).toEqual([THREAD_TEXT.bot, THREAD_TEXT.asker, THREAD_TEXT.failed]);
+    expect(entries().filter((entry) => entry.msg === "chat did not start a thread").map((entry) => entry.why)).toEqual(["bot", "asker"]);
   });
 });
 
