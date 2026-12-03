@@ -1,4 +1,4 @@
-import { ChannelType, DiscordAPIError, MessageFlags, PermissionFlagsBits, RESTJSONErrorCodes, type Message } from "discord.js";
+import { ChannelType, DiscordAPIError, MessageFlags, PermissionFlagsBits, RESTJSONErrorCodes, ThreadAutoArchiveDuration, type AnyThreadChannel, type Message, type TextBasedChannel } from "discord.js";
 import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi } from "../site/api.ts";
@@ -20,9 +20,10 @@ import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, namesIn, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
-import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, type Deciding, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, readResult, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { WITHHELD, allowedLinks, citedKey, cleanAnswer } from "./reply.ts";
-import { createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
+import { DELIVERY_TEXT, createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
+import { READ_LIMIT, THREAD_NAME_LIMIT, type ReadInput, type ThreadInput, type ToolResult } from "./tools.ts";
 import { createChannelLocks } from "./locks.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -75,6 +76,28 @@ export const CREATOR_TAG_COOLDOWN_MS = 10 * 60_000;
 
 /** What the model reads when it tries to react in a channel set to quiet, joining in or answering unasked (#129, #155). */
 export const QUIET_NO_REACTIONS = "Channel ini diatur tenang: jangan beri reaksi sebagai ganti jawaban. Kirim pesan singkat, atau akhiri dengan finish_turn.";
+
+/** What the model reads back when `read_recent_messages` can't read (#156): it carries on from what it sees. */
+export const READ_TEXT = {
+  bot: "Tidak bisa dibaca: kamu tidak punya izin melihat channel ini atau membaca riwayat pesannya. Jawab dari percakapan yang kamu lihat, dan bilang terus terang kalau tidak bisa melihat pesan yang dimaksud.",
+  asker: "Tidak bisa dibaca: orang yang bertanya tidak punya izin melihat channel ini atau membaca riwayat pesannya, jadi kamu juga tidak boleh membacakannya. Jawab dari percakapan yang kamu lihat.",
+  failed: "Tidak bisa dibaca: Discord menolak atau tidak menjawab. Jawab dari percakapan yang kamu lihat, dan bilang terus terang kalau tidak bisa melihat pesan yang dimaksud.",
+  timedOut: "Tidak bisa dibaca: Discord terlalu lama menjawab. Jawab dari percakapan yang kamu lihat.",
+};
+
+/** What the model reads back from `start_thread` (#156). */
+export const THREAD_TEXT = {
+  started: "Thread dibuka. Pesan-pesanmu berikutnya di giliran ini terkirim ke thread itu, tanpa kutipan.",
+  again: "Thread sudah dibuka di giliran ini; pesan-pesanmu sudah terkirim ke sana.",
+  chime: "Tidak dibuka: kamu ikut nimbrung tanpa dipanggil, dan thread hanya untuk orang yang bertanya kepadamu. Jawab singkat di sini, atau akhiri dengan finish_turn.",
+  inThread: "Tidak dibuka: kamu sudah di thread. Jawab di sini.",
+  notHere: "Tidak dibuka: di channel ini tidak bisa dibuat thread. Jawab di sini.",
+  hasThread: "Tidak dibuka: pesan ini sudah punya thread. Jawab di sini.",
+  name: "Tidak dibuka: judulnya kosong, atau tampak memuat flag, kode, atau mention, setelah dibersihkan. Tulis judul lain yang hanya menyebut topiknya.",
+  bot: "Tidak dibuka: kamu tidak punya izin membuat thread atau mengirim pesan di thread di channel ini. Jawab di sini.",
+  asker: "Tidak dibuka: orang yang bertanya tidak bisa mengirim pesan di thread di channel ini. Jawab di sini.",
+  failed: "Tidak dibuka: Discord menolak atau tidak menjawab. Jawab di sini.",
+};
 
 /** What /status shows of the chat: the day's use, and the model that last answered since the start. */
 export interface ChatReport extends ChatStatus {
@@ -159,6 +182,11 @@ export interface ChatOptions {
 }
 
 type Where = "channel" | "thread" | "dm";
+
+/** Where a turn posts once it started a thread on the message it answers (#156); unset, the message's own channel. */
+interface Place {
+  thread?: { channel: AnyThreadChannel; name: string };
+}
 
 /**
  * The messages one writer sent the bot in a row in one place, answered together: a new one
@@ -450,10 +478,10 @@ export function createChat(options: ChatOptions) {
   }
 
   /** The message as the model may see it, without the bot's own role: mentioning it is mentioning the bot. */
-  function textOf(message: Message): string {
-    const roles = [...message.mentions.roles.values()].filter((role) => role.tags?.botId === message.client.user.id);
+  function textOf(message: Message, botId = message.client.user.id): string {
+    const roles = [...message.mentions.roles.values()].filter((role) => role.tags?.botId === botId);
     const content = roles.reduce((text, role) => text.replaceAll(`<@&${role.id}>`, " "), message.content);
-    return cleanQuestion(content, message.client.user.id);
+    return cleanQuestion(content, botId);
   }
 
   /** Whether the message mentions the bot's own managed role, which Discord offers when someone types its name. */
@@ -474,22 +502,125 @@ export function createChat(options: ChatOptions) {
     keepOwn(message, idOf(posted), content, message.id);
   }
 
-  /** In a channel it reads, the bot's own message joins what it remembers at once, rather than when Discord sends it back. */
-  function keepOwn(message: Message, id: string | undefined, content: string, replyTo: string | undefined): void {
+  /**
+   * In a channel it reads, the bot's own message joins what it remembers at once, rather than when
+   * Discord sends it back: in the message's channel, or the thread it started on it (#156).
+   */
+  function keepOwn(message: Message, id: string | undefined, content: string, replyTo: string | undefined, conversation = message.channelId): void {
     if (!reads || !id || message.channel.type === ChannelType.DM) return;
     const text = cleanQuestion(content, message.client.user.id);
-    if (text) buffer.add(message.channelId, { id, author: message.client.user.id, self: true, at: now(), replyTo, text });
+    if (text) buffer.add(conversation, { id, author: message.client.user.id, self: true, at: now(), replyTo, text });
+  }
+
+  /**
+   * Reads the turn's own channel or thread for the model (#156): the messages before the one it
+   * answers, its burst's left out, from Discord, when the asker and the bot may both see them
+   * there. Masked as the conversation is, by display name, and kept nowhere: they live in this
+   * turn's request only. Never throws: what went wrong is the tool's result.
+   */
+  async function readRecent(message: Message, where: Where, burst: Burst, { limit }: ReadInput, signal: AbortSignal): Promise<ToolResult> {
+    const superseded: ToolResult = { content: DELIVERY_TEXT.superseded, error: true, end: true };
+    if (burst.superseded) return superseded;
+    if (!message.inGuild()) return { content: READ_TEXT.failed, error: true };
+    const { channel } = message;
+    const botId = message.client.user.id;
+    let said: Said[];
+    try {
+      const need = PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory;
+      const blocked = channel.permissionsFor(message.client.user)?.has(need) !== true ? "bot" : channel.permissionsFor(message.member ?? message.author.id)?.has(need) !== true ? "asker" : undefined;
+      if (blocked) {
+        log.info("chat could not read the channel", { where, why: blocked });
+        return { content: READ_TEXT[blocked], error: true };
+      }
+      const reading = channel.messages.fetch({ limit: Math.min(READ_LIMIT, limit) + burst.ids.length, before: message.id });
+      const stopped = new Promise<undefined>((resolve) => (signal.aborted ? resolve(undefined) : signal.addEventListener("abort", () => resolve(undefined), { once: true })));
+      const read = await Promise.race([reading, stopped]);
+      if (!read) return burst.superseded ? superseded : { content: READ_TEXT.timedOut, error: true };
+      const kept = [...read.values()]
+        .filter((old) => !old.system && !burst.ids.includes(old.id))
+        .sort((a, b) => a.createdTimestamp - b.createdTimestamp)
+        .slice(-limit);
+      const other = (old: Message) => old.author.id !== botId && (old.author.bot || old.webhookId !== null);
+      const named = await nameSpeakers(message, kept.filter((old) => old.author.id !== botId && !other(old)).map((old) => old.author.id));
+      const who = (old: Message) => (old.author.id === botId ? undefined : other(old) ? "bot lain" : named(old.author.id));
+      said = kept.flatMap((old) => {
+        const text = withPlaceholders(textOf(old, botId), mediaOf(old));
+        if (!text) return [];
+        const replied = old.reference?.messageId ? kept.find((each) => each.id === old.reference?.messageId) : undefined;
+        return [{ speaker: who(old), text, at: old.createdTimestamp, ...(replied ? { replyTo: who(replied) ?? "kamu" } : {}) }];
+      });
+    } catch (error) {
+      log.warn("could not read the channel for the model", { where, error });
+      return { content: READ_TEXT.failed, error: true };
+    }
+    log.info("chat read the channel for the model", { where, asked: limit, read: said.length });
+    return { content: readResult(said, where === "thread") };
+  }
+
+
+  /**
+   * Starts a public thread on the message being answered, archived after a day of quiet, for long
+   * help (#156): the turn's messages go there from then on. Once a turn, in a text channel, never
+   * when joining in unasked, and only when the bot may start threads and post in them, and the
+   * asker may post in them. The channel keeps a line of the bot's own that points there. Never
+   * throws: what went wrong is the tool's result.
+   */
+  async function startThread(message: Message, where: Where, burst: Burst, deciding: Deciding | undefined, place: Place, { name }: ThreadInput, signal: AbortSignal): Promise<ToolResult> {
+    const refused = (content: string, why: string): ToolResult => {
+      log.info("chat did not start a thread", { where, why });
+      return { content, error: true };
+    };
+    if (burst.superseded) return { content: DELIVERY_TEXT.superseded, error: true, end: true };
+    if (place.thread) return { content: THREAD_TEXT.again };
+    if (deciding === "chime") return refused(THREAD_TEXT.chime, "chime");
+    if (where === "thread") return refused(THREAD_TEXT.inThread, "thread");
+    if (!message.inGuild() || message.channel.type !== ChannelType.GuildText) return refused(THREAD_TEXT.notHere, "channel");
+    if (message.hasThread) return refused(THREAD_TEXT.hasThread, "taken");
+    const title = cleanQuestion(name.replace(/\s+/g, " "), message.client.user.id).replace(/@(?:everyone|here)/gi, "").slice(0, THREAD_NAME_LIMIT).trim();
+    if (!title || /disamarkan\]|@seseorang|@role/.test(title)) return refused(THREAD_TEXT.name, "name");
+    const { channel } = message;
+    try {
+      const bot = channel.permissionsFor(message.client.user);
+      const mayStart = PermissionFlagsBits.ViewChannel | PermissionFlagsBits.ReadMessageHistory | PermissionFlagsBits.CreatePublicThreads | PermissionFlagsBits.SendMessagesInThreads;
+      if (bot?.has(mayStart) !== true) return refused(THREAD_TEXT.bot, "bot");
+      if (channel.permissionsFor(message.member ?? message.author.id)?.has(PermissionFlagsBits.ViewChannel | PermissionFlagsBits.SendMessagesInThreads) !== true) return refused(THREAD_TEXT.asker, "asker");
+      const starting = message.startThread({ name: title, autoArchiveDuration: ThreadAutoArchiveDuration.OneDay });
+      const stopped = new Promise<undefined>((resolve) => (signal.aborted ? resolve(undefined) : signal.addEventListener("abort", () => resolve(undefined), { once: true })));
+      const thread = await Promise.race([starting, stopped]);
+      if (!thread) return refused(THREAD_TEXT.failed, "timeout");
+      place.thread = { channel: thread, name: title };
+      // Its follow-ups count as the channel's, and there's nothing in it from before to read but the
+      // question, which it starts with, so a follow-up there sees it before the answer.
+      parents.set(thread.id, message.channelId);
+      refilled.set(thread.id, Promise.resolve());
+      if (reads) buffer.add(thread.id, { id: message.id, author: message.author.id, self: false, at: message.createdTimestamp, replyTo: undefined, text: burst.questions.join("\n") });
+      // Its id is the message's own, so the line takes one of its own.
+      keepOwn(message, `${thread.id}:thread`, `[thread: ${title}]`, message.id);
+      log.info("chat started a thread", { where });
+      return { content: THREAD_TEXT.started };
+    } catch (error) {
+      log.warn("could not start a thread", { where, error });
+      return { content: THREAD_TEXT.failed, error: true };
+    }
   }
 
   /**
    * Where a turn posts (#155): the message's own channel, thread or DM and nowhere else, pinging
    * nobody. A quote-reply to the message being answered is a reply to it; to another, a reference.
+   * Once the turn started a thread on the message (#156), its messages go there, without a quote:
+   * Discord quotes only within a channel. Reactions stay on the channel's messages.
    */
-  function outletOf(message: Message): Outlet {
+  function outletOf(message: Message, place: Place): Outlet {
     const { channel } = message;
     return {
       async send(content, replyTo, pings = []) {
         let posted: unknown;
+        if (place.thread) {
+          posted = await place.thread.channel.send({ content, ...pinging(pings) });
+          const id = idOf(posted);
+          keepOwn(message, id, content, undefined, place.thread.channel.id);
+          return id;
+        }
         if (replyTo === message.id) posted = await message.reply({ content, ...pinging(pings), failIfNotExists: false });
         else if ("send" in channel) posted = await channel.send({ content, ...pinging(pings), ...(replyTo ? { reply: { messageReference: replyTo, failIfNotExists: false } } : {}) });
         else throw new Error("the channel takes no messages");
@@ -701,10 +832,12 @@ export function createChat(options: ChatOptions) {
    * The bot's typing indicator while it composes words it will post, sent again every
    * `TYPING_REPEAT_MS` until stopped. Never while it only decides.
    */
-  function typingIn(message: Message): Typing {
-    const { channel } = message;
+  function typingIn(message: Message, place: Place): Typing {
     let timer: NodeJS.Timeout | undefined;
-    const send = () => void ("sendTyping" in channel ? channel.sendTyping().catch(() => undefined) : undefined);
+    const send = () => {
+      const channel: TextBasedChannel = place.thread?.channel ?? message.channel;
+      void ("sendTyping" in channel ? channel.sendTyping().catch(() => undefined) : undefined);
+    };
     return {
       start() {
         if (timer) return;
@@ -792,18 +925,19 @@ export function createChat(options: ChatOptions) {
    * is for it, once a message is on its way (#155).
    */
   async function ask(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst): Promise<void> {
-    const typing = typingIn(message);
+    const place: Place = {};
+    const typing = typingIn(message, place);
     if (!deciding) typing.start();
     const cleanup: (() => void)[] = [];
     try {
-      await compose(message, where, startedAt, question, deciding, burst, typing, cleanup);
+      await compose(message, where, startedAt, question, deciding, burst, typing, cleanup, place);
     } finally {
       for (const done of cleanup) done();
       typing.stop();
     }
   }
 
-  async function compose(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst, typing: Typing, cleanup: (() => void)[]): Promise<void> {
+  async function compose(message: Message, where: Where, startedAt: number, question: string, deciding: Deciding | undefined, burst: Burst, typing: Typing, cleanup: (() => void)[], place: Place): Promise<void> {
     const followed = deciding === "unprompted" ? true : undefined;
     const name = message.client.user.displayName;
     const say = linesFor(question);
@@ -905,7 +1039,7 @@ export function createChat(options: ChatOptions) {
     };
     const signal = burst.controller.signal;
     const delivery = createDelivery({
-      outlet: outletOf(message),
+      outlet: outletOf(message, place),
       targets,
       answering: message.id,
       heardAt: startedAt,
@@ -936,7 +1070,15 @@ export function createChat(options: ChatOptions) {
     const answering = {
       signal,
       remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id, teacher, at: countedAt(message) }, burst),
-      actions: delivery.actions,
+      // Only a channel or a thread has messages to read (#156); in a DM the exchanges are all there already.
+      actions:
+        where === "dm"
+          ? delivery.actions
+          : {
+              ...delivery.actions,
+              read: (input: ReadInput, waits: AbortSignal) => readRecent(message, where, burst, input, waits),
+              thread: (input: ThreadInput, waits: AbortSignal) => startThread(message, where, burst, deciding, place, input, waits),
+            },
       cite: (found: readonly string[]) => found.forEach((link) => cited.add(citedKey(link))),
     };
 
@@ -956,7 +1098,8 @@ export function createChat(options: ChatOptions) {
       count(countedAt(message), deciding === "chime" ? { chimeIns: 1 } : { answers: 1 });
       if (messages.some((each) => each.pinged)) log.info("chat tagged its creator", { where });
       try {
-        store.addChatTurn({ conversation, speaker: message.author.id, askedAt: startedAt, question, answer }, HISTORY_TURNS);
+        // An answer in a thread it started is that thread's exchange (#156).
+        store.addChatTurn({ conversation: place.thread?.channel.id ?? conversation, speaker: message.author.id, askedAt: startedAt, question, answer }, HISTORY_TURNS);
         // The facts the answer drew on start their 90 days again (#118).
         if (facts) store.touchFacts(usedFacts(facts, `${question}\n${answer}`), startedAt);
       } catch (error) {

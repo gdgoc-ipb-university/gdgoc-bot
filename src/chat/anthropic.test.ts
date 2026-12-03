@@ -236,7 +236,7 @@ describe("createAnthropic", () => {
       expect(body.tools).toEqual([...TOOLS]);
       expect(body).not.toHaveProperty("tool_choice");
     }
-    expect(TOOLS.map((tool) => [tool.name, tool.strict])).toEqual(["send_message", "react", "finish_turn", "update_note", "update_memory"].map((name) => [name, true]));
+    expect(TOOLS.map((tool) => [tool.name, tool.strict])).toEqual(["send_message", "react", "finish_turn", "update_note", "update_memory", "read_recent_messages", "start_thread"].map((name) => [name, true]));
     expect(TOOLS).toContainEqual(NOTE_TOOL);
     expect(TOOLS).toContainEqual(MEMORY_TOOL);
     await model.answer({ ...REQUEST, noteTool: true, brief: true });
@@ -514,7 +514,7 @@ describe("the tool loop (#155)", () => {
     return { create, model: createAnthropic({ apiKey: KEY, model: "claude-sonnet-5-5", thinkingLevel: "auto", client: { beta: { messages: { create } } } }) };
   }
   /** A turn's actions that send, react and finish, reading back what the delivery would. */
-  function acting(overrides: Partial<{ [Name in keyof TurnActions]: Mock<TurnActions[Name]> }> = {}) {
+  function acting(overrides: Partial<{ [Name in keyof TurnActions]: Mock<Required<TurnActions>[Name]> }> = {}) {
     return {
       send: vi.fn<TurnActions["send"]>(async () => ({ content: "Terkirim." })),
       react: vi.fn<TurnActions["react"]>(async () => ({ content: "Reaksi terpasang." })),
@@ -611,6 +611,23 @@ describe("the tool loop (#155)", () => {
       ["Alat ini tidak tersedia di pesan ini.", true],
       ["Alat ini tidak tersedia di pesan ini.", true],
     ]);
+  });
+
+  it("reads the channel through the turn's actions, at most twice a turn, and refuses it where there's nothing to read (#156)", async () => {
+    const { model, create } = script(
+      { stop_reason: "tool_use", content: [use("toolu_1", "read_recent_messages", { limit: 50 }), use("toolu_2", "read_recent_messages", {})] },
+      { stop_reason: "tool_use", content: [use("toolu_3", "read_recent_messages", { limit: 5 }), use("toolu_4", "finish_turn", {})] },
+    );
+    const read = vi.fn<Required<TurnActions>["read"]>(async () => ({ content: "2 pesan terakhir di channel ini" }));
+    await model.answer(REQUEST, { actions: acting({ read }) });
+    expect(read.mock.calls.map(([input]) => input)).toEqual([{ limit: 20 }, { limit: 20 }]);
+    expect(results(create.mock.calls[1]?.[0]).map((result) => result.is_error ?? false)).toEqual([false, false]);
+    // A third read is refused, and the finish beside it still ends the turn.
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(2);
+    const third = script({ stop_reason: "tool_use", content: [use("toolu_1", "read_recent_messages", {})] }, { content: [said("Oke.")] });
+    await third.model.answer(REQUEST, { actions: acting() });
+    expect(results(third.create.mock.calls[1]?.[0])).toEqual([{ type: "tool_result", tool_use_id: "toolu_1", content: "Alat ini tidak tersedia di pesan ini.", is_error: true }]);
   });
 
   it("ends an action's waits with the chat's signal, and refuses the calls after it without another request", async () => {

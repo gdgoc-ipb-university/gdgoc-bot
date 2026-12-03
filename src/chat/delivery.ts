@@ -261,7 +261,7 @@ export function createDelivery(options: DeliveryOptions) {
 }
 
 /** The decision tags and the prompt's own tags, which never belong in a message (#92, #155). */
-const MARKERS = /\[(?:balas|reaksi|diam|ikut)\]|<\/?(?:pesan|pesanmu|dibalas|catatan|ingatan|pengetahuan|channel|data_situs|aturan)\b[^<>\n]*>/gi;
+const MARKERS = /\[(?:balas|reaksi|diam|ikut)\]|<\/?(?:pesan|pesanmu|dibalas|dibaca|catatan|ingatan|pengetahuan|channel|data_situs|aturan)\b[^<>\n]*>/gi;
 
 export function stripMarkers(text: string): string {
   return text.replace(MARKERS, "").trim();
