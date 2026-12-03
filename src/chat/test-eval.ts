@@ -1822,6 +1822,8 @@ function siteAt(now: number, events: readonly SiteEvent[]): SiteApi {
     cohorts: async () => ({ cohorts: [], serverTime: now }),
     tasks: async () => ({ tasks: [], serverTime: now }),
     changes: async (since) => ({ since, next: now, tasks: [], events: [], serverTime: now }),
+    // Closed since 30 November 2026, without a message from the owners (gdgoc-web#464).
+    memberOprec: async () => ({ memberOprec: { open: false, message: "", updatedAt: Date.parse("2026-11-30T17:00:00Z"), url: `${SITE}/bergabung` }, serverTime: now }),
   };
 }
 

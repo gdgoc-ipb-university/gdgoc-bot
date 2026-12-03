@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { REACTIONS } from "./prompt.ts";
-import { MEMORY_TOOL, READ_TOOL, REACT_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, sendInput, threadInput } from "./tools.ts";
+import { MEMORY_TOOL, READ_TOOL, REACT_TOOL, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, sendInput, siteInput, threadInput } from "./tools.ts";
 
 describe("the tools' schemas", () => {
   it("are strict: closed objects whose required fields they all know", () => {
@@ -72,6 +72,17 @@ describe("threadInput (#156)", () => {
     expect(threadInput({ name: "  " })).toMatch(/name/);
     expect(threadInput({})).toMatch(/name/);
     expect(Object.keys(THREAD_TOOL.input_schema.properties)).toEqual(["name"]);
+  });
+});
+
+describe("siteInput (#158)", () => {
+  it("reads one of the topics, and takes nothing else", () => {
+    expect(siteInput({ topic: "events" })).toEqual({ topic: "events" });
+    expect(siteInput({ topic: "tech_league" })).toEqual({ topic: "tech_league" });
+    expect(siteInput({ topic: "tasks" })).toBe("topic harus salah satu dari events, programs, tech_league");
+    expect(siteInput({})).toMatch(/topic/);
+    expect(siteInput("events")).toBe("input harus objek");
+    expect(Object.keys(SITE_TOOL.input_schema.properties)).toEqual(["topic"]);
   });
 });
 

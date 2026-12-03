@@ -455,6 +455,60 @@ describe("what the model is sent", () => {
     await send();
     expect(requests[0]?.system).toContain("Data situs sedang tidak bisa dibaca");
   });
+
+  it("tells the member oprec on every request, and goes on without it when it fails (#158)", async () => {
+    const siteApi = fakeSiteApi({ events: [EXAMPLE.event] });
+    siteApi.memberOprec.mockRejectedValueOnce(new SiteApiError("request", "/bot/v1/member-oprec", "answered 404", { status: 404 }));
+    const { send, requests, entries } = setup({ siteApi });
+    await send();
+    await send();
+    expect(requests[0]?.system).toContain("OPREC MEMBER: statusnya sedang tidak bisa dibaca dari situs.");
+    // The lists are read all the same.
+    expect(requests[0]?.system).toContain("Final daring (Tech League)");
+    expect(entries().find((entry) => entry.msg === "chat could not read the member oprec")).toMatchObject({ kind: "request" });
+    expect(requests[1]?.system).toContain("OPREC MEMBER, dari situs: ditutup.");
+    expect(requests[1]?.system).toContain("<data_situs>\nBatch berikutnya dibuka sekitar Februari\n</data_situs>");
+  });
+});
+
+describe("the site's data on demand (#158)", () => {
+  const claude = (answers: FakeAnswer[], siteApi?: ReturnType<typeof fakeSiteApi>) => setup({ config: { provider: "anthropic", dms: true }, answers, ...(siteApi ? { siteApi } : {}) });
+  const asking = (topic: "events" | "programs" | "tech_league", content: string): FakeAnswer => ({ text: "", finished: true, calls: [{ site: { topic } }, { send: { content } }, { finish: true }] });
+
+  it("sends only what's running and the oprec with the request, and reads the rest when asked", async () => {
+    const { send, requests, results, entries } = claude([asking("events", "Final daring 17 Januari 2027: https://league.example.com/")]);
+    const sent = await send();
+    // After the knowledge, which names the final too.
+    const system = requests[0]?.system.slice(requests[0].stable) ?? "";
+    expect(system).not.toContain("DATA SITUS, program dan event");
+    expect(system).not.toContain("Final daring");
+    expect(system).toContain("EVENT SEKARANG: tidak ada event");
+    expect(system).toContain("baca dengan read_site saat pertanyaannya butuh itu");
+    expect(results[0]?.content).toMatch(/^<data_situs>\nDibaca .*\nEvent yang belum selesai, dari yang terdekat:\n- Final daring \(Tech League\) · Minggu, 17 Januari 2027/);
+    expect(said(sent)).toEqual(["Final daring 17 Januari 2027: https://league.example.com/"]);
+    expect(entries().find((entry) => entry.msg === "chat read the site for the model")).toMatchObject({ topic: "events", read: true });
+  });
+
+  it("reads the site again when the turn's read failed, and allows the links it brings back then", async () => {
+    const elsewhere = "https://acara.example.org/hackathon";
+    const siteApi = fakeSiteApi({ events: [{ ...EXAMPLE.event, url: elsewhere }] });
+    siteApi.programs.mockRejectedValueOnce(new SiteApiError("timeout", "/bot/v1/programs", "did not answer within 5000 ms"));
+    const { send, results } = claude([asking("events", `Final daring: ${elsewhere}`)], siteApi);
+    const sent = await send();
+    expect(results[0]?.error).toBeUndefined();
+    expect(said(sent)).toEqual([`Final daring: ${elsewhere}`]);
+    expect(siteApi.programs).toHaveBeenCalledTimes(2);
+  });
+
+  it("says the site can't be read, and still tells Tech League's registration from its dates", async () => {
+    const { send, results } = claude([
+      { text: "", finished: true, calls: [{ site: { topic: "programs" } }, { site: { topic: "tech_league" } }, { send: { content: "Situsnya lagi nggak bisa dibaca." } }, { finish: true }] },
+    ], fakeSiteApi({ error: new SiteApiError("unavailable", "/bot/v1/programs", "answered 503", { status: 503 }) }));
+    await send({ dm: true, mention: false });
+    expect(results[0]).toEqual({ content: "Data situs sedang tidak bisa dibaca. Bilang terus terang, lalu arahkan ke https://www.example.com/program.", error: true });
+    expect(results[1]?.content).toContain("Pendaftaran tim Tech League: belum dibuka. Dibuka Senin, 7 Desember 2026 pukul 00.00 WIB");
+    expect(results[1]?.content).toContain("pakai bagian Jadwal Tech League di PENGETAHUAN");
+  });
 });
 
 describe("memory", () => {
@@ -1381,7 +1435,7 @@ describe("the community memory (#118)", () => {
     expect(memory).toContain("Dari pengurus:\n#2 [sejarah] Server ini dibuat tahun 2024.");
     expect(memory).toContain("Dari member, belum pasti:\n#1 [kebiasaan] Anak-anak ngumpul di voice tiap Jumat malam.");
     expect(system.indexOf("PENGETAHUAN")).toBeLessThan(system.indexOf("INGATAN KOMUNITAS"));
-    expect(system.slice(request?.remembered)).toContain("DATA SITUS");
+    expect(system.slice(request?.remembered)).toContain("OPREC MEMBER");
   });
 
   it("keeps every fact it learns as a member's, staff asking or not, at once, telling the log channel", async () => {

@@ -6,6 +6,8 @@ import type {
   SiteCohorts,
   SiteEvent,
   SiteEvents,
+  SiteMemberOprec,
+  SiteMemberOprecResponse,
   SiteProgram,
   SitePrograms,
   SiteTask,
@@ -56,6 +58,13 @@ export const EXAMPLE = {
     publishedAt: 1794470400000,
     updatedAt: 1794470400000,
   } satisfies SiteTask,
+  /** The member oprec, closed (gdgoc-web#464). */
+  memberOprec: {
+    open: false,
+    message: "Batch berikutnya dibuka sekitar Februari",
+    updatedAt: 1796108400000,
+    url: "https://www.example.com/bergabung",
+  } satisfies SiteMemberOprec,
   /** A flag task without a deadline (gdgoc-web#276). */
   undatedTask: {
     id: "task-2",
@@ -71,7 +80,7 @@ export const EXAMPLE = {
 };
 
 /** A site API answering with these lists, or failing every call with `error`. */
-export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEvent[]; tasks?: SiteTask[]; error?: Error } = {}) {
+export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEvent[]; tasks?: SiteTask[]; memberOprec?: SiteMemberOprec; error?: Error } = {}) {
   const answer = <T>(value: T) =>
     vi.fn(async (): Promise<T> => {
       if (lists.error) throw lists.error;
@@ -85,5 +94,6 @@ export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEven
     changes: vi.fn(
       async (since: number): Promise<SiteChanges> => ({ since, next: SERVER_TIME, tasks: [], events: [], serverTime: SERVER_TIME }),
     ),
+    memberOprec: answer<SiteMemberOprecResponse>({ memberOprec: lists.memberOprec ?? EXAMPLE.memberOprec, serverTime: SERVER_TIME }),
   } satisfies SiteApi;
 }
