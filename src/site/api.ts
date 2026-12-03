@@ -1,5 +1,5 @@
 import type { SiteApiConfig } from "../config.ts";
-import { ShapeError, array, day, link, nullable, number, object, oneOf, string, type Check, type Checked } from "./shape.ts";
+import { ShapeError, array, boolean, day, link, nullable, number, object, oneOf, string, type Check, type Checked } from "./shape.ts";
 
 /**
  * A client for the site's read-only bot API (gdgoc-web#259), as gdgoc-web's
@@ -15,6 +15,8 @@ export interface SiteApi {
   tasks(): Promise<SiteTasks>;
   /** Tasks and events changed after `since` (epoch ms); pass `next` as the following `since`. */
   changes(since: number): Promise<SiteChanges>;
+  /** Whether someone new can become a member on the site now (gdgoc-web#464). */
+  memberOprec(): Promise<SiteMemberOprecResponse>;
 }
 
 const program = object({ id: string, name: string, description: string, schedule: string, url: nullable(link) });
@@ -56,12 +58,16 @@ const task = object({
   updatedAt: number,
 });
 
+/** The member open recruitment: owners open and close it in batches; `message` is theirs, `""` when they left none. */
+const memberOprec = object({ open: boolean, message: string, updatedAt: nullable(number), url: link });
+
 const responses = {
   programs: object({ programs: array(program), serverTime: number }),
   events: object({ events: array(event), serverTime: number }),
   cohorts: object({ cohorts: array(cohort), serverTime: number }),
   tasks: object({ tasks: array(task), serverTime: number }),
   changes: object({ since: number, next: number, tasks: array(task), events: array(event), serverTime: number }),
+  memberOprec: object({ memberOprec, serverTime: number }),
 };
 
 export type SiteProgram = Checked<typeof program>;
@@ -73,6 +79,8 @@ export type SiteEvents = Checked<typeof responses.events>;
 export type SiteCohorts = Checked<typeof responses.cohorts>;
 export type SiteTasks = Checked<typeof responses.tasks>;
 export type SiteChanges = Checked<typeof responses.changes>;
+export type SiteMemberOprec = Checked<typeof memberOprec>;
+export type SiteMemberOprecResponse = Checked<typeof responses.memberOprec>;
 
 /**
  * - `unauthorized`: 401, the key is wrong.
@@ -190,6 +198,7 @@ export function createSiteApi(options: SiteApiOptions): SiteApi {
       Number.isSafeInteger(since) && since >= 0
         ? get("changes", `?since=${since}`, responses.changes)
         : Promise.reject(new RangeError("since must be whole, non-negative epoch milliseconds")),
+    memberOprec: () => get("member-oprec", "", responses.memberOprec),
   };
 }
 
