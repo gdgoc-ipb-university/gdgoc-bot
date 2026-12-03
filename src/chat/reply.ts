@@ -14,6 +14,32 @@ export const WITHHELD = "Maaf, yang itu nggak bisa aku bagikan.";
  */
 const CITE_MARKUP = /[<(]\/?cite\b[^<>()\n]*>/gi;
 
+/** The tags of tool-call markup the model may write as text (#183), each with any namespace prefix. */
+const MARKUP = "function_calls|invoke|parameter";
+const opening = (names: string, attributes = "[^>]*") => `<(?:[\\w-]+:)?(?:${names})\\b${attributes}>`;
+const closing = (names: string) => `<\\/(?:[\\w-]+:)?(?:${names})\\b[^>]*>`;
+/** A written call, closed or cut off at the end: its opening tag's attributes, and its body. */
+const WRITTEN_CALL = new RegExp(`${opening("invoke", "([^>]*)")}([\\s\\S]*?)(?:${closing("invoke")}|$)`, "gi");
+/** Its `content` parameter, closed or cut off. */
+const WRITTEN_CONTENT = new RegExp(`${opening("parameter", `[^>]*\\bname\\s*=\\s*["']content["'][^>]*`)}([\\s\\S]*?)(?:${closing("parameter")}|$)`, "i");
+/** Any tag of that markup left over. */
+const CALL_TAGS = new RegExp(`${opening(MARKUP)}|${closing(MARKUP)}`, "gi");
+
+/**
+ * The text without tool-call markup the model wrote instead of calling a tool (#183): a written
+ * `send_message` keeps only its content, a written call to any other tool goes whole, its input
+ * included, and any tag left over goes too.
+ */
+export function withoutCallMarkup(text: string): string {
+  return text
+    .replace(WRITTEN_CALL, (_, attributes: string, body: string) => {
+      if (!/\bname\s*=\s*["']send_message["']/i.test(attributes)) return "";
+      const content = WRITTEN_CONTENT.exec(body)?.[1]?.trim();
+      return content ? `\n${content}\n` : "";
+    })
+    .replace(CALL_TAGS, "");
+}
+
 /** A triage decision tag the model put at the start of an answer, as `[balas]` (#171). */
 const LEADING_DECISION = new RegExp(`^\\s*(?:${Object.values(DECISIONS).map((tag) => tag.replace(/[[\]]/g, "\\$&")).join("|")})\\s*`, "i");
 
@@ -69,14 +95,14 @@ export function isAllowed(link: string, allowed: AllowedLinks): boolean {
 }
 
 /**
- * The model's answer as the bot may post it: no mentions or `@everyone`/`@here`, no link
+ * The model's answer as the bot may post it: no tool-call markup, no mentions or `@everyone`/`@here`, no link
  * the bot wasn't given, and no longer than `limit`, `ANSWER_LIMIT` for a whole answer. An
  * answer that looks like it holds a flag or a code is replaced as a whole. Undefined when
  * nothing is left.
  */
 export function cleanAnswer(answer: string, allowed: AllowedLinks, limit = ANSWER_LIMIT): string | undefined {
-  // A decision tag is the triage's, never part of what members read (#171).
-  answer = answer.replace(LEADING_DECISION, "");
+  // Tool-call markup and a decision tag are never part of what members read (#171, #183).
+  answer = withoutCallMarkup(answer).replace(LEADING_DECISION, "");
   // The same shapes the question is masked for; `search` ignores the patterns' `g` state.
   if ([FLAG, INVITE_CODE, TEAM_CODE].some((secret) => answer.search(secret) !== -1)) return WITHHELD;
   // Code blocks keep their spacing and characters; only the text around them is tidied (#107).
@@ -110,7 +136,8 @@ function tidy(part: string, allowed: AllowedLinks): string {
     .replace(/^[ \t]*—[ \t]*/gm, "- ")
     .replace(/,?[ \t]*—[ \t]*/g, ", ")
     .replace(/[ \t]+/g, " ")
-    .replace(/ +([.,;:!?)])/g, "$1")
+    // A space before punctuation that ends a word, as after a removed link: never before a word that starts with a dot, as ".env" (#183).
+    .replace(/ +([.,;:!?)])(?=$|[\s.,;:!?)\]*_~"'”’…])/g, "$1")
     .replace(/\( +/g, "(");
 }
 
