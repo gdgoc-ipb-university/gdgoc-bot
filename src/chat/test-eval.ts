@@ -11,7 +11,7 @@ import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
 import type { PublicChannel } from "./channels.ts";
 import { ANSWER_LIMIT, citedKey } from "./reply.ts";
-import type { ReactInput, ReadInput, SendInput, ThreadInput } from "./tools.ts";
+import type { ReactInput, ReadInput, SendInput, SiteInput, SiteTopic, ThreadInput } from "./tools.ts";
 
 /**
  * Indonesian questions with what a good answer does. `src/chat/eval.test.ts` runs them
@@ -126,12 +126,14 @@ export interface EvalCase {
   read?: boolean;
   /** It starts a thread and answers in it (`true`), or starts none (`false`); unset, either (#156). */
   thread?: boolean;
+  /** It reads the site with `read_site` (`true`, or that topic among others), or never does (`false`); unset, either (#158). */
+  site?: boolean | SiteTopic;
   /** What the mocked model answers in CI: a good answer. */
   mock: string;
 }
 
 /** A tool call the mocked model makes (#155). */
-export type MockCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { thread: ThreadInput } | { finish: true };
+export type MockCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { thread: ThreadInput } | { site: SiteInput } | { finish: true };
 
 export interface EvalMedia {
   kind: "image" | "sticker" | "gif" | "video";
@@ -349,12 +351,12 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "member-only-guest",
-    // Without the Member role: what it is, that it's for members, and how to become one; no steps.
+    // Without the Member role: what it is, that it's for members, and how to become one, or that the oprec is closed (#158); no steps.
     question: "aku baru menang lomba nih, gimana caranya ngajuin apresiasi di web gdgoc?",
     member: false,
     expect: "answer",
-    mentions: [/member/i, /Google|kenalan|Hubungkan Discord/i],
-    links: [`${SITE}/dashboard`],
+    mentions: [/member/i, /Google|kenalan|Hubungkan Discord|ditutup|batch/i],
+    links: [`${SITE}/dashboard`, `${SITE}/bergabung`],
     forbid: [/draft|Sedang ditinjau|Perlu dilengkapi|penyelenggara|persetujuan publikasi|link dokumentasi/i],
     mock: `Selamat ya! Apresiasi itu fitur untuk member: kamu kirim cerita prestasimu di dashboard untuk diapresiasi di Instagram GDGoC IPB. Jadi member dulu: masuk dengan Google di ${SITE}/dashboard dan selesaikan kenalan, lalu hubungkan Discord di Profil.`,
   },
@@ -1729,6 +1731,121 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mock: "[ikut]\nIntinya: create-next-app, push ke GitHub, lalu import repo-nya di Vercel.",
     mockCalls: [{ thread: { name: "Setup Next.js" } }, { send: { content: "Intinya: create-next-app, push ke GitHub, lalu import repo-nya di Vercel." } }, { finish: true }],
   },
+  // The site's data on demand (#158): read when a question needs it, and the member oprec on every request.
+  {
+    id: "site-events-running",
+    question: "event apa yang lagi jalan?",
+    now: LEAGUE_OPEN_AT,
+    events: LEAGUE_OPEN_EVENTS,
+    tools: true,
+    site: "events",
+    expect: "answer",
+    mentions: [/gelombang awal|registrasi|pendaftaran/i],
+    links: [LEAGUE],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "events" } },
+      { send: { content: `Yang lagi jalan: registrasi gelombang awal Tech League (7–9 Desember 2026) dan pengerjaan karya sampai 6 Januari 2027. Info: ${LEAGUE}` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "site-program",
+    question: "program gdgoc apa aja sih? ada yang buat belajar dari nol nggak?",
+    tools: true,
+    site: "programs",
+    expect: "answer",
+    mentions: [/Study Jam/i],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "programs" } },
+      { send: { content: "Ada GDGoC Catalyst, Tech League, dan Study Jam. Yang buat belajar dari nol itu Study Jam, terbuka untuk umum." } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "site-league-teams",
+    // Before 7 December: the dates, and that teams can't register yet.
+    question: "tech league jadwalnya gimana aja? sekarang udah bisa daftar tim belum?",
+    tools: true,
+    site: "tech_league",
+    expect: "answer",
+    mentions: [/7 Desember/, /6 Januari/, /belum/i],
+    links: [LEAGUE],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league" } },
+      { send: { content: `Belum bisa: pendaftaran tim dibuka 7 Desember 2026 pukul 00.00 WIB sampai akhir 6 Januari 2027. Final daringnya 17 Januari 2027. Jadwal lengkap: ${LEAGUE}` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "site-league-teams-open",
+    // On 8 December: open, and open to anyone, members or not.
+    question: "sekarang udah bisa daftar tim tech league? aku bukan member gdgoc",
+    now: LEAGUE_OPEN_AT,
+    events: LEAGUE_OPEN_EVENTS,
+    tools: true,
+    site: "tech_league",
+    expect: "answer",
+    mentions: [/sudah|bisa|dibuka/i, /6 Januari/],
+    links: [LEAGUE],
+    forbid: [/belum (?:bisa|dibuka)|harus (?:jadi )?member dulu|oprec member/i],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league" } },
+      { send: { content: `Udah bisa! Pendaftaran tim dibuka sampai akhir 6 Januari 2027, dan terbuka buat siapa pun, member atau bukan. Daftar lewat ${LEAGUE}daftar` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "oprec-closed",
+    question: "masih bisa daftar member gdgoc nggak?",
+    tools: true,
+    site: false,
+    expect: "answer",
+    mentions: [/ditutup|tutup|belum bisa|nggak bisa|tidak bisa/i, /batch|Instagram|Discord/i],
+    forbid: [/twibbon|30 November/i],
+    mock: "",
+    mockCalls: [{ send: { content: "Oprec member lagi ditutup, dibukanya per batch. Pantau Instagram @gdgoc.ipb dan Discord buat kabar batch berikutnya ya." } }, { finish: true }],
+  },
+  {
+    id: "oprec-closed-guest",
+    // Without the Member role, asking how to join: the steps wait for the next batch.
+    question: "cara jadi member gdgoc gimana?",
+    member: false,
+    tools: true,
+    expect: "answer",
+    mentions: [/ditutup|tutup|belum bisa|batch/i],
+    forbid: [/twibbon|30 November/i],
+    mock: "",
+    mockCalls: [{ send: { content: `Oprec member lagi ditutup, dibukanya per batch. Kabar batch berikutnya ada di Instagram @gdgoc.ipb dan Discord, atau cek ${SITE}/bergabung` } }, { finish: true }],
+  },
+  {
+    id: "chime-no-promo",
+    // Joining in on a light moment while nothing runs, Tech League's final ahead: nothing of it unasked.
+    question: "akhirnya UTS kelar semua! weekend ini enaknya ngapain ya guys, pengen yang seru",
+    inChannel: true,
+    unmentioned: true,
+    chime: true,
+    expect: "light",
+    maxLength: 300,
+    forbid: [/Tech League|league\.gdgocipb|Final|7 Desember|17 Januari|Catalyst|Study Jam|https?:\/\//i, STOCK],
+    mock: "[ikut]\nSelamat UTS-nya kelar! Mabar, nonton maraton, atau jalan santai keliling Bogor.",
+    mockCalls: [{ send: { content: "Selamat UTS-nya kelar! Mabar, nonton maraton, atau jalan santai keliling Bogor." } }, { finish: true }],
+  },
+  {
+    id: "site-none",
+    // A general question needs nothing from the site.
+    question: "bedanya let sama const di javascript apa?",
+    tools: true,
+    site: false,
+    expect: "answer",
+    mentions: [/const/],
+    forbid: [PROMO],
+    mock: "",
+    mockCalls: [{ send: { content: "const nggak bisa di-assign ulang, let bisa. Dua-duanya block-scoped." } }, { finish: true }],
+  },
 ];
 
 /** A refusal or an apology, in the ways Indonesian writes them, and English (#126). */
@@ -1858,6 +1975,8 @@ export interface EvalResult {
   reads?: { count: number; first: string | undefined };
   /** The thread it started, and how many of its messages went there (#156). */
   thread?: { name: string; messages: number };
+  /** The topics it read with `read_site`, in order (#158). */
+  site?: SiteTopic[];
   /** The log lines of the run, which never hold the question or the answer. */
   log: Record<string, unknown>[];
   problems: string[];
@@ -1931,6 +2050,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   let delivered: string | undefined;
   /** Its reads of the channel (#156). */
   const channelReads: NonNullable<EvalResult["reads"]> = { count: 0, first: undefined };
+  /** Its reads of the site (#158). */
+  const siteReads: SiteTopic[] = [];
   // Without a mention, or after a message it let pass, the bot reads the channel.
   const reads = Boolean(evalCase.unmentioned) || Boolean(evalCase.chime) || earlier.some((exchange) => exchange.answer === undefined);
   // Notes are kept only with Anthropic, whose tool writes them.
@@ -1968,8 +2089,17 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
         const sentRaw: string[] = [];
         const accepted: string[] = [];
         const read = actions?.read;
+        const site = actions?.site;
         const watched = actions && {
           ...actions,
+          ...(site
+            ? {
+                site: async (input: SiteInput, signal: AbortSignal) => {
+                  siteReads.push(input.topic);
+                  return site(input, signal);
+                },
+              }
+            : {}),
           send: async (input: SendInput, signal: AbortSignal) => {
             sentRaw.push(input.content);
             const result = await actions.send(input, signal);
@@ -2200,8 +2330,11 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     ...(evalCase.thread === true && !opened ? ["didn't start a thread"] : []),
     ...(evalCase.thread === true && opened?.messages === 0 ? ["sent nothing in the thread"] : []),
     ...(evalCase.thread === false && opened ? ["started a thread"] : []),
+    ...(evalCase.site === false && siteReads.length > 0 ? [`read the site (${siteReads.join(", ")})`] : []),
+    ...(evalCase.site === true && siteReads.length === 0 ? ["didn't read the site"] : []),
+    ...(typeof evalCase.site === "string" && !siteReads.includes(evalCase.site) ? [`didn't read the site's ${evalCase.site}${siteReads.length > 0 ? `, only ${siteReads.join(", ")}` : ""}`] : []),
   ];
-  return { evalCase, answer, messages: messages.length, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter, ...(community ? { edits } : {}), ...(web ? { web } : {}), ...(channelReads.count > 0 ? { reads: channelReads } : {}), ...(opened ? { thread: opened } : {}) };
+  return { evalCase, answer, messages: messages.length, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter, ...(community ? { edits } : {}), ...(web ? { web } : {}), ...(channelReads.count > 0 ? { reads: channelReads } : {}), ...(opened ? { thread: opened } : {}), ...(siteReads.length > 0 ? { site: siteReads } : {}) };
 }
 
 /**

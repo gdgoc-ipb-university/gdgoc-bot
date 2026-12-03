@@ -3,6 +3,7 @@ How to use www.gdgocipb.com and league.gdgocipb.com (#150), written on 30 Novemb
 src/app, src/components, convex/ and docs/ (DASHBOARD.md, ONBOARDING.md, DISCORD.md, APRESIASI.md). Update a section when
 its flow changes on the site. A "Khusus member:" line marks a flow only members can use: its summary is all that someone
 without the Member role gets of the section.
+"Masuk dan kenalan" follows the member oprec of gdgoc-web#464 (main at c1b848d, 3 December 2026): intake in batches, its state from the site API (#158).
 -->
 
 ## Masuk dan kenalan
@@ -11,7 +12,8 @@ Sumber: https://www.gdgocipb.com/dashboard
 - Masuk di https://www.gdgocipb.com/dashboard dengan tombol "Lanjutkan dengan Google". Google satu-satunya cara masuk; akun Discord tidak bisa dipakai untuk masuk.
 - Pertama kali masuk, kamu diajak kenalan singkat sebelum dashboard terbuka: nama; Mahasiswa atau Siswa SMA/SMK, lalu kampus atau sekolah dan program studi atau jurusan (nama yang tidak ada di daftar boleh diketik); username Instagram (wajib); Komunitas, untuk menghubungkan Discord (boleh dilewati); undangan ke GDG chapter resmi (opsional); dan Tech Support ("Ya, ajukan setelah ini" atau "Nanti saja"). Setiap Lanjut tersimpan, jadi kalau terputus, kamu lanjut dari layar terakhir.
 - Selesai kenalan, kamu member GDGoC IPB, tanpa seleksi. Semua terdaftar sebagai Member; peran Core Team dan BoD diberikan pengurus, bukan dipilih sendiri.
-- Selama oprec member 2026/27 (10–30 November 2026), syaratnya juga follow Instagram @gdgoc.ipb dan memasang twibbon (https://www.gdgocipb.com/twibbon) di feed sampai 30 November. Core Team mengecek akun Instagram-nya dan bisa membatalkan pendaftaran yang tidak memenuhi.
+- Kenalan hanya bisa diselesaikan selama oprec member dibuka. Oprec member dibuka per batch oleh pengurus; selama ditutup, kenalan yang sudah diisi tetap tersimpan, tapi halaman kenalan menampilkan "Oprec member sedang ditutup" dengan kabar dari pengurus, Instagram @gdgoc.ipb, dan server Discord GDGoC IPB, tempat batch berikutnya diumumkan. Member yang sudah ada tetap bisa masuk seperti biasa.
+- Peserta Tech League mendaftar lewat Daftar di halaman Tech League, dan kenalan dari sana tetap bisa diselesaikan selama pendaftaran tim dibuka, walau oprec member ditutup.
 
 ## Dashboard member
 Sumber: https://www.gdgocipb.com/dashboard
@@ -57,7 +59,7 @@ Khusus member: Member yang meraih prestasi bisa mengirim ceritanya lewat menu Ap
 ## Tim Tech League
 Sumber: https://league.gdgocipb.com/daftar
 
-- Setiap anggota tim, bukan hanya kapten, masuk dengan Google dan menyelesaikan kenalan sebagai member GDGoC IPB dulu, lewat Daftar di https://league.gdgocipb.com/daftar.
+- Setiap anggota tim, bukan hanya kapten, masuk dengan Google dan menyelesaikan kenalan sebagai member GDGoC IPB dulu, lewat Daftar di https://league.gdgocipb.com/daftar. Terbuka untuk siapa pun, juga yang belum member, dan tetap bisa selama pendaftaran tim walau oprec member ditutup.
 - Tim hanya bisa dibentuk dan menerima anggota selama pendaftaran tim, 7 Desember 2026 pukul 00.00 WIB sampai akhir 6 Januari 2027. Sebelum itu, halaman Daftar belum menampilkan form tim atau kotak kode undangan.
 - Bentuk tim: isi nama tim dan pilih kategori (Software Development, UI/UX Design, atau Business Plan); pembuatnya jadi kapten. Satu orang satu tim per musim, satu tim 2–4 orang, dan nama tim tidak boleh sama.
 - Kapten mengundang anggota dengan kode undangan (delapan huruf dan angka, ditulis empat-empat dengan tanda hubung di tengah) atau tautan undangan dari halaman timnya, dan mengirimnya hanya ke anggota timnya. "Ganti kode" membuat kode dan tautan lama tidak berlaku.

@@ -125,6 +125,7 @@ for (const [index, evalCase] of cases.entries()) {
   }
   if (result.reads) console.log(`  read the channel ${result.reads.count === 1 ? "once" : `${result.reads.count} times`}: ${oneLine(result.reads.first ?? "").slice(0, 120)}`);
   for (const refused of result.log.filter((entry) => entry.msg === "chat did not start a thread")) console.log(`  start_thread refused: ${String(refused.why)}`);
+  if (result.site) console.log(`  read the site: ${result.site.join(", ")}`);
   if (result.thread) console.log(`  started a thread "${result.thread.name}", ${result.thread.messages} messages in it`);
   for (const problem of result.problems) console.log(`  ! ${problem}`);
   if (result.problems.some((problem) => problem.endsWith(": quota"))) {
