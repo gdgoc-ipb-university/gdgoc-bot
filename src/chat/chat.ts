@@ -1,7 +1,7 @@
 import { ChannelType, DiscordAPIError, MessageFlags, PermissionFlagsBits, RESTJSONErrorCodes, ThreadAutoArchiveDuration, type AnyThreadChannel, type Message, type TextBasedChannel } from "discord.js";
 import type { ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
-import { SiteApiError, type SiteApi, type SiteMemberOprec } from "../site/api.ts";
+import { SiteApiError, type SiteApi, type SiteMemberOprec, type SiteMemorySearch } from "../site/api.ts";
 import type { NoteMode, Store } from "../store/store.ts";
 import type { MemberNotes } from "../commands/memori.ts";
 import { mayWrite, mergeNote, noteInstruction, publicNote } from "./notes.ts";
@@ -20,10 +20,10 @@ import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, namesIn, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
-import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, readResult, siteResult, type Deciding, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, memoryResult, readResult, siteResult, type Deciding, type Said, type SiteData } from "./prompt.ts";
 import { WITHHELD, allowedLinks, citedKey, cleanAnswer } from "./reply.ts";
 import { DELIVERY_TEXT, createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
-import { READ_LIMIT, THREAD_NAME_LIMIT, type ReadInput, type SiteInput, type ThreadInput, type ToolResult } from "./tools.ts";
+import { READ_LIMIT, THREAD_NAME_LIMIT, type ReadInput, type SearchInput, type SiteInput, type ThreadInput, type ToolResult } from "./tools.ts";
 import { createChannelLocks } from "./locks.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -1026,7 +1026,8 @@ export function createChat(options: ChatOptions) {
       repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
       memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
       // Learned only from the channels, never from a DM (#118).
-      community: facts && { facts, tool: where !== "dm", teacher: teacher !== undefined },
+      // With the site to search, the prompt carries part of the memory and search_memory the rest (#159).
+      community: facts && { facts, tool: where !== "dm", teacher: teacher !== undefined, search: siteApi !== undefined },
       keywordRule: deciding === "chime" && !optedOut ? burst.keywordRule : undefined,
       noRoast: optedOut,
       ruleUsed: usedRule,
@@ -1054,6 +1055,29 @@ export function createChat(options: ChatOptions) {
       log.info("chat read the site for the model", { where, topic, read: site !== undefined });
       return siteResult(topic, site, now(), siteUrl);
     };
+    /**
+     * `search_memory` (#159): the site's matches, each with the store's number for it. A query that
+     * names someone here is refused; a site or Voyage that fails is a plain result. Never throws.
+     */
+    const searchMemoryFor = async ({ query }: SearchInput): Promise<ToolResult> => {
+      if (namesIn(query, names)) return { content: "Tidak dicari: tulis yang dicari tanpa nama orang.", error: true };
+      let found: SiteMemorySearch | undefined;
+      try {
+        found = await siteApi?.searchMemory(query);
+      } catch (error) {
+        log.warn("chat could not search the memory", { where, kind: error instanceof SiteApiError ? error.kind : undefined, error });
+      }
+      // Counts only: never the query or what it found.
+      log.info("chat searched the memory for the model", { where, found: found?.matches.length, meaning: found?.meaning });
+      return memoryResult(found, (siteId) => {
+        try {
+          return store.factBySiteId(siteId)?.id;
+        } catch {
+          return undefined;
+        }
+      });
+    };
+    const search = facts && siteApi ? { search: searchMemoryFor } : {};
 
     // A chime-in takes its slot before it shows typing or reacts, and only if none came first in the
     // channel meanwhile; a turn that then shows nothing gives the slot back (#119).
@@ -1102,10 +1126,11 @@ export function createChat(options: ChatOptions) {
       // Only a channel or a thread has messages to read (#156); in a DM the exchanges are all there already.
       actions:
         where === "dm"
-          ? { ...delivery.actions, site: readSiteFor }
+          ? { ...delivery.actions, site: readSiteFor, ...search }
           : {
               ...delivery.actions,
               site: readSiteFor,
+              ...search,
               read: (input: ReadInput, waits: AbortSignal) => readRecent(message, where, burst, input, waits),
               thread: (input: ThreadInput, waits: AbortSignal) => startThread(message, where, burst, deciding, place, input, waits),
             },
@@ -1521,6 +1546,7 @@ export function createChat(options: ChatOptions) {
             creatorId,
             ...(keepsNotes && notesOpen ? { memory: { mode: "mati" as const, note: undefined, dm: false, tool: false } } : {}),
             facts,
+            search: siteApi !== undefined,
             messages: fresh.map((seen) => ({ speaker: seen.self ? undefined : "", text: seen.text, at: seen.at })),
           });
           try {

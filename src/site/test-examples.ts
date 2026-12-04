@@ -8,6 +8,7 @@ import type {
   SiteEvents,
   SiteMemberOprec,
   SiteMemberOprecResponse,
+  SiteMemorySearch,
   SiteProgram,
   SitePrograms,
   SiteTask,
@@ -80,7 +81,7 @@ export const EXAMPLE = {
 };
 
 /** A site API answering with these lists, or failing every call with `error`. */
-export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEvent[]; tasks?: SiteTask[]; memberOprec?: SiteMemberOprec; error?: Error } = {}) {
+export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEvent[]; tasks?: SiteTask[]; memberOprec?: SiteMemberOprec; memory?: SiteMemorySearch; error?: Error } = {}) {
   const answer = <T>(value: T) =>
     vi.fn(async (): Promise<T> => {
       if (lists.error) throw lists.error;
@@ -95,5 +96,11 @@ export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEven
       async (since: number): Promise<SiteChanges> => ({ since, next: SERVER_TIME, tasks: [], events: [], serverTime: SERVER_TIME }),
     ),
     memberOprec: answer<SiteMemberOprecResponse>({ memberOprec: lists.memberOprec ?? EXAMPLE.memberOprec, serverTime: SERVER_TIME }),
+    searchMemory: vi.fn(async (query: string, limit?: number): Promise<SiteMemorySearch> => {
+      void query;
+      void limit;
+      if (lists.error) throw lists.error;
+      return lists.memory ?? { matches: [], meaning: true, serverTime: SERVER_TIME };
+    }),
   } satisfies SiteApi;
 }

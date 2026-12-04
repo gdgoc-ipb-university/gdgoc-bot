@@ -236,7 +236,7 @@ describe("createAnthropic", () => {
       expect(body.tools).toEqual([...TOOLS]);
       expect(body).not.toHaveProperty("tool_choice");
     }
-    expect(TOOLS.map((tool) => [tool.name, tool.strict])).toEqual(["send_message", "react", "finish_turn", "update_note", "update_memory", "read_recent_messages", "start_thread", "read_site"].map((name) => [name, true]));
+    expect(TOOLS.map((tool) => [tool.name, tool.strict])).toEqual(["send_message", "react", "finish_turn", "update_note", "update_memory", "read_recent_messages", "start_thread", "read_site", "search_memory"].map((name) => [name, true]));
     expect(TOOLS).toContainEqual(NOTE_TOOL);
     expect(TOOLS).toContainEqual(MEMORY_TOOL);
     await model.answer({ ...REQUEST, noteTool: true, brief: true });

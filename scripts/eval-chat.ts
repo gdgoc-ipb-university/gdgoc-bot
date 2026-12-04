@@ -13,6 +13,7 @@ import { readKnowledge } from "../src/chat/knowledge.ts";
 import { freeRequestsLeft } from "../src/chat/openrouter.ts";
 import { costMicroUsd } from "../src/chat/cost.ts";
 import { createChatModel } from "../src/chat/start.ts";
+import { createSiteApi } from "../src/site/api.ts";
 import { EVAL_CASES, decisionTag, evalArgs, runEvalCase, selectCases, summarize, type EvalResult } from "../src/chat/test-eval.ts";
 import {
   CHAT_PROVIDERS,
@@ -61,6 +62,12 @@ try {
 }
 
 const knowledge = await readKnowledge();
+// The memory cases search a real deployment with EVAL_SITE_SEARCH=live, SITE_API_URL and SITE_API_KEY (#159).
+const siteUrl = env("SITE_API_URL"), siteKey = env("SITE_API_KEY");
+if (env("EVAL_SITE_SEARCH") === "live" && !(siteUrl && siteKey)) fail("EVAL_SITE_SEARCH=live needs SITE_API_URL and SITE_API_KEY.");
+const searched = env("EVAL_SITE_SEARCH") === "live" && siteUrl && siteKey ? createSiteApi({ url: siteUrl, key: siteKey }) : undefined;
+const live = searched ? { searchMemory: (query: string, limit?: number) => searched.searchMemory(query, limit) } : {};
+if (live.searchMemory) console.log(`Memory searches go to ${new URL(siteUrl!).host}.`);
 const asked = createChatModel({ provider, apiKey, models, thinkingLevel: thinkingLevel as (typeof THINKING_LEVELS)[number] });
 // Counts the tokens of every answer and every triage apart, for what each costs.
 const tallies = () => ({ requests: 0, prompt: 0, cacheRead: 0, cacheWrite: 0, output: 0, microUsd: 0, ms: 0, times: [] as number[] });
@@ -106,7 +113,7 @@ for (const [index, evalCase] of cases.entries()) {
   if (index > 0) await sleep(SPACING_MS);
   const before = spent.answers.ms + spent.triage.ms;
   const tokensBefore = spent.answers.prompt + spent.triage.prompt;
-  const result = await runEvalCase(evalCase, model, knowledge, provider);
+  const result = await runEvalCase(evalCase, model, knowledge, provider, live);
   if (result.request !== undefined || result.triage !== undefined) perCase.push(spent.answers.ms + spent.triage.ms - before);
   results.push(result);
   console.log(`${result.problems.length === 0 ? "PASS" : "FAIL"} ${evalCase.id} (${evalCase.expect})${result.model ? `, answered by ${result.model}` : ""}`);
@@ -117,7 +124,7 @@ for (const [index, evalCase] of cases.entries()) {
   if (result.raw !== undefined && result.raw !== result.answer) console.log(`  (model: ${oneLine(result.raw)})`);
   if (result.triage !== undefined) console.log(`  triage: ${decisionTag(result.triage)}${result.raw !== undefined ? `, then ${decisionTag(result.raw)}` : ""}`);
   if (evalCase.media?.length) console.log(`  media: ${evalCase.media.map((each) => each.kind).join(", ")}; prompt tokens ${spent.answers.prompt + spent.triage.prompt - tokensBefore}, ${spent.answers.ms + spent.triage.ms - before} ms`);
-  if (result.factsAfter) console.log(`  memory after: ${result.factsAfter.length === 0 ? "(empty)" : result.factsAfter.map(oneLine).join(" | ")}`);
+  if (result.factsAfter) console.log(`  memory after: ${result.factsAfter.length === 0 ? "(empty)" : result.factsAfter.length > 12 ? `${result.factsAfter.length} facts, the last ${oneLine(result.factsAfter.at(-1) ?? "")}` : result.factsAfter.map(oneLine).join(" | ")}`);
   if (result.edits) console.log(`  update_memory: ${result.edits.length === 0 ? "not called" : result.edits.map((edit) => `${edit.kind}, ${edit.chars} chars: ${edit.result}`).join(" | ")}`);
   if (result.web) {
     const { searches, reads, found, errors } = result.web;
@@ -126,6 +133,7 @@ for (const [index, evalCase] of cases.entries()) {
   if (result.reads) console.log(`  read the channel ${result.reads.count === 1 ? "once" : `${result.reads.count} times`}: ${oneLine(result.reads.first ?? "").slice(0, 120)}`);
   for (const refused of result.log.filter((entry) => entry.msg === "chat did not start a thread")) console.log(`  start_thread refused: ${String(refused.why)}`);
   if (result.site) console.log(`  read the site: ${result.site.join(", ")}`);
+  if (result.searches) console.log(`  search_memory: ${result.searches.map((each) => `${JSON.stringify(each.query)}${each.sent ? "" : " (refused)"}`).join(", ")}`);
   if (result.thread) console.log(`  started a thread "${result.thread.name}", ${result.thread.messages} messages in it`);
   for (const problem of result.problems) console.log(`  ! ${problem}`);
   if (result.problems.some((problem) => problem.endsWith(": quota"))) {
