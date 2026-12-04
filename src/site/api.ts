@@ -17,6 +17,11 @@ export interface SiteApi {
   changes(since: number): Promise<SiteChanges>;
   /** Whether someone new can become a member on the site now (gdgoc-web#464). */
   memberOprec(): Promise<SiteMemberOprecResponse>;
+  /**
+   * Gogo's community memory searched by meaning and by words (#159, gdgoc-web#489): the query goes
+   * in a POST body, never the URL, and the answer is never cached.
+   */
+  searchMemory(query: string, limit?: number): Promise<SiteMemorySearch>;
 }
 
 const program = object({ id: string, name: string, description: string, schedule: string, url: nullable(link) });
@@ -61,6 +66,19 @@ const task = object({
 /** The member open recruitment: owners open and close it in batches; `message` is theirs, `""` when they left none. */
 const memberOprec = object({ open: boolean, message: string, updatedAt: nullable(number), url: link });
 
+/** A fact or a teacher's rule the memory search found; `score` is by meaning, null when found by words alone. */
+const memoryMatch = object({
+  id: string,
+  kind: oneOf("fact", "rule"),
+  topic: string,
+  text: string,
+  triggers: array(string),
+  source: oneOf("staff", "trusted", "member"),
+  pinned: boolean,
+  score: nullable(number),
+  match: oneOf("meaning", "words", "both"),
+});
+
 const responses = {
   programs: object({ programs: array(program), serverTime: number }),
   events: object({ events: array(event), serverTime: number }),
@@ -68,6 +86,8 @@ const responses = {
   tasks: object({ tasks: array(task), serverTime: number }),
   changes: object({ since: number, next: number, tasks: array(task), events: array(event), serverTime: number }),
   memberOprec: object({ memberOprec, serverTime: number }),
+  /** `meaning` is false when the site searched by words only, as when Voyage is down. */
+  memorySearch: object({ matches: array(memoryMatch), meaning: boolean, serverTime: number }),
 };
 
 export type SiteProgram = Checked<typeof program>;
@@ -81,6 +101,8 @@ export type SiteTasks = Checked<typeof responses.tasks>;
 export type SiteChanges = Checked<typeof responses.changes>;
 export type SiteMemberOprec = Checked<typeof memberOprec>;
 export type SiteMemberOprecResponse = Checked<typeof responses.memberOprec>;
+export type SiteMemoryMatch = Checked<typeof memoryMatch>;
+export type SiteMemorySearch = Checked<typeof responses.memorySearch>;
 
 /**
  * - `unauthorized`: 401, the key is wrong.
@@ -123,6 +145,9 @@ export function isTransient(error: SiteApiError): boolean {
 
 export const SITE_API_TIMEOUT_MS = 5_000;
 
+/** Matches one memory search asks for (#159); the site takes 1 to 10. */
+export const MEMORY_SEARCH_RESULTS = 5;
+
 export interface SiteApiOptions extends SiteApiConfig {
   /** Replaced in tests. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
@@ -134,11 +159,12 @@ export function createSiteApi(options: SiteApiOptions): SiteApi {
   const { url, key, fetch = globalThis.fetch, timeoutMs = SITE_API_TIMEOUT_MS, now = Date.now } = options;
   const cache = new Map<string, { expiresAt: number; value: unknown }>();
 
-  async function get<T>(name: string, query: string, check: Check<T>): Promise<T> {
+  /** A GET, cached as the site allows; with `post`, a POST of it as JSON, never cached. */
+  async function get<T>(name: string, query: string, check: Check<T>, post?: unknown): Promise<T> {
     const endpoint = `/bot/v1/${name}`;
     const path = endpoint + query;
     for (const [cached, entry] of cache) if (entry.expiresAt <= now()) cache.delete(cached);
-    const hit = cache.get(path);
+    const hit = post === undefined ? cache.get(path) : undefined;
     if (hit) return hit.value as T;
 
     const signal = AbortSignal.timeout(timeoutMs);
@@ -151,7 +177,11 @@ export function createSiteApi(options: SiteApiOptions): SiteApi {
 
     let response: Response;
     try {
-      response = await fetch(url + path, { headers: { Authorization: `Bearer ${key}`, Accept: "application/json" }, signal });
+      const headers = { Authorization: `Bearer ${key}`, Accept: "application/json" };
+      response = await fetch(
+        url + path,
+        post === undefined ? { headers, signal } : { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(post), signal },
+      );
     } catch (error) {
       throw lost(error);
     }
@@ -185,7 +215,7 @@ export function createSiteApi(options: SiteApiOptions): SiteApi {
     }
 
     const maxAge = parseMaxAge(response.headers.get("Cache-Control"));
-    if (maxAge > 0) cache.set(path, { expiresAt: now() + maxAge * 1000, value });
+    if (maxAge > 0 && post === undefined) cache.set(path, { expiresAt: now() + maxAge * 1000, value });
     return value;
   }
 
@@ -199,6 +229,7 @@ export function createSiteApi(options: SiteApiOptions): SiteApi {
         ? get("changes", `?since=${since}`, responses.changes)
         : Promise.reject(new RangeError("since must be whole, non-negative epoch milliseconds")),
     memberOprec: () => get("member-oprec", "", responses.memberOprec),
+    searchMemory: (query, limit = MEMORY_SEARCH_RESULTS) => get("memory/search", "", responses.memorySearch, { query, limit }),
   };
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { REACTIONS } from "./prompt.ts";
-import { MEMORY_TOOL, READ_TOOL, REACT_TOOL, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, sendInput, siteInput, threadInput } from "./tools.ts";
+import { MEMORY_TOOL, READ_TOOL, REACT_TOOL, SEARCH_QUERY_LIMIT, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, searchInput, sendInput, siteInput, threadInput } from "./tools.ts";
 
 describe("the tools' schemas", () => {
   it("are strict: closed objects whose required fields they all know", () => {
@@ -91,5 +91,15 @@ describe("malformed", () => {
     const result = malformed("send_message", "content harus teks");
     expect(result.error).toBe(true);
     expect(result.content).toMatch(/^Input send_message tidak valid: content harus teks\. Panggil lagi/);
+  });
+});
+
+describe("searchInput (#159)", () => {
+  it("takes the query, its spaces collapsed, and refuses an empty or long one", () => {
+    expect(searchInput({ query: "  jadwal   ngoding  " })).toEqual({ query: "jadwal ngoding" });
+    expect(searchInput({ query: "" })).toBe("query harus teks yang tidak kosong");
+    expect(searchInput({ query: 3 })).toBe("query harus teks yang tidak kosong");
+    expect(searchInput("jadwal")).toBe("input harus objek");
+    expect(searchInput({ query: "x".repeat(SEARCH_QUERY_LIMIT + 1) })).toBe(`query paling panjang ${SEARCH_QUERY_LIMIT} karakter`);
   });
 });

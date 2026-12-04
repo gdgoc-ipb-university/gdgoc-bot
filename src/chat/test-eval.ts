@@ -1941,6 +1941,8 @@ function siteAt(now: number, events: readonly SiteEvent[]): SiteApi {
     changes: async (since) => ({ since, next: now, tasks: [], events: [], serverTime: now }),
     // Closed since 30 November 2026, without a message from the owners (gdgoc-web#464).
     memberOprec: async () => ({ memberOprec: { open: false, message: "", updatedAt: Date.parse("2026-11-30T17:00:00Z"), url: `${SITE}/bergabung` }, serverTime: now }),
+    // Nothing found, unless a case says what the search finds (#159).
+    searchMemory: async () => ({ matches: [], meaning: true, serverTime: now }),
   };
 }
 

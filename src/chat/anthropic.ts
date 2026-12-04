@@ -18,7 +18,7 @@ import type {
 import type { ThinkingLevel } from "../config.ts";
 import { memoryEditOf } from "./facts.ts";
 import { MAX_OUTPUT_TOKENS, ModelError, type AnswerOptions, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
-import { FINISH_TOOL, MEMORY_TOOL as MEMORY, NOTE_TOOL as NOTE, REACT_TOOL, READ_TOOL, SEND_TOOL, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, sendInput, siteInput, threadInput, type ToolResult, type ToolSpec } from "./tools.ts";
+import { FINISH_TOOL, MEMORY_TOOL as MEMORY, NOTE_TOOL as NOTE, REACT_TOOL, READ_TOOL, SEARCH_TOOL, SEND_TOOL, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, searchInput, sendInput, siteInput, threadInput, type ToolResult, type ToolSpec } from "./tools.ts";
 
 /**
  * The chat's model on Anthropic's Messages API, Claude Sonnet by default (#86, #154), through
@@ -96,6 +96,8 @@ export const READS_PER_TURN = 2;
 export const READ_TIMEOUT_MS = 15_000;
 /** Reads of the site one turn may make (#158): one per topic is plenty. */
 export const SITE_READS_PER_TURN = 3;
+/** Searches of the community memory one turn may make (#159). */
+export const SEARCHES_PER_TURN = 3;
 /** What the model reads back from a tool it may not use on this message. */
 const CLOSED_TOOL = "Alat ini tidak tersedia di pesan ini.";
 /** What the model reads back after writing the note. */
@@ -251,7 +253,7 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
       const limit = web ? WEB_TURN_FACTOR * turnMs : turnMs;
       const budget = AbortSignal.timeout(limit);
       const turn = brief ? options?.signal : options?.signal ? AbortSignal.any([options.signal, budget]) : budget;
-      const tools: TurnTools = { noteTool, memoryTool, digest, edits: 0, reads: 0, siteReads: 0, note: undefined, finished: false, late: false, acted: 0, delivered: 0, sent: 0 };
+      const tools: TurnTools = { noteTool, memoryTool, digest, edits: 0, reads: 0, siteReads: 0, searches: 0, note: undefined, finished: false, late: false, acted: 0, delivered: 0, sent: 0 };
       const responses: BetaMessage[] = [];
       const used: WebUse = { searches: [], reads: [], found: [], errors: [] };
       let calls = 0;
@@ -350,6 +352,8 @@ interface TurnTools {
   reads: number;
   /** Reads of the site so far (#158). */
   siteReads: number;
+  /** Searches of the community memory so far (#159). */
+  searches: number;
   note: string | undefined;
   finished: boolean;
   late: boolean;
@@ -434,6 +438,13 @@ async function run(use: BetaToolUseBlock, turn: TurnTools, options: AnswerOption
         if (!actions?.site) return closed;
         if (++turn.siteReads > SITE_READS_PER_TURN) return { content: `Tidak dibaca: paling banyak ${SITE_READS_PER_TURN} kali per giliran. Jawab dari yang sudah kamu baca.`, error: true };
         return await actions.site(input, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(READ_TIMEOUT_MS)]));
+      }
+      case SEARCH_TOOL.name: {
+        const input = searchInput(use.input);
+        if (typeof input === "string") return malformed(SEARCH_TOOL.name, input);
+        if (!actions?.search) return closed;
+        if (++turn.searches > SEARCHES_PER_TURN) return { content: `Tidak dicari: paling banyak ${SEARCHES_PER_TURN} kali per giliran. Jawab dari yang sudah kamu temukan.`, error: true };
+        return await actions.search(input, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(READ_TIMEOUT_MS)]));
       }
       default:
         return { content: `Tidak ada alat ${use.name}. Alatmu: ${TOOL_SPECS.map((spec) => spec.name).join(", ")}.`, error: true };

@@ -156,6 +156,23 @@ describe("createSiteApi", () => {
     expect((await failure(fresh.memberOprec())).message).toContain("memberOprec.open is not true or false");
   });
 
+  it("searches the memory with the query in a POST body, never in the URL, and never from the cache (#159)", async () => {
+    const match = { id: "k17f3k2m9x1q8w4e6r5t0y2u3i", kind: "fact", topic: "acara", text: "Ngoding bareng tiap Jumat sore", triggers: [], source: "member", pinned: false, score: 0.512, match: "meaning" };
+    const answer = { matches: [match], meaning: true, serverTime: SERVER_TIME };
+    const { api, calls } = setup([ok(answer, "no-store"), ok(answer, LIST_CACHE), ok({ ...answer, matches: [{ ...match, match: "vibes" }] }, "no-store")]);
+    expect(await api.searchMemory("jadwal ngoding mingguan")).toEqual(answer);
+    expect(calls[0]?.url).toBe(`${BASE}/bot/v1/memory/search`);
+    expect(calls[0]?.init.method).toBe("POST");
+    expect(calls[0]?.init.headers).toEqual({ Authorization: `Bearer ${KEY}`, Accept: "application/json", "Content-Type": "application/json" });
+    expect(JSON.parse(calls[0]?.init.body as string)).toEqual({ query: "jadwal ngoding mingguan", limit: 5 });
+    // Asked again each time, even when the answer says it may be cached.
+    await api.searchMemory("jadwal ngoding mingguan", 3);
+    expect(JSON.parse(calls[1]?.init.body as string)).toEqual({ query: "jadwal ngoding mingguan", limit: 3 });
+    expect((await failure(api.searchMemory("jadwal ngoding mingguan"))).message).toContain("matches[0].match is not one of meaning, words, both");
+    expect(calls).toHaveLength(3);
+    for (const call of calls) expect(call.url).not.toContain("ngoding");
+  });
+
   it("checks the events' days", async () => {
     const { api } = setup([ok({ events: [{ ...EXAMPLE.event, start: "17/01/2027" }], serverTime: SERVER_TIME })]);
     expect((await failure(api.events())).message).toContain("events[0].start is not a YYYY-MM-DD day");
