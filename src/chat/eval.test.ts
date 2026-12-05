@@ -110,13 +110,15 @@ describe("the eval set against a mocked model", () => {
     // Messages it let pass come first in the same turn, as the channel said them.
     // With Anthropic, whose tools take them, a short id the model may reply or react by comes first (#155).
     const turn = request.turns.at(-1)?.text ?? "";
-    const opening = new RegExp(`<pesan (?:id="m\\d+" )?dari="${asker}" sekarang="ya">`);
+    // The creator's messages say so in the tag (#155).
+    const opening = new RegExp(`<pesan (?:id="m\\d+" )?dari="${asker}"(?: [a-z]+="ya")* sekarang="ya">`);
     const last = turn.slice(turn.search(opening));
     const tags = last.match(/<\/?pesan\b[^>]*>/g) ?? [];
     expect(tags).toHaveLength(2);
     expect(tags[0]).toMatch(opening);
     expect(tags[1]).toBe("</pesan>");
-    expect(JSON.stringify(request)).not.toMatch(/penguji_eval|9000000000000000\d\d|9100000000000000\d\d/);
+    // The creator's id is in the instructions by design, so Gogo can tag them (#155); a creator asker's id is too (#197).
+    if (!evalCase.askerIsCreator) expect(JSON.stringify(request)).not.toMatch(/penguji_eval|9000000000000000\d\d|9100000000000000\d\d/);
     // Before it, the earlier exchanges, each with its own asker's name; a message let pass joins the next turn.
     if (earlier.some((exchange) => exchange.answer === undefined)) return;
     const from = (text = "") => /^<pesan (?:id="m\d+" )?dari="([^"]+)"/.exec(text)?.[1];

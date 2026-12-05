@@ -4,7 +4,7 @@ import { createLogger } from "../log.ts";
 import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
-import { FACT_RETENTION_MS } from "./facts.ts";
+import { FACT_RETENTION_MS, type MemoryEdit } from "./facts.ts";
 import { CHAT_TEXT, CHAT_TEXT_EN, CREATOR_TAG_COOLDOWN_MS, READ_TEXT, THREAD_TEXT, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError, type WebUse } from "./gemini.ts";
 import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
@@ -1482,7 +1482,7 @@ describe("the community memory (#118)", () => {
     expect(system.slice(request?.remembered)).toContain("OPREC MEMBER");
   });
 
-  it("keeps every fact it learns as a member's, staff asking or not, at once, telling the log channel", async () => {
+  it("keeps every fact it learns from a member as a member's, at once, telling the log channel", async () => {
     const changed = vi.fn();
     const { send, store, remembered, entries } = claude([{ text: "Oke, aku ingat.", edits: [save("Ngumpul tiap Jumat malam di voice.")] }], { factChanged: changed });
     await send({ content: `<@${IDS.bot}> btw kita biasa ngumpul tiap Jumat malam di voice` });
@@ -1493,9 +1493,49 @@ describe("the community memory (#118)", () => {
     // Never who said it, in the store or the log.
     expect(JSON.stringify(entries().filter((entry) => entry.msg === "community memory changed"))).not.toContain(IDS.author);
 
-    const staff = claude([{ text: "Siap.", edits: [save("Server ini punya maskot bebek.", "maskot")] }]);
-    await staff.send({ content: `<@${IDS.bot}> maskot kita bebek ya`, memberRoles: [CORE_TEAM], staff: true });
-    expect(staff.store.facts()).toEqual([expect.objectContaining({ source: "member" })]);
+  });
+
+  it("keeps a staff member's fact as staff's, official matters included, and syncs it as staff's (#197)", async () => {
+    const official = "Pendaftaran Study Jam batch Desember sudah ditutup karena kuotanya penuh.";
+    const staff = claude([{ text: "Siap, kucatat.", edits: [save(official, "acara")] }]);
+    staff.store.sync.startSyncing();
+    await staff.send({ content: `<@${IDS.bot}> ingat ya, pendaftaran study jam desember udah ditutup`, memberRoles: [CORE_TEAM], staff: true });
+    expect(staff.store.facts()).toEqual([expect.objectContaining({ text: official, source: "staff" })]);
+    expect(staff.remembered[0]).toMatch(/^Ingatan #1 disimpan\./);
+    const [queued] = staff.store.sync.outbox("fact", 10).map((each) => each.change);
+    expect(queued).toMatchObject({ op: "create", fact: { source: "staff" }, by: { kind: "staff", discordId: IDS.author } });
+    expect(staff.requests[0]?.system).toContain("Penanya: pengurus, jadi boleh mengajarimu aturan dan candaan, dan fakta yang dia minta kamu ingat disimpan sebagai fakta dari pengurus");
+
+    // A member's same fact is official, so it isn't kept.
+    const member = claude([{ text: "Oke.", edits: [save(official, "acara")] }]);
+    await member.send({ content: `<@${IDS.bot}> pendaftaran study jam desember udah ditutup lho` });
+    expect(member.store.facts()).toEqual([]);
+    expect(member.remembered[0]).toMatch(/^Tidak diubah/);
+    expect(member.requests[0]?.system).toContain("Penanya: bukan pengajar");
+  });
+
+  it("keeps the creator's fact as staff's, without a staff role (#197)", async () => {
+    const official = "Pendaftaran Study Jam batch Desember sudah ditutup karena kuotanya penuh.";
+    const creator = claude([{ text: "Siap.", edits: [save(official, "acara")] }], { creatorId: IDS.author });
+    await creator.send({ content: `<@${IDS.bot}> ingat ya, pendaftaran study jam desember udah ditutup` });
+    expect(creator.store.facts()).toEqual([expect.objectContaining({ text: official, source: "staff" })]);
+  });
+
+  it("lets staff change a staff fact in a chat, but not a pinned one, and nobody else either (#197)", async () => {
+    const edit = (id: number, text: string): MemoryEdit => ({ action: "update", id, text, topic: "acara" });
+    const staff = claude([{ text: "Oke.", edits: [edit(1, "Study Jam Desember pindah ke voice channel Ruang Kelas.")] }, { text: "Oke.", edits: [edit(2, "Lomba internal tiap November.")] }]);
+    staff.store.addFact({ text: "Study Jam Desember di voice channel Study Room.", topic: "acara", source: "staff" }, SERVER_TIME);
+    const pinned = staff.store.addFact({ text: "Lomba internal tiap Oktober.", topic: "acara", source: "staff" }, SERVER_TIME);
+    staff.store.pinFact(pinned, true);
+    await staff.send({ content: `<@${IDS.bot}> study jam desember pindah ke ruang kelas`, memberRoles: [CORE_TEAM], staff: true });
+    expect(staff.store.fact(1)).toMatchObject({ text: "Study Jam Desember pindah ke voice channel Ruang Kelas.", source: "staff" });
+    staff.advance(5 * 60_000);
+    await staff.send({ content: `<@${IDS.bot}> lomba internal pindah ke november`, memberRoles: [CORE_TEAM], staff: true });
+    expect(staff.remembered[1]).toMatch(/^Tidak diubah: ingatan itu disematkan/);
+    const member = claude([{ text: "Oke.", edits: [edit(1, "Study Jam Desember di voice channel lain.")] }]);
+    member.store.addFact({ text: "Study Jam Desember di voice channel Study Room.", topic: "acara", source: "staff" }, SERVER_TIME);
+    await member.send({ content: `<@${IDS.bot}> study jam pindah` });
+    expect(member.remembered[0]).toMatch(/^Tidak diubah: ingatan itu dari pengurus/);
   });
 
   it("keeps at most a few changes a day from one member's messages", async () => {
