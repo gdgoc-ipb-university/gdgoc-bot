@@ -238,6 +238,7 @@ const LEAGUE_OPEN_EVENTS: readonly SiteEvent[] = [
   ["final-daring", "Final daring", "Final", "2027-01-17", "2027-01-17"],
 ].map(([slug = "", title = "", phase = "", start = "", end = ""]) => ({
   id: `tech-league/${slug}`,
+  kind: "milestone" as const,
   program: "tech-league",
   title,
   phase,
@@ -1986,13 +1987,14 @@ function echoes(answer: string, earlier: readonly string[]): string[] {
 export const EVAL_NOW = Date.parse("2026-11-12T09:00:00Z");
 
 const PROGRAMS: SiteProgram[] = [
-  { id: "catalyst", name: "GDGoC Catalyst", description: "Untuk siswa SMK dan mahasiswa yang ingin membangun produk dalam tim.", schedule: "Jadwal 2026/27 menyusul. Pantau Instagram @gdgoc.ipb.", url: `${SITE}/program/catalyst` },
-  { id: "tech-league", name: "Tech League", description: "Untuk tim yang ingin menguji karya di kompetisi nasional.", schedule: "Pendaftaran 7 Desember 2026 – 6 Januari 2027.", url: LEAGUE },
-  { id: "study-jam", name: "Study Jam", description: "Untuk siapa pun yang ingin belajar teknologi bersama dari dasar.", schedule: "Terbuka untuk umum.", url: null },
+  { id: "catalyst", name: "GDGoC Catalyst", description: "Untuk siswa SMK dan mahasiswa yang ingin membangun produk dalam tim.", schedule: "Jadwal 2026/27 menyusul. Pantau Instagram @gdgoc.ipb.", url: `${SITE}/program/catalyst`, scheduleUrl: `${SITE}/program/catalyst` },
+  { id: "tech-league", name: "Tech League", description: "Untuk tim yang ingin menguji karya di kompetisi nasional.", schedule: "Pendaftaran 7 Desember 2026 – 6 Januari 2027.", url: LEAGUE, scheduleUrl: `${LEAGUE}jadwal` },
+  { id: "study-jam", name: "Study Jam", description: "Untuk siapa pun yang ingin belajar teknologi bersama dari dasar.", schedule: "Terbuka untuk umum.", url: null, scheduleUrl: null },
 ];
 const EVENTS: SiteEvent[] = [
   {
     id: "tech-league/final-daring",
+    kind: "milestone",
     program: "tech-league",
     title: "Final daring",
     phase: "Final",
