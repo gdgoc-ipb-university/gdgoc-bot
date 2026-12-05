@@ -1,7 +1,7 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RESTJSONErrorCodes, type Client } from "discord.js";
+import { MessageFlags, RESTJSONErrorCodes, type Client } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
 import { COLORS } from "../posts/render.ts";
@@ -10,6 +10,7 @@ import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { EVERY_CHANNEL, openStore, type Store } from "../store/store.ts";
 import { eventCard, taskCard } from "./cards.ts";
 import { CHANGES_CURSOR, pollChanges, type AnnounceTargets } from "./changes.ts";
+import { TIMELINE_BASELINE, TIMELINE_COOLDOWN_MS, TIMELINE_DUE, scheduleFingerprint, timelineKey, timelineMessage, timelinePostedKey } from "./timeline.ts";
 
 const EVENTS = "300000000000000001";
 const TASKS = "300000000000000002";
@@ -20,7 +21,9 @@ const LATER = SERVER_TIME + 60_000;
 const NO_PINGS = { parse: [] };
 
 const task = (overrides: Partial<SiteTask> = {}): SiteTask => ({ ...EXAMPLE.task, cohort: null, publishedAt: LATER, updatedAt: LATER, ...overrides });
-const event = (overrides: Partial<SiteEvent> = {}): SiteEvent => ({ ...EXAMPLE.event, updatedAt: LATER, ...overrides });
+/** A real event, with a page or registration of its own; the examples' event is a milestone. */
+const event = (overrides: Partial<SiteEvent> = {}): SiteEvent => ({ ...EXAMPLE.event, kind: "event", updatedAt: LATER, ...overrides });
+const milestone = (overrides: Partial<SiteEvent> = {}): SiteEvent => ({ ...EXAMPLE.event, kind: "milestone", updatedAt: LATER, ...overrides });
 
 function fakeChannel(id: string) {
   let sent = 0;
@@ -154,6 +157,16 @@ describe("pollChanges", () => {
     const { poll, channel } = await started();
     await poll({ tasks: [task({ publishedAt: SERVER_TIME - 3_600_000 }), task({ id: "old", publishedAt: null })] });
     expect(channel(TASKS).send).not.toHaveBeenCalled();
+  });
+
+  it("never posts or edits a milestone as a card, also one it posted before (#199)", async () => {
+    const { poll, channel, store } = await started();
+    store.saveAnnouncement({ kind: "event", itemId: "tech-league/batas-pitch-deck", channelId: EVENTS, messageId: "old", updatedAt: LATER, cardSha256: "", postedAt: LATER });
+    await poll({ events: [milestone(), milestone({ id: "tech-league/batas-pitch-deck", start: "2027-01-15", end: "2027-01-15", updatedAt: LATER + 1 })] });
+    expect(channel(EVENTS).messages.edit).not.toHaveBeenCalled();
+    expect(channel(EVENTS).send).not.toHaveBeenCalled();
+    expect(store.announcement("event", EXAMPLE.event.id)).toBeUndefined();
+    expect(store.cursor(CHANGES_CURSOR)).toBe(SERVER_TIME + 290_000);
   });
 
   it("doesn't post an event that is already over", async () => {
@@ -336,5 +349,151 @@ describe("pollChanges", () => {
 
   it("names an event's program by its id when the site doesn't list it", () => {
     expect(eventCard(event(), undefined).description).toMatch(/^tech-league · /);
+  });
+});
+
+describe("schedule changes (#199)", () => {
+  const HOUR = 3_600_000;
+  const steps = [
+    milestone({ id: "tech-league/seleksi-preliminary", title: "Seleksi preliminary", start: "2027-01-07", end: "2027-01-10", updatedAt: null }),
+    milestone({ updatedAt: null }),
+  ];
+  const moved = (day: string, updatedAt = LATER) => milestone({ start: day, end: day, updatedAt });
+  const message = (name: string, url: string) => ({
+    content: `Jadwal **${name}** diperbarui. Cek tanggal terbarunya di ${url}`,
+    flags: MessageFlags.SuppressEmbeds,
+    allowedMentions: NO_PINGS,
+  });
+  const TECH_LEAGUE = message("Tech League", "https://league.example.com/jadwal");
+
+  /** Past the poll that notes the schedules as they are, at SERVER_TIME. */
+  async function noted(events: SiteEvent[] = steps) {
+    const bot = await started();
+    bot.siteApi.events.mockResolvedValue({ events, serverTime: SERVER_TIME });
+    await bot.poll();
+    const schedule = (now: SiteEvent[]) => bot.siteApi.events.mockResolvedValue({ events: now, serverTime: SERVER_TIME });
+    return { ...bot, schedule };
+  }
+
+  it("notes the schedules at its first poll after the release and posts nothing, cards posted before or not", async () => {
+    const { poll, channel, store, siteApi, messages } = await started();
+    // The seven cards of 5 December 2026: deleted in Discord, kept in the store.
+    store.saveAnnouncement({ kind: "event", itemId: "tech-league/batas-pitch-deck", channelId: EVENTS, messageId: "deleted", updatedAt: LATER, cardSha256: "", postedAt: LATER });
+    siteApi.events.mockResolvedValue({ events: steps, serverTime: SERVER_TIME });
+    await poll();
+    await poll();
+    expect(channel(EVENTS).send).not.toHaveBeenCalled();
+    expect(store.cursor(TIMELINE_BASELINE)).toBe(SERVER_TIME);
+    expect(store.cursor(timelineKey("tech-league"))).toBe(scheduleFingerprint(steps));
+    expect(messages("info")).toContain("schedules noted, nothing announced");
+    // Nothing changed after that, so the events aren't read again.
+    expect(siteApi.events).toHaveBeenCalledOnce();
+  });
+
+  it("says once that a program's schedule changed when steps are added or moved", async () => {
+    const { poll, channel, schedule } = await noted();
+    const added = milestone({ id: "tech-league/batas-pitch-deck", title: "Batas pitch deck", start: "2027-01-16", end: "2027-01-16" });
+    const later = moved("2027-01-24");
+    schedule([steps[0]!, later, added]);
+    await poll({ events: [later, added] });
+    expect(channel(EVENTS).send).toHaveBeenCalledExactlyOnceWith(TECH_LEAGUE);
+  });
+
+  it("says nothing when a step is renamed or its note changes, or when it starts or ends", async () => {
+    const { poll, channel, schedule, at } = await noted();
+    const renamed = milestone({ ...steps[0], id: "tech-league/seleksi-awal", title: "Seleksi awal", note: "Baru.", updatedAt: LATER });
+    schedule([renamed, steps[1]!]);
+    await poll({ events: [renamed] });
+    at(EXAMPLE.event.endsAt + HOUR);
+    await poll();
+    expect(channel(EVENTS).send).not.toHaveBeenCalled();
+  });
+
+  it("says it at most once a day, and a change inside that wait when the day ends", async () => {
+    const { poll, channel, schedule, store, messages, at } = await noted();
+    schedule([steps[0]!, moved("2027-01-24")]);
+    await poll({ events: [moved("2027-01-24")] });
+    at(SERVER_TIME + HOUR);
+    schedule([steps[0]!, moved("2027-01-31", LATER + 1)]);
+    await poll({ events: [moved("2027-01-31", LATER + 1)] });
+    expect(channel(EVENTS).send).toHaveBeenCalledOnce();
+    expect(messages("info")).toContain("schedule change waits for the cooldown");
+    expect(store.cursor(TIMELINE_DUE)).toBe(SERVER_TIME + TIMELINE_COOLDOWN_MS);
+    at(SERVER_TIME + TIMELINE_COOLDOWN_MS - 1);
+    await poll();
+    expect(channel(EVENTS).send).toHaveBeenCalledOnce();
+    at(SERVER_TIME + TIMELINE_COOLDOWN_MS);
+    await poll();
+    expect(channel(EVENTS).send).toHaveBeenCalledTimes(2);
+    expect(store.cursor(TIMELINE_DUE)).toBe(0);
+  });
+
+  it("says nothing when the dates went back to what it said inside the wait", async () => {
+    const { poll, channel, schedule, at } = await noted();
+    schedule([steps[0]!, moved("2027-01-24")]);
+    await poll({ events: [moved("2027-01-24")] });
+    at(SERVER_TIME + HOUR);
+    schedule([steps[0]!, moved("2027-01-31", LATER + 1)]);
+    await poll({ events: [moved("2027-01-31", LATER + 1)] });
+    schedule([steps[0]!, moved("2027-01-24", LATER + 2)]);
+    await poll({ events: [moved("2027-01-24", LATER + 2)] });
+    at(SERVER_TIME + TIMELINE_COOLDOWN_MS);
+    await poll();
+    expect(channel(EVENTS).send).toHaveBeenCalledOnce();
+  });
+
+  it("waits while the events channel is paused, and says it when the pause ends", async () => {
+    const { poll, pause, channel, schedule, store } = await noted();
+    pause(EVENTS);
+    schedule([steps[0]!, moved("2027-01-24")]);
+    await poll({ events: [moved("2027-01-24")] });
+    await poll();
+    expect(channel(EVENTS).send).not.toHaveBeenCalled();
+    store.endPauses(EVENTS);
+    await poll();
+    expect(channel(EVENTS).send).toHaveBeenCalledExactlyOnceWith(TECH_LEAGUE);
+  });
+
+  it("tries a message Discord refused again at the next poll", async () => {
+    const { poll, channel, schedule, store, messages } = await noted();
+    channel(EVENTS).send.mockRejectedValueOnce(new Error("Missing Access"));
+    schedule([steps[0]!, moved("2027-01-24")]);
+    await poll({ events: [moved("2027-01-24")] });
+    expect(messages("error")).toEqual(["could not announce a schedule change"]);
+    expect(store.cursor(timelinePostedKey("tech-league"))).toBeUndefined();
+    await poll();
+    expect(channel(EVENTS).send).toHaveBeenCalledTimes(2);
+    expect(store.cursor(timelinePostedKey("tech-league"))).toBe(SERVER_TIME);
+  });
+
+  it("says it once per program, linking each program's page when the site gives no schedule page", async () => {
+    const catalyst = milestone({ id: "catalyst/pengumuman-peserta", program: "catalyst", start: "2026-11-29", end: "2026-11-29", updatedAt: null });
+    const { poll, channel, schedule, siteApi } = await noted([...steps, catalyst]);
+    const program = { ...EXAMPLE.program, id: "catalyst", name: "GDGoC Catalyst", url: "https://www.example.com/program/catalyst", scheduleUrl: null };
+    siteApi.programs.mockResolvedValue({ programs: [EXAMPLE.program, program], serverTime: SERVER_TIME });
+    const catalystMoved = { ...catalyst, start: "2026-12-06", end: "2026-12-06", updatedAt: LATER };
+    schedule([steps[0]!, moved("2027-01-24"), catalystMoved]);
+    await poll({ events: [moved("2027-01-24"), catalystMoved] });
+    expect(channel(EVENTS).send.mock.calls).toEqual([[TECH_LEAGUE], [message("GDGoC Catalyst", "https://www.example.com/program/catalyst")]]);
+  });
+
+  it("keeps cards for real events, with no schedule message", async () => {
+    const { poll, channel, siteApi } = await noted();
+    await poll({ events: [event()] });
+    expect(channel(EVENTS).send).toHaveBeenCalledExactlyOnceWith({ embeds: [eventCard(event(), "Tech League")], allowedMentions: NO_PINGS });
+    expect(siteApi.events).toHaveBeenCalledOnce();
+  });
+
+  it("compares a schedule by its days only", () => {
+    const fingerprint = scheduleFingerprint(steps);
+    expect(scheduleFingerprint(steps.toReversed())).toBe(fingerprint);
+    expect(scheduleFingerprint([{ ...steps[0]!, id: "tech-league/lain", title: "Lain", note: "Catatan" }, steps[1]!])).toBe(fingerprint);
+    expect(scheduleFingerprint([steps[0]!, moved("2027-01-18")])).not.toBe(fingerprint);
+    expect(scheduleFingerprint([...steps, moved("2027-01-17")])).not.toBe(fingerprint);
+    expect(Number.isSafeInteger(fingerprint)).toBe(true);
+  });
+
+  it("names a program by its id and links nothing when the site doesn't list it", () => {
+    expect(timelineMessage("tech_league", null)).toBe("Jadwal **tech\\_league** diperbarui.");
   });
 });
