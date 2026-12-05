@@ -4,6 +4,7 @@ import type { Logger } from "../log.ts";
 import { SiteApiError, isTransient, type SiteApi, type SiteChanges } from "../site/api.ts";
 import type { AnnouncementKind, Store } from "../store/store.ts";
 import { cardSha256, eventCard, taskCard } from "./cards.ts";
+import { announceTimelines } from "./timeline.ts";
 
 /** The store's cursor for `/bot/v1/changes`: the `since` of the next poll. */
 export const CHANGES_CURSOR = "changes";
@@ -54,7 +55,9 @@ type NewPost = Pick<Item, "kind" | "itemId" | "updatedAt" | "channelId" | "card"
  * posted. The cursor moves on only when every item went through, so a failed one comes
  * again next time; posts are keyed on the item's id, so nothing is posted twice. A new
  * post for a channel staff paused is held in the store, and goes out at the first poll
- * after the pause ends. Never throws: failures are logged and retried at the next poll.
+ * after the pause ends. A program's milestones never get cards: a change to its schedule gets
+ * one message instead (`announceTimelines`). Never throws: failures are logged and retried at
+ * the next poll.
  */
 export async function pollChanges(options: PollOptions): Promise<PollResult> {
   const { log } = options;
@@ -86,6 +89,7 @@ async function poll(options: PollOptions): Promise<void> {
   for (const item of await itemsOf(options, changes, since)) {
     if (!(await announce(options, item))) failed++;
   }
+  await announceTimelines(options, changes);
   if (failed > 0) {
     log.warn("announcements left for the next poll", { failed });
     return;
