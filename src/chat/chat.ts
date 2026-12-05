@@ -287,9 +287,9 @@ export function createChat(options: ChatOptions) {
   /** Whether a digest is running: one at a time. Its count and how far it read each channel are in the store, to outlast a restart. */
   let digesting = false;
   /**
-   * Applies a change the model asked for to the community memory, at once (#118), always as a
-   * member's fact, whoever asked: a fact may come from anyone in the conversation, and only staff
-   * make one trusted, with /ingatan. Within `FACT_SAVES_PER_DAY` per asker a WIB day, kept in the
+   * Applies a change the model asked for to the community memory, at once (#118), as a member's
+   * fact: a fact may come from anyone in the conversation. Staff asking, the creator among them,
+   * keep it as staff's (#197), as /ingatan does. Within `FACT_SAVES_PER_DAY` per asker a WIB day, kept in the
    * store; never for a draft a later message took over.
    */
   function remember(edit: MemoryEdit, by: Omit<EditBy, "now"> & { names: readonly string[]; asker?: string; at?: string }, burst?: Burst): string {
@@ -315,10 +315,13 @@ export function createChat(options: ChatOptions) {
     }
   }
 
-  /** Who may teach Gogo rules (#127): staff, or a member an administrator allowed; never in a DM. */
+  /**
+   * Who may teach Gogo rules (#127): staff, or a member an administrator allowed; never in a DM.
+   * Staff, and the creator as staff, also teach facts, kept as staff's (#197).
+   */
   function teacherOf(message: Message, where: Where): EditBy["teacher"] {
     if (where === "dm" || !keepsFacts) return undefined;
-    if (isStaff(message)) return { id: message.author.id, as: "staff" };
+    if (isStaff(message) || (creatorId !== undefined && message.author.id === creatorId)) return { id: message.author.id, as: "staff" };
     try {
       return store.isTeacher(message.author.id) ? { id: message.author.id, as: "trusted" } : undefined;
     } catch (error) {
@@ -1027,7 +1030,7 @@ export function createChat(options: ChatOptions) {
       memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
       // Learned only from the channels, never from a DM (#118).
       // With the site to search, the prompt carries part of the memory and search_memory the rest (#159).
-      community: facts && { facts, tool: where !== "dm", teacher: teacher !== undefined, search: siteApi !== undefined },
+      community: facts && { facts, tool: where !== "dm", teacher: teacher !== undefined, staff: teacher?.as === "staff", search: siteApi !== undefined },
       keywordRule: deciding === "chime" && !optedOut ? burst.keywordRule : undefined,
       noRoast: optedOut,
       ruleUsed: usedRule,

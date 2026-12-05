@@ -222,7 +222,10 @@ export interface EditBy {
   now: number;
   /** Names of members the chat knows, which a fact may not name. */
   names?: readonly string[];
-  /** Staff, or a member an administrator allowed, who may teach rules (#127): who, and as which. */
+  /**
+   * Staff, or a member an administrator allowed, who may teach rules (#127): who, and as which.
+   * Staff (the creator among them) also teach facts: theirs are kept as staff's (#197).
+   */
   teacher?: { id: string; as: "staff" | "trusted" };
 }
 
@@ -248,9 +251,13 @@ export interface Applied {
  * staff do that, and make a fact trusted, with /ingatan.
  */
 export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { botId, now, names = [], teacher }: EditBy): Applied {
-  // Who the site's audit trail names (#129): a rule's teacher, as staff or trusted; the chat for anything else, never who told it.
+  // Staff teaching in a chat keep facts as staff's, official matters included, as /ingatan tambah does (#197).
+  const staff = teacher?.as === "staff";
+  const source = staff ? "staff" : "member";
+  // Who the site's audit trail names (#129): a rule's teacher, as staff or trusted; staff for a staff fact, which the
+  // site takes only from staff (#197); the chat for anything else, never who told it.
   const byOf = (kind: "fact" | "rule"): ChangeBy =>
-    kind === "rule" && teacher ? { kind: teacher.as === "staff" ? "staff" : "teacher", discordId: teacher.id } : { kind: "chat", discordId: null };
+    teacher && (kind === "rule" || staff) ? { kind: teacher.as === "staff" ? "staff" : "teacher", discordId: teacher.id } : { kind: "chat", discordId: null };
   const refused = (why: string, code: EditRefusal): Applied => ({ result: `Tidak diubah: ${why}. Jangan bilang sudah diingat. ${ANSWER_NOW}`, refused: code });
   // In a turn of several rounds the model can fix what it sent and call again, rather than tell the teacher it failed (#155).
   const retry = (code: FactRefusal, fix: string): Applied => ({
@@ -260,7 +267,7 @@ export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { botId, now,
   const refusedFor = (code: FactRefusal | "full", text: string, kind: "fact" | "rule"): Applied => {
     if (code === "full") return refused(REFUSED.full, code);
     // And a teacher's rule sent as a fact, which the checks would keep as a rule.
-    const asRule = (code === "teasing" || code === "instruction") && kind === "fact" && teacher !== undefined && checkFact(text, botId, { member: true, names, rule: true }).ok;
+    const asRule = (code === "teasing" || code === "instruction") && kind === "fact" && teacher !== undefined && checkFact(text, botId, { member: !staff, names, rule: true }).ok;
     const fix = FIX[code] ?? (asRule ? AS_RULE : undefined);
     return fix ? retry(code, fix) : refused(REFUSED[code], code);
   };
@@ -269,7 +276,7 @@ export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { botId, now,
   if (edit.action === "save") {
     if (edit.kind === "rule" && !teacher) return refused(notTeacher, "teacher");
     const rule = edit.kind === "rule" ? { kind: "rule" as const, keywords: edit.keywords ?? [], ...taught } : {};
-    const kept = rememberFact(facts, { text: edit.text ?? "", topic: edit.topic ?? "umum", source: "member", ...rule }, botId, now, { names, by: byOf(edit.kind ?? "fact") });
+    const kept = rememberFact(facts, { text: edit.text ?? "", topic: edit.topic ?? "umum", source, ...rule }, botId, now, { names, by: byOf(edit.kind ?? "fact") });
     if (!kept.ok) return refusedFor(kept.why, edit.text ?? "", edit.kind ?? "fact");
     const fact = facts.fact(kept.id);
     return {
@@ -279,17 +286,18 @@ export function applyEdit(facts: CommunityFacts, edit: MemoryEdit, { botId, now,
   }
   const fact = edit.id === undefined ? undefined : facts.fact(edit.id);
   if (!fact) return refused(`tidak ada ingatan #${edit.id ?? "?"}`, "missing");
-  if (fact.source === "staff" || fact.pinned) return refused("ingatan itu dari pengurus atau disematkan, dan hanya pengurus yang bisa mengubahnya lewat /ingatan", "kept");
+  // Staff may change staff's facts in a chat too; a pinned one only with /ingatan (#197).
+  if (fact.pinned || (fact.source === "staff" && !staff)) return refused(staff ? "ingatan itu disematkan, dan hanya bisa diubah lewat /ingatan" : "ingatan itu dari pengurus atau disematkan, dan hanya pengurus yang bisa mengubahnya lewat /ingatan", "kept");
   const kind = edit.kind ?? fact.kind;
   if ((kind === "rule" || fact.kind === "rule") && !teacher) return refused(notTeacher, "teacher");
   // A trusted teacher changes only the rules they taught; staff teaching in a chat may change any (#129).
   if (fact.kind === "rule" && teacher?.as === "trusted" && fact.taughtBy !== teacher.id) return refused("aturan itu diajarkan orang lain; minta pengurus mengubahnya lewat /ingatan", "taught");
-  const checked = checkFact(edit.text ?? "", botId, { member: true, names, rule: kind === "rule" });
+  const checked = checkFact(edit.text ?? "", botId, { member: !staff, names, rule: kind === "rule" });
   if (!checked.ok) return refusedFor(checked.why, edit.text ?? "", kind);
   const topic = edit.topic === undefined ? fact.topic : cleanTopic(edit.topic, botId);
   const rule = kind === "rule" ? { keywords: cleanKeywords(edit.keywords ?? fact.keywords, botId, names), ...taught } : {};
-  facts.updateFact(fact.id, { text: checked.text, topic, source: "member", kind, ...rule }, now, byOf(kind));
-  return { result: `Ingatan #${fact.id} diperbarui. ${ANSWER_NOW}`, changed: { action: "update", fact: { id: fact.id, text: checked.text, topic, source: "member" } } };
+  facts.updateFact(fact.id, { text: checked.text, topic, source, kind, ...rule }, now, byOf(kind));
+  return { result: `Ingatan #${fact.id} diperbarui. ${ANSWER_NOW}`, changed: { action: "update", fact: { id: fact.id, text: checked.text, topic, source } } };
 }
 
 /** The tool's input as the model sent it, or undefined when it isn't one. */
