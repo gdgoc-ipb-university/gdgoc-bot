@@ -98,9 +98,11 @@ async function itemsOf({ siteApi, config, now = Date.now }: PollOptions, changes
   const items: Item[] = [];
   const { eventsChannelId, tasksChannelId } = config;
 
-  if (eventsChannelId && changes.events.length > 0) {
+  // A milestone, a step of a program's schedule, is announced with its schedule, never alone (#199).
+  const events = changes.events.filter((event) => event.kind === "event");
+  if (eventsChannelId && events.length > 0) {
     const names = new Map((await siteApi.programs()).programs.map((program) => [program.id, program.name]));
-    for (const event of changes.events) {
+    for (const event of events) {
       if (event.updatedAt === null) continue;
       // An event comes here only when a release of the site adds it or changes it; one already over isn't news.
       const isNew = event.endsAt > now();

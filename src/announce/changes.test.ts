@@ -20,7 +20,9 @@ const LATER = SERVER_TIME + 60_000;
 const NO_PINGS = { parse: [] };
 
 const task = (overrides: Partial<SiteTask> = {}): SiteTask => ({ ...EXAMPLE.task, cohort: null, publishedAt: LATER, updatedAt: LATER, ...overrides });
-const event = (overrides: Partial<SiteEvent> = {}): SiteEvent => ({ ...EXAMPLE.event, updatedAt: LATER, ...overrides });
+/** A real event, with a page or registration of its own; the examples' event is a milestone. */
+const event = (overrides: Partial<SiteEvent> = {}): SiteEvent => ({ ...EXAMPLE.event, kind: "event", updatedAt: LATER, ...overrides });
+const milestone = (overrides: Partial<SiteEvent> = {}): SiteEvent => ({ ...EXAMPLE.event, kind: "milestone", updatedAt: LATER, ...overrides });
 
 function fakeChannel(id: string) {
   let sent = 0;
@@ -154,6 +156,16 @@ describe("pollChanges", () => {
     const { poll, channel } = await started();
     await poll({ tasks: [task({ publishedAt: SERVER_TIME - 3_600_000 }), task({ id: "old", publishedAt: null })] });
     expect(channel(TASKS).send).not.toHaveBeenCalled();
+  });
+
+  it("never posts or edits a milestone as a card, also one it posted before (#199)", async () => {
+    const { poll, channel, store } = await started();
+    store.saveAnnouncement({ kind: "event", itemId: "tech-league/batas-pitch-deck", channelId: EVENTS, messageId: "old", updatedAt: LATER, cardSha256: "", postedAt: LATER });
+    await poll({ events: [milestone(), milestone({ id: "tech-league/batas-pitch-deck", start: "2027-01-15", end: "2027-01-15", updatedAt: LATER + 1 })] });
+    expect(channel(EVENTS).messages.edit).not.toHaveBeenCalled();
+    expect(channel(EVENTS).send).not.toHaveBeenCalled();
+    expect(store.announcement("event", EXAMPLE.event.id)).toBeUndefined();
+    expect(store.cursor(CHANGES_CURSOR)).toBe(SERVER_TIME + 290_000);
   });
 
   it("doesn't post an event that is already over", async () => {
