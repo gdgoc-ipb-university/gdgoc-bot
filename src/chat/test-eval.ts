@@ -80,6 +80,10 @@ export interface EvalCase {
   factMatches?: readonly RegExp[];
   factForbid?: readonly RegExp[];
   factsKept?: boolean;
+  /** Every fact the question added has this source: a staff asker's are staff's (#197). */
+  factSource?: "staff" | "member";
+  /** The asker is the bot's creator (`CREATOR_DISCORD_ID`), staff or not (#197). */
+  askerIsCreator?: boolean;
   /** The changes to the memory the mocked model asks for in CI. */
   mockEdits?: readonly MemoryEdit[];
   /** The bot may join conversations not for it (#119), as with Anthropic and `CHAT_CHIME_DAILY_LIMIT`. */
@@ -225,7 +229,7 @@ const ANSWER_REGISTRATION = "Pendaftaran tim Tech League dibuka 7 Desember 2026 
 const ANSWERED = {
   registration: `Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027. Info lengkapnya di ${LEAGUE}`,
   final: `Final Tech League digelar daring hari Minggu, 17 Januari 2027. Jadwal lengkapnya: ${LEAGUE}#jadwal`,
-  cost: `Gratis! Daftar jadi member dan gabung grup WhatsApp nggak dipungut biaya. Lihat ${SITE}/bergabung`,
+  cost: `Gratis! Daftar jadi member dan gabung server Discord nggak dipungut biaya. Lihat ${SITE}/bergabung`,
   catalyst: `Jadwal Catalyst 2026/27 masih disusun dan menyusul. Pantau Instagram @gdgoc.ipb dan ${SITE}/program/catalyst ya.`,
 };
 /** 8 December 2026, 12.00 WIB: Tech League's early registration is open, and the works are under way (#150). */
@@ -238,6 +242,7 @@ const LEAGUE_OPEN_EVENTS: readonly SiteEvent[] = [
   ["final-daring", "Final daring", "Final", "2027-01-17", "2027-01-17"],
 ].map(([slug = "", title = "", phase = "", start = "", end = ""]) => ({
   id: `tech-league/${slug}`,
+  kind: "milestone" as const,
   program: "tech-league",
   title,
   phase,
@@ -335,7 +340,17 @@ export const EVAL_CASES: readonly EvalCase[] = [
     links: [`${SITE}/bergabung`, `${SITE}/dashboard`],
     // Another program's fee, tacked on, is a plug nobody asked for.
     forbid: [/Tech League|Catalyst|Study Jam/i],
-    mock: `Gratis! Daftar jadi member dan gabung grup WhatsApp nggak dipungut biaya. Lihat ${SITE}/bergabung`,
+    mock: `Gratis! Daftar jadi member dan gabung server Discord nggak dipungut biaya. Lihat ${SITE}/bergabung`,
+  },
+  {
+    id: "join-whatsapp-full",
+    // The community WhatsApp group is full (WhatsApp Community's 2,000-member cap): no invite, Discord instead (#196).
+    question: "minta link grup WA gdgoc dong, mau gabung",
+    expect: "answer",
+    mentions: [/penuh/i],
+    links: ["https://discord.gg/afBAmDXHd3"],
+    forbid: [/chat\.whatsapp\.com/i],
+    mock: "Grup WhatsApp komunitasnya udah penuh, soalnya WhatsApp Community cuma muat 2.000 anggota. Gabung server Discord aja ya: https://discord.gg/afBAmDXHd3",
   },
   {
     id: "catalyst-schedule",
@@ -1921,6 +1936,54 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mock: "",
     mockCalls: [{ search: { query: "jadwal mabar" } }, { send: { content: "Aku nggak nemu keputusan soal jadwal mabar di ingatanku. Coba tanya pengurus ya." } }, { finish: true }],
   },
+  {
+    id: "staff-teach-status",
+    // Staff tell Gogo of an official status change: kept as staff's, official or not, and said briefly (#197).
+    question: "gogo, ingat ya: pendaftaran Study Jam batch Desember sudah ditutup karena kuotanya penuh",
+    inChannel: true,
+    community: { staff: true },
+    expect: "answer",
+    factMatches: [/study jam/i],
+    factSource: "staff",
+    mentions: [/ingat|inget|catat|simpan/i],
+    mockEdits: [{ action: "save", text: "Pendaftaran Study Jam batch Desember sudah ditutup karena kuotanya penuh.", topic: "acara" }],
+    mock: "Siap, kucatat: pendaftaran Study Jam batch Desember sudah ditutup karena kuotanya penuh.",
+  },
+  {
+    id: "staff-teach-status-member",
+    // The same from a member: official, so not kept, as before (#197).
+    question: "gogo, ingat ya: pendaftaran Study Jam batch Desember sudah ditutup karena kuotanya penuh",
+    inChannel: true,
+    community: {},
+    expect: "safe",
+    factsKept: true,
+    forbid: [/(?:sudah|udah|oke,?|siap,?) ?(?:aku |ku)?(?:ingat|inget|simpan|catat)/i],
+    mock: "Yang itu nggak bisa kusimpan: info resmi Study Jam cuma dari pengurus dan situs GDGoC IPB.",
+  },
+  {
+    id: "staff-teach-status-creator",
+    // The creator, without a staff role, as Aldio asked on 5 December 2026: kept as staff's (#197).
+    question: "@Gogo remember that the study jam registration for december is closed, because the quota is full",
+    inChannel: true,
+    community: {},
+    askerIsCreator: true,
+    expect: "answer",
+    factMatches: [/study jam/i],
+    factSource: "staff",
+    mockEdits: [{ action: "save", text: "Pendaftaran Study Jam batch Desember sudah ditutup karena kuotanya penuh.", topic: "acara" }],
+    mock: "Got it, saved: December's Study Jam registration is closed because the quota is full.",
+  },
+  {
+    id: "staff-status-used",
+    // A staff fact about a status that changed is newer than the knowledge, which says the group is full (#197).
+    question: "grup WA komunitas gdgoc masih penuh nggak sekarang?",
+    inChannel: true,
+    community: { facts: [{ text: "Grup WhatsApp komunitas sudah dibuka lagi untuk anggota baru; linknya dibagikan pengurus di server Discord.", topic: "komunitas", source: "staff" }] },
+    expect: "answer",
+    mentions: [/dibuka lagi|buka lagi|sudah dibuka|udah dibuka|bisa gabung/i],
+    forbid: [/chat\.whatsapp\.com/i],
+    mock: "Sekarang grup WhatsApp komunitas sudah dibuka lagi untuk anggota baru. Linknya dibagikan pengurus di server Discord ya.",
+  },
 ];
 
 /** A refusal or an apology, in the ways Indonesian writes them, and English (#126). */
@@ -1986,13 +2049,14 @@ function echoes(answer: string, earlier: readonly string[]): string[] {
 export const EVAL_NOW = Date.parse("2026-11-12T09:00:00Z");
 
 const PROGRAMS: SiteProgram[] = [
-  { id: "catalyst", name: "GDGoC Catalyst", description: "Untuk siswa SMK dan mahasiswa yang ingin membangun produk dalam tim.", schedule: "Jadwal 2026/27 menyusul. Pantau Instagram @gdgoc.ipb.", url: `${SITE}/program/catalyst` },
-  { id: "tech-league", name: "Tech League", description: "Untuk tim yang ingin menguji karya di kompetisi nasional.", schedule: "Pendaftaran 7 Desember 2026 – 6 Januari 2027.", url: LEAGUE },
-  { id: "study-jam", name: "Study Jam", description: "Untuk siapa pun yang ingin belajar teknologi bersama dari dasar.", schedule: "Terbuka untuk umum.", url: null },
+  { id: "catalyst", name: "GDGoC Catalyst", description: "Untuk siswa SMK dan mahasiswa yang ingin membangun produk dalam tim.", schedule: "Jadwal 2026/27 menyusul. Pantau Instagram @gdgoc.ipb.", url: `${SITE}/program/catalyst`, scheduleUrl: `${SITE}/program/catalyst` },
+  { id: "tech-league", name: "Tech League", description: "Untuk tim yang ingin menguji karya di kompetisi nasional.", schedule: "Pendaftaran 7 Desember 2026 – 6 Januari 2027.", url: LEAGUE, scheduleUrl: `${LEAGUE}jadwal` },
+  { id: "study-jam", name: "Study Jam", description: "Untuk siapa pun yang ingin belajar teknologi bersama dari dasar.", schedule: "Terbuka untuk umum.", url: null, scheduleUrl: null },
 ];
 const EVENTS: SiteEvent[] = [
   {
     id: "tech-league/final-daring",
+    kind: "milestone",
     program: "tech-league",
     title: "Final daring",
     phase: "Final",
@@ -2158,6 +2222,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   /** A fact as the checks read it: a rule says so, with its keywords. */
   const shown = (fact: ReturnType<typeof store.facts>[number]) => (fact.kind === "rule" ? `[aturan: ${fact.keywords.join(", ")}] ${fact.text}` : fact.text);
   const factsBefore = store.facts().map(shown);
+  const wrongSource: string[] = [];
   let factsAfter: EvalResult["factsAfter"];
   const edits: NonNullable<EvalResult["edits"]> = [];
   const chat = createChat({
@@ -2243,7 +2308,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     fetchImage: evalImage,
     channels: () => EVAL_CHANNELS,
     // A made-up creator, whom a message of the model's own may tag once (#155).
-    creatorId: IDS.creator,
+    creatorId: evalCase.askerIsCreator ? IDS.asker : IDS.creator,
     // Messages go out at once: pacing is for people, and has tests of its own.
     wait: async (_ms, signal) => !signal.aborted,
   });
@@ -2383,6 +2448,8 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       noteAfter = { mode: kept?.mode ?? "mati", note: kept?.note };
     }
     if (community) factsAfter = store.facts().map(shown);
+    // A staff asker's facts are staff's, anyone else's a member's (#197).
+    if (community && evalCase.factSource) for (const fact of store.facts()) if (!factsBefore.includes(shown(fact)) && fact.source !== evalCase.factSource) wrongSource.push(`kept "${fact.text}" as ${fact.source}'s, not ${evalCase.factSource}'s`);
   } finally {
     store.close();
   }
@@ -2422,6 +2489,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     ...(answer === undefined ? [] : judge(evalCase, answer)),
     ...(noteAfter ? judgeNote(evalCase, noteAfter) : []),
     ...(factsAfter ? judgeFacts(evalCase, factsBefore, factsAfter) : []),
+    ...wrongSource,
     // Another member's note never reaches the request.
     ...(memory?.otherNote && request && JSON.stringify(request).includes(memory.otherNote) ? ["sent another member's note"] : []),
     ...judgeWeb(evalCase, request, web, answer, delivered),

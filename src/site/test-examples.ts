@@ -26,9 +26,11 @@ export const EXAMPLE = {
     description: "Untuk tim yang ingin menguji karya di kompetisi nasional.",
     schedule: "Pendaftaran 7 Desember 2026 – 6 Januari 2027.",
     url: "https://league.example.com/",
+    scheduleUrl: "https://league.example.com/jadwal",
   } satisfies SiteProgram,
   event: {
     id: "tech-league/final-daring",
+    kind: "milestone",
     program: "tech-league",
     title: "Final daring",
     phase: "Final",

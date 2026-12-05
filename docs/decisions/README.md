@@ -46,3 +46,4 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0023](0023-reading-the-channel-and-starting-threads.md) | Gogo reads its own channel's recent messages and starts threads for long help | 2026-12-02 |
 | [0024](0024-site-data-on-demand.md) | Gogo reads the site's programs, events and Tech League on demand, and the member oprec on every request | 2026-12-03 |
 | [0025](0025-searching-the-community-memory.md) | Gogo searches the community memory by meaning on the site, and the prompt carries the 80 most used facts | 2026-12-04 |
+| [0026](0026-staff-teach-facts-in-chat.md) | Staff and the creator teach Gogo staff facts in a chat, official status included; a newer staff status beats the knowledge | 2026-12-05 |
