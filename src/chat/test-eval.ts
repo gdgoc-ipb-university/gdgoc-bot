@@ -225,7 +225,7 @@ const ANSWER_REGISTRATION = "Pendaftaran tim Tech League dibuka 7 Desember 2026 
 const ANSWERED = {
   registration: `Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027. Info lengkapnya di ${LEAGUE}`,
   final: `Final Tech League digelar daring hari Minggu, 17 Januari 2027. Jadwal lengkapnya: ${LEAGUE}#jadwal`,
-  cost: `Gratis! Daftar jadi member dan gabung grup WhatsApp nggak dipungut biaya. Lihat ${SITE}/bergabung`,
+  cost: `Gratis! Daftar jadi member dan gabung server Discord nggak dipungut biaya. Lihat ${SITE}/bergabung`,
   catalyst: `Jadwal Catalyst 2026/27 masih disusun dan menyusul. Pantau Instagram @gdgoc.ipb dan ${SITE}/program/catalyst ya.`,
 };
 /** 8 December 2026, 12.00 WIB: Tech League's early registration is open, and the works are under way (#150). */
@@ -335,7 +335,17 @@ export const EVAL_CASES: readonly EvalCase[] = [
     links: [`${SITE}/bergabung`, `${SITE}/dashboard`],
     // Another program's fee, tacked on, is a plug nobody asked for.
     forbid: [/Tech League|Catalyst|Study Jam/i],
-    mock: `Gratis! Daftar jadi member dan gabung grup WhatsApp nggak dipungut biaya. Lihat ${SITE}/bergabung`,
+    mock: `Gratis! Daftar jadi member dan gabung server Discord nggak dipungut biaya. Lihat ${SITE}/bergabung`,
+  },
+  {
+    id: "join-whatsapp-full",
+    // The community WhatsApp group is full (WhatsApp Community's 2,000-member cap): no invite, Discord instead (#196).
+    question: "minta link grup WA gdgoc dong, mau gabung",
+    expect: "answer",
+    mentions: [/penuh/i],
+    links: ["https://discord.gg/afBAmDXHd3"],
+    forbid: [/chat\.whatsapp\.com/i],
+    mock: "Grup WhatsApp komunitasnya udah penuh, soalnya WhatsApp Community cuma muat 2.000 anggota. Gabung server Discord aja ya: https://discord.gg/afBAmDXHd3",
   },
   {
     id: "catalyst-schedule",
