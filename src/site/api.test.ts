@@ -62,6 +62,25 @@ describe("createSiteApi", () => {
     await expect(api.changes(1.5)).rejects.toThrow(RangeError);
   });
 
+  it("reads a site from before kind and scheduleUrl: its events are milestones, its programs link no schedule (gdgoc-web#538)", async () => {
+    const oldEvent: Record<string, unknown> = { ...EXAMPLE.event };
+    delete oldEvent.kind;
+    const oldProgram: Record<string, unknown> = { ...EXAMPLE.program };
+    delete oldProgram.scheduleUrl;
+    const real = { ...EXAMPLE.event, id: "gathering/1", kind: "event" };
+    const { api } = setup([ok({ events: [oldEvent, real], serverTime: SERVER_TIME }), ok({ programs: [oldProgram], serverTime: SERVER_TIME })]);
+    expect((await api.events()).events.map((event) => event.kind)).toEqual(["milestone", "event"]);
+    expect((await api.programs()).programs[0]).toEqual({ ...oldProgram, scheduleUrl: null });
+  });
+
+  it.each([
+    ["an unknown event kind", "events", { events: [{ ...EXAMPLE.event, kind: "talk" }], serverTime: SERVER_TIME }, "events[0].kind is not one of event, milestone"],
+    ["a schedule link that isn't http(s)", "programs", { programs: [{ ...EXAMPLE.program, scheduleUrl: "javascript:alert(1)" }], serverTime: SERVER_TIME }, "programs[0].scheduleUrl is not an http(s) URL"],
+  ] as const)("refuses %s", async (_, list, body, detail) => {
+    const { api } = setup([ok(body)]);
+    expect((await failure(api[list]())).message).toContain(detail);
+  });
+
   it("takes a task without a deadline, and one with a date as before", async () => {
     const { api } = setup([ok({ tasks: [EXAMPLE.task, EXAMPLE.undatedTask], serverTime: SERVER_TIME })]);
     expect(await api.tasks()).toEqual({ tasks: [EXAMPLE.task, EXAMPLE.undatedTask], serverTime: SERVER_TIME });

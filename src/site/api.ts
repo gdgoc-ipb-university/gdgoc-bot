@@ -1,5 +1,5 @@
 import type { SiteApiConfig } from "../config.ts";
-import { ShapeError, array, boolean, day, link, nullable, number, object, oneOf, string, type Check, type Checked } from "./shape.ts";
+import { ShapeError, array, boolean, day, link, nullable, number, object, oneOf, optional, string, type Check, type Checked } from "./shape.ts";
 
 /**
  * A client for the site's read-only bot API (gdgoc-web#259), as gdgoc-web's
@@ -24,9 +24,22 @@ export interface SiteApi {
   searchMemory(query: string, limit?: number): Promise<SiteMemorySearch>;
 }
 
-const program = object({ id: string, name: string, description: string, schedule: string, url: nullable(link) });
+/**
+ * The page with a program's full schedule (gdgoc-web#538), or null. Sites from before it send none; the bot then
+ * links the program's page.
+ */
+const scheduleUrl: Check<string | null> = (value, path) => nullable(link)(value ?? null, path);
+const program = object({ id: string, name: string, description: string, schedule: string, url: nullable(link), scheduleUrl });
+
+/**
+ * A `milestone` is a dated step of a program's schedule; an `event` has a page or registration of its own
+ * (gdgoc-web#538). Sites from before it send no kind, and every event they serve is a timeline step, so a missing
+ * kind is a milestone.
+ */
+const eventKind: Check<"event" | "milestone"> = (value, path) => optional(oneOf("event", "milestone"))(value, path) ?? "milestone";
 const event = object({
   id: string,
+  kind: eventKind,
   program: string,
   title: string,
   phase: nullable(string),
