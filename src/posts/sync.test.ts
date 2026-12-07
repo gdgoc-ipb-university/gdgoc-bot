@@ -15,6 +15,7 @@ const MEMBER = "100000000000000002";
 const RULES = "200000000000000001";
 const WELCOME = "200000000000000002";
 const PERKENALAN = "200000000000000003";
+const VERIFIKASI = "200000000000000004";
 const BLUE = 0x4285f4;
 const discordError = (message: string, code: number) => Object.assign(new Error(message), { code });
 const sha256 = (data: string) => createHash("sha256").update(data).digest("hex");
@@ -62,6 +63,17 @@ function fakeChannel(channelId: string) {
       message.uploads.set(id, { id, name: file.name, data: file.attachment.toString() });
     }
     message.content = options.content;
+    // discord.js names a button's custom id `customId`.
+    if (options.components) {
+      message.components = options.components.map((row) => ({
+        components: row.components.map((button) => ({
+          style: button.style,
+          label: button.label ?? null,
+          url: "url" in button ? button.url : null,
+          customId: "custom_id" in button ? button.custom_id : null,
+        })),
+      }));
+    }
     message.embeds = options.embeds.map((embed) => {
       const name = embed.image?.url.replace("attachment://", "");
       const upload = [...message.uploads.values()].find((file) => file.name === name);
@@ -84,6 +96,7 @@ function fakeChannel(channelId: string) {
       content,
       embeds: [],
       attachments: new Map(),
+      components: [],
       uploads: new Map(),
       edit: vi.fn(async (options: PostPayload) => {
         apply(message, options);
@@ -131,11 +144,13 @@ async function setup() {
   await write("rules.md", post("Rules\nBe kind"));
   await write("welcome.md", post("Welcome\nHi"));
   await write("perkenalan.md", post("Perkenalan\nHalo"));
+  await write("verifikasi.md", post("Verifikasi\nHubungkan"));
   await write("banner.png", "banner 1");
   const channels = new Map([
     [RULES, fakeChannel(RULES)],
     [WELCOME, fakeChannel(WELCOME)],
     [PERKENALAN, fakeChannel(PERKENALAN)],
+    [VERIFIKASI, fakeChannel(VERIFIKASI)],
   ]);
   const lines: string[] = [];
   const client = {
@@ -148,14 +163,15 @@ async function setup() {
       }),
     },
   };
-  const sync = (postChannels: PostChannels = { rules: RULES, welcome: WELCOME, perkenalan: PERKENALAN }, scanLimit?: number) =>
+  const all = { rules: RULES, welcome: WELCOME, perkenalan: PERKENALAN, verifikasi: VERIFIKASI };
+  const sync = (postChannels: PostChannels = all, scanLimit?: number) =>
     syncPosts({
       client: client as unknown as Client<true>,
       config: { postChannels },
       log: createLogger({ level: "debug", write: (line) => lines.push(line) }),
       stateFile,
       scanLimit,
-      render: (name) => readPost(name, { channel: {}, role: {} }, pathToFileURL(`${dir}/`)),
+      render: (name) => readPost(name, { channel: {}, role: {}, action: { check: "verifikasi:status" } }, pathToFileURL(`${dir}/`)),
     });
   const entries = () => lines.splice(0).map((line) => JSON.parse(line) as Record<string, unknown>);
   const state = async () => JSON.parse(await readFile(stateFile, "utf8")) as unknown;
@@ -174,8 +190,15 @@ async function setup() {
     rules: channels.get(RULES)!,
     welcome: channels.get(WELCOME)!,
     perkenalan: channels.get(PERKENALAN)!,
+    verifikasi: channels.get(VERIFIKASI)!,
   };
 }
+
+const LINK = { type: 2, style: 5, label: "Profil", url: "https://www.example.com/dashboard/profil" };
+const CHECK = { type: 2, style: 1, label: "Cek status", custom_id: "verifikasi:status" };
+const withButtons = (markdown: string, ...lines: string[]) =>
+  markdown.replace("\n---\n", `\n${lines.map((line) => `button: ${line}\n`).join("")}---\n`);
+const BUTTONS = ["Profil | https://www.example.com/dashboard/profil", "Cek status | {action:check}"];
 
 describe("syncPosts", () => {
   it("posts each post once on the first start, as a banner and cards with no text and no pings", async () => {
@@ -194,11 +217,13 @@ describe("syncPosts", () => {
       { msg: "post synced", post: "rules", posted: 1, edited: 0, unchanged: 0, bannerUploaded: true },
       { msg: "post synced", post: "welcome", posted: 1 },
       { msg: "post synced", post: "perkenalan", posted: 1 },
+      { msg: "post synced", post: "verifikasi", posted: 1 },
     ]);
     expect(await state()).toEqual({
       rules: { channelId: RULES, messageIds: [rules.history[0]?.id], bannerSha256: sha256("banner 1") },
       welcome: { channelId: WELCOME, messageIds: [welcome.history[0]?.id], bannerSha256: sha256("banner 1") },
       perkenalan: { channelId: PERKENALAN, messageIds: [expect.any(String)], bannerSha256: sha256("banner 1") },
+      verifikasi: { channelId: VERIFIKASI, messageIds: [expect.any(String)], bannerSha256: sha256("banner 1") },
     });
   });
 
@@ -285,6 +310,7 @@ describe("syncPosts", () => {
       { post: "rules", edited: 1, bannerUploaded: true },
       { post: "welcome", edited: 1 },
       { post: "perkenalan", posted: 1 },
+      { post: "verifikasi", posted: 1 },
     ]);
   });
 
@@ -418,6 +444,7 @@ describe("syncPosts", () => {
     expect(entries()).toMatchObject([
       { msg: "post skipped: its channel isn't set", post: "welcome", variable: "WELCOME_CHANNEL_ID" },
       { msg: "post skipped: its channel isn't set", post: "perkenalan", variable: "PERKENALAN_CHANNEL_ID" },
+      { msg: "post skipped: its channel isn't set", post: "verifikasi", variable: "VERIFY_CHANNEL_ID" },
       {
         level: "error",
         msg: "could not sync post",
@@ -431,7 +458,12 @@ describe("syncPosts", () => {
     const { sync, entries, client, stateFile } = await setup();
     await sync({});
     expect(client.channels.fetch).not.toHaveBeenCalled();
-    expect(entries().map((entry) => entry.variable)).toEqual(["RULES_CHANNEL_ID", "WELCOME_CHANNEL_ID", "PERKENALAN_CHANNEL_ID"]);
+    expect(entries().map((entry) => entry.variable)).toEqual([
+      "RULES_CHANNEL_ID",
+      "WELCOME_CHANNEL_ID",
+      "PERKENALAN_CHANNEL_ID",
+      "VERIFY_CHANNEL_ID",
+    ]);
     await expect(readFile(stateFile)).rejects.toThrow();
   });
 
@@ -441,6 +473,7 @@ describe("syncPosts", () => {
     expect(client.channels.fetch.mock.calls).toEqual([[RULES], [WELCOME]]);
     expect(entries()).toMatchObject([
       { msg: "post skipped: its channel isn't set", post: "perkenalan", variable: "PERKENALAN_CHANNEL_ID" },
+      { msg: "post skipped: its channel isn't set", post: "verifikasi", variable: "VERIFY_CHANNEL_ID" },
       { msg: "post synced", post: "rules", posted: 1 },
       { msg: "post synced", post: "welcome", posted: 1 },
     ]);
@@ -485,6 +518,75 @@ describe("syncPosts", () => {
     await sync();
     expect(perkenalan.edits()).toHaveLength(1);
     expect(entries().find((entry) => entry.post === "perkenalan")).toMatchObject({ unchanged: 1, bannerUploaded: false });
+  });
+
+  it("posts the buttons under the post's last message, and changes nothing on a restart", async () => {
+    const { sync, write, entries, verifikasi } = await setup();
+    await write("verifikasi.md", withButtons(post("Verifikasi\nHubungkan"), ...BUTTONS));
+    await sync({ verifikasi: VERIFIKASI });
+    expect(verifikasi.send).toHaveBeenCalledExactlyOnceWith({
+      content: "",
+      embeds: cards(["Verifikasi", "Hubungkan"]),
+      files: [{ attachment: Buffer.from("banner 1"), name: "banner.png" }],
+      components: [{ type: 1, components: [LINK, CHECK] }],
+      allowedMentions: { parse: [] },
+    });
+    expect(verifikasi.history[0]?.components).toEqual([
+      {
+        components: [
+          { style: 5, label: "Profil", url: LINK.url, customId: null },
+          { style: 1, label: "Cek status", url: null, customId: "verifikasi:status" },
+        ],
+      },
+    ]);
+    entries();
+    await sync({ verifikasi: VERIFIKASI });
+    expect(verifikasi.edits()).toEqual([]);
+    expect(entries().find((entry) => entry.post === "verifikasi")).toMatchObject({ unchanged: 1 });
+  });
+
+  it("edits the buttons in place when one changes, keeping the banner, and takes them off when the post drops them", async () => {
+    const { sync, write, verifikasi } = await setup();
+    await write("verifikasi.md", withButtons(post("Verifikasi\nHubungkan"), ...BUTTONS));
+    await sync({ verifikasi: VERIFIKASI });
+    const uploads = verifikasi.uploads();
+    await write("verifikasi.md", withButtons(post("Verifikasi\nHubungkan"), "Profil | https://www.example.com/profil", BUTTONS[1]!));
+    await sync({ verifikasi: VERIFIKASI });
+    expect(verifikasi.edits()).toEqual([
+      {
+        content: "",
+        embeds: cards(["Verifikasi", "Hubungkan"]),
+        components: [{ type: 1, components: [{ ...LINK, url: "https://www.example.com/profil" }, CHECK] }],
+        allowedMentions: { parse: [] },
+      },
+    ]);
+    expect(verifikasi.uploads()).toEqual(uploads);
+    await write("verifikasi.md", post("Verifikasi\nHubungkan"));
+    await sync({ verifikasi: VERIFIKASI });
+    expect(verifikasi.edits().at(-1)).toMatchObject({ components: [] });
+    expect(verifikasi.history[0]?.components).toEqual([]);
+    await sync({ verifikasi: VERIFIKASI });
+    expect(verifikasi.edits()).toHaveLength(2);
+  });
+
+  it("adds the buttons to the post it finds by its first title", async () => {
+    const { sync, write, stateFile, verifikasi } = await setup();
+    await sync({ verifikasi: VERIFIKASI });
+    await write("verifikasi.md", withButtons(post("Verifikasi\nHubungkan"), ...BUTTONS));
+    await rm(stateFile);
+    await sync({ verifikasi: VERIFIKASI });
+    expect(verifikasi.send).toHaveBeenCalledOnce();
+    expect(verifikasi.edits()).toMatchObject([{ components: [{ type: 1, components: [LINK, CHECK] }] }]);
+  });
+
+  it("moves the buttons to the new last message when the post grows past one", async () => {
+    const { sync, write, verifikasi } = await setup();
+    const sections = (count: number) => Array.from({ length: count }, (_, i) => `Part ${String(i + 1)}`);
+    await write("verifikasi.md", withButtons(post("Verifikasi\nHubungkan"), ...BUTTONS));
+    await sync({ verifikasi: VERIFIKASI });
+    await write("verifikasi.md", withButtons(post(...sections(11)), ...BUTTONS));
+    await sync({ verifikasi: VERIFIKASI });
+    expect(verifikasi.history.map((message) => message.components.flatMap((row) => row.components ?? []).length)).toEqual([0, 2]);
   });
 
   it("logs a post it can't send and still syncs the other", async () => {

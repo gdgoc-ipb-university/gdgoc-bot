@@ -2,14 +2,14 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { APIEmbed } from "discord.js";
+import { ButtonStyle, ComponentType, type APIButtonComponentWithCustomId, type APIButtonComponentWithURL, type APIEmbed } from "discord.js";
 import { REFERENCES, type References } from "./references.ts";
 
 /**
  * Discord's limits on a message's embeds. String length counts UTF-16 units, which is
  * never less than what Discord counts, so a post that fits here fits there.
  */
-export const LIMITS = { embeds: 10, characters: 6000, title: 256, description: 4096 } as const;
+export const LIMITS = { embeds: 10, characters: 6000, title: 256, description: 4096, buttons: 5, label: 80, url: 512 } as const;
 
 /** The Google accents from the chapter's design guidelines, by the names the front matter uses. */
 export const COLORS: Readonly<Record<string, number>> = { blue: 0x4285f4, red: 0xea4335, yellow: 0xfbbc05, green: 0x34a853 };
@@ -31,21 +31,25 @@ export class PostError extends Error {
   override name = "PostError";
 }
 
-/** A post as the bot sends it: one list of embeds per message, and the banner to upload with the first. */
+/** A link, or a button the bot answers, under the post's last message. */
+export type PostButton = APIButtonComponentWithURL | APIButtonComponentWithCustomId;
+
+/** A post as the bot sends it: one list of embeds per message, the banner to upload with the first, and the buttons under the last. */
 export interface Post {
   messages: APIEmbed[][];
   banner: { name: string; data: Buffer; sha256: string };
+  buttons: PostButton[];
 }
 
 /** Reads `content/posts/<name>.md` and its banner. An error names the file. */
 export async function readPost(name: string, references = REFERENCES, dir = CONTENT): Promise<Post> {
   const file = new URL(`${name}.md`, dir);
   try {
-    const { banner, messages } = renderPost(await readFile(file, "utf8"), references);
+    const { banner, messages, buttons } = renderPost(await readFile(file, "utf8"), references);
     const data = await readFile(new URL(banner, dir)).catch((error: unknown) => {
       throw (error as { code?: unknown }).code === "ENOENT" ? new PostError(`its banner ${banner} is missing`) : error;
     });
-    return { messages, banner: { name: banner, data, sha256: createHash("sha256").update(data).digest("hex") } };
+    return { messages, banner: { name: banner, data, sha256: createHash("sha256").update(data).digest("hex") }, buttons };
   } catch (error) {
     if (error instanceof PostError) error.message = `${relative(fileURLToPath(ROOT), fileURLToPath(file))}: ${error.message}`;
     throw error;
@@ -54,13 +58,19 @@ export async function readPost(name: string, references = REFERENCES, dir = CONT
 
 /**
  * Turns the front matter and each `## ` section into embeds: the banner first, in the
- * first section's color, then one per section with its heading as the title.
+ * first section's color, then one per section with its heading as the title. Each
+ * `button:` line in the front matter becomes a button, in order.
  */
-export function renderPost(markdown: string, references: References = REFERENCES): { banner: string; messages: APIEmbed[][] } {
+export function renderPost(
+  markdown: string,
+  references: References = REFERENCES,
+): { banner: string; messages: APIEmbed[][]; buttons: PostButton[] } {
   const text = markdown.replace(/\r\n?/g, "\n");
   const frontMatter = FRONT_MATTER.exec(text);
   if (!frontMatter) throw new PostError("it doesn't start with front matter between --- lines");
-  const { banner, colors } = parseFrontMatter(frontMatter[1] ?? "");
+  const { banner, colors, buttonLines } = parseFrontMatter(frontMatter[1] ?? "");
+  const buttons = buttonLines.map((line) => parseButton(line, references));
+  if (buttons.length > LIMITS.buttons) throw new PostError(`it has ${buttons.length} buttons; a message holds ${LIMITS.buttons}`);
 
   const [before = "", ...parts] = splitSections(resolvePlaceholders(text.slice(frontMatter[0].length), references));
   if (before.trim()) throw new PostError("it has text before its first ## heading, which no card would show");
@@ -81,7 +91,7 @@ export function renderPost(markdown: string, references: References = REFERENCES
     return { title, ...(description && { description }), color: colors[i] };
   });
   const cover: APIEmbed = { color: colors[0], image: { url: `attachment://${banner}` } };
-  return { banner, messages: splitMessages([cover, ...sections]) };
+  return { banner, messages: splitMessages([cover, ...sections]), buttons };
 }
 
 /**
@@ -133,12 +143,16 @@ function splitSections(text: string): string[] {
 
 function parseFrontMatter(block: string) {
   const fields = new Map<string, string>();
+  const buttonLines: string[] = [];
   for (const line of block.split("\n").filter((line) => line.trim())) {
     const field = /^(\w+):(.*)$/.exec(line);
-    if (!field?.[1] || !["banner", "colors"].includes(field[1])) {
-      throw new PostError(`its front matter line "${line}" isn't "banner: <file>" or "colors: <one per section>"`);
+    if (!field?.[1] || !["banner", "colors", "button"].includes(field[1])) {
+      throw new PostError(
+        `its front matter line "${line}" isn't "banner: <file>", "colors: <one per section>" or "button: <label> | <link or {action:<key>}>"`,
+      );
     }
-    fields.set(field[1], field[2]?.trim() ?? "");
+    if (field[1] === "button") buttonLines.push(field[2]?.trim() ?? "");
+    else fields.set(field[1], field[2]?.trim() ?? "");
   }
 
   const banner = fields.get("banner") ?? "";
@@ -151,7 +165,25 @@ function parseFrontMatter(block: string) {
   if (unknown.length > 0) {
     throw new PostError(`unknown colors: ${unknown.join(", ")}; the colors are ${Object.keys(COLORS).join(", ")}`);
   }
-  return { banner, colors: names.map((color) => COLORS[color]) };
+  return { banner, colors: names.map((color) => COLORS[color]), buttonLines };
+}
+
+/** `<label> | https://…` is a link; `<label> | {action:<key>}` a button the bot answers, by its custom id in the references. */
+function parseButton(line: string, references: References): PostButton {
+  const [label = "", target = "", ...rest] = line.split("|").map((part) => part.trim());
+  if (!label || !target || rest.length > 0) throw new PostError(`its button "${line}" isn't "<label> | <link or {action:<key>}>"`);
+  if (label.length > LIMITS.label) throw new PostError(`the button label "${label}" is over ${LIMITS.label} characters`);
+  const action = /^\{action:([^{}]+)\}$/.exec(target)?.[1];
+  if (action !== undefined) {
+    const customId = Object.hasOwn(references.action ?? {}, action) ? references.action?.[action] : undefined;
+    if (!customId) throw new PostError(`unknown button action: ${target}`);
+    return { type: ComponentType.Button, style: ButtonStyle.Primary, label, custom_id: customId };
+  }
+  const url = URL.canParse(target) ? new URL(target) : undefined;
+  if (url?.protocol !== "https:" || target.length > LIMITS.url) {
+    throw new PostError(`the button "${label}" doesn't link to an https URL of at most ${LIMITS.url} characters`);
+  }
+  return { type: ComponentType.Button, style: ButtonStyle.Link, label, url: target };
 }
 
 function resolvePlaceholders(text: string, references: References): string {

@@ -50,6 +50,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `RULES_CHANNEL_ID` | No | The channel the bot keeps the rules in (see [Posts](#posts)). Unset, the rules aren't posted. |
 | `WELCOME_CHANNEL_ID` | No | The channel the bot keeps the welcome post in. Unset, it isn't posted. |
 | `PERKENALAN_CHANNEL_ID` | No | The channel the bot keeps the introduction template in. Unset, it isn't posted. |
+| `VERIFY_CHANNEL_ID` | No | The channel the bot keeps the post asking members and Tech League participants to link Discord in, with its "Cek status" button (#203). Unset, it isn't posted. |
 | `STAFF_LOG_CHANNEL_ID` | No | A staff-only channel where the bot also logs every [staff action](#staff-commands), such as each `/umumkan` send: who did what, and where. Unset, they're only in the bot's log. |
 | `STAFF_ROLE_IDS` | No | Comma-separated roles whose members are staff for the [staff commands](#staff-commands), besides anyone with Manage Server: the Core Team role in the chapter server. Unset, only Manage Server is staff. |
 | `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
@@ -169,15 +170,16 @@ It only reads, so it isn't posted to the staff log; the bot's log has it as `com
 
 ## Posts
 
-The bot keeps three posts in the chapter server, each one message: a banner, then a card for each section. Their text and banner live in the repository, so a change goes through a pull request and reaches Discord with the next release.
+The bot keeps four posts in the chapter server, each one message: a banner, then a card for each section, and buttons under the last when the post has any. Their text and banner live in the repository, so a change goes through a pull request and reaches Discord with the next release.
 
 | File | Channel | Variable |
 | --- | --- | --- |
 | [`content/posts/rules.md`](content/posts/rules.md) | `#「📰」rules` | `RULES_CHANNEL_ID` |
 | [`content/posts/welcome.md`](content/posts/welcome.md) | `#「📢」announcements` | `WELCOME_CHANNEL_ID` |
 | [`content/posts/perkenalan.md`](content/posts/perkenalan.md) | `#「👋」perkenalan` | `PERKENALAN_CHANNEL_ID` |
+| [`content/posts/verifikasi.md`](content/posts/verifikasi.md) | `#「✅」verifikasi` | `VERIFY_CHANNEL_ID` |
 
-All three show [`content/posts/banner.png`](content/posts/banner.png) (1360×480), the Figma frame "Discord · Embed banner" scaled 2× with nearest-neighbour so the pixels stay sharp.
+All four show [`content/posts/banner.png`](content/posts/banner.png) (1360×480), the Figma frame "Discord · Embed banner" scaled 2× with nearest-neighbour so the pixels stay sharp.
 
 - **Writing them.** A post is front matter, then `## ` sections:
 
@@ -194,9 +196,11 @@ All three show [`content/posts/banner.png`](content/posts/banner.png) (1360×480
   …
   ```
 
-  `banner` names an image next to the post, shown first in the first card's color. `colors` lists one color per section: `blue`, `red`, `yellow` or `green`, the Google accents from the design guidelines. Each heading becomes its card's title and the rest its text; the message has no text of its own, so nothing goes outside a section. A fenced code block stays whole in its card, as the introduction template does, so a line in it that starts with `## ` is code, not a new section; one left open fails. `{channel:<key>}` and `{role:<key>}` become mentions, from the ids in [`src/posts/references.ts`](src/posts/references.ts); add a key there before using it. Mentions never ping, and links in cards don't unfurl, so an invite shows no invite card. A post that breaks one of these rules or the limits below fails `pnpm test` with the file named, and at start the bot logs it and leaves that post alone.
+  `banner` names an image next to the post, shown first in the first card's color. `colors` lists one color per section: `blue`, `red`, `yellow` or `green`, the Google accents from the design guidelines. Each heading becomes its card's title and the rest its text; the message has no text of its own, so nothing goes outside a section. A fenced code block stays whole in its card, as the introduction template does, so a line in it that starts with `## ` is code, not a new section; one left open fails. `{channel:<key>}` and `{role:<key>}` become mentions, from the ids in [`src/posts/references.ts`](src/posts/references.ts); add a key there before using it. Each `button: <label> | <target>` line in the front matter adds a button under the post's last message, in order, at most five: an `https://` link, or `{action:<key>}` for a button the bot answers, from the custom ids in the same file. Labels hold 80 characters. Mentions never ping, and links in cards don't unfurl, so an invite shows no invite card. A post that breaks one of these rules or the limits below fails `pnpm test` with the file named, and at start the bot logs it and leaves that post alone.
 - **Limits.** A card's title holds 256 characters and its text 4,096. A message holds 10 embeds, the banner included, and 6,000 characters; a longer post continues in another message, split between sections, with the banner on the first only.
 - **At every start**, once connected, the bot edits its messages whose cards changed, posts the missing ones and leaves equal ones alone. It finds them through `~/.local/state/gdgoc-bot/posts.json` (under `$XDG_STATE_HOME` when set), which lists each post's channel, message ids and the sha256 of the banner it uploaded: a text change keeps the uploaded banner, uploading it again only if Discord stops showing it, and a new banner file is uploaded again. Without that file it looks through the channel's last 1,000 messages for its own that start with the first section title of one of the post's messages: as their first card's title or, for the plain-text posts from before #22, as a heading on their first line. Its other messages in `#announcements` are left alone, and the banner is uploaded once more, since the bot can't tell which one is shown. If the channel is longer and nothing matches, it logs an error rather than post twice.
+- **Buttons.** The sync compares a message's buttons like its cards: a changed label, link or action edits the message in place, a post that drops its buttons takes them off, and a post that grows past one message moves them to its new last one.
+- **Cek status.** The verifikasi post's `{action:cek-status}` button (custom id `verifikasi:status`, [`src/verify/status.ts`](src/verify/status.ts)) answers only whoever pressed it, in a message only they see. Until the site's status look-up is there (gdgoc-ipb-university/gdgoc-web#630), it says the status can't be checked yet, and how to link on Profil or Dashboard Peserta.
 - **Never anyone else's.** The bot never deletes, pins or unpins a message, so a pinned post stays pinned, and never edits one it didn't write. When a post needs fewer messages than before, the extra ones lose their cards and are blanked, and are reused if it grows again; delete them by hand if they're in the way.
 - **Another post** is a file in `content/posts/` and one line in `POSTS` in [`src/config.ts`](src/config.ts), naming the variable that holds its channel.
 - A post whose variable is unset is skipped with a log line. Missing permissions or an unknown channel are logged per post, and the bot keeps running.

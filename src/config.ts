@@ -63,6 +63,7 @@ export const POSTS = {
   rules: "RULES_CHANNEL_ID",
   welcome: "WELCOME_CHANNEL_ID",
   perkenalan: "PERKENALAN_CHANNEL_ID",
+  verifikasi: "VERIFY_CHANNEL_ID",
 } as const;
 export type PostName = keyof typeof POSTS;
 export type PostChannels = Readonly<Partial<Record<PostName, string>>>;

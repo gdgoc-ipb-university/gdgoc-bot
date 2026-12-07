@@ -152,6 +152,7 @@ describe("startBot", () => {
     expect(entries().filter((entry) => entry.post)).toMatchObject([
       { msg: "post skipped: its channel isn't set", post: "welcome" },
       { msg: "post skipped: its channel isn't set", post: "perkenalan" },
+      { msg: "post skipped: its channel isn't set", post: "verifikasi" },
       { msg: "could not sync post", post: "rules", error: { code: 50001 } },
     ]);
     await bot.stop();
