@@ -174,11 +174,23 @@ describe("the eval set against a mocked model", () => {
     const general = byId("site-none");
     expect((await runEvalCase(general, answering("", undefined, [], reading("events")), knowledge)).problems).toEqual(["read the site (events)"]);
     const league = byId("site-league-teams");
-    const result = await runEvalCase(league, answering("", undefined, [], [{ send: { content: `Belum, dibuka 7 Desember 2026 sampai 6 Januari 2027. https://league.gdgocipb.com/` } }, { finish: true }]), knowledge);
+    const result = await runEvalCase(league, answering("", undefined, [], [{ send: { content: `Belum, dibuka 7 Desember 2026 sampai 4 Januari 2027. https://league.gdgocipb.com/` } }, { finish: true }]), knowledge);
     expect(result.problems).toEqual(["didn't read the site's tech_league"]);
     const wrong = await runEvalCase(league, answering("", undefined, [], [{ site: { topic: "events" } }, ...(league.mockCalls ?? []).slice(1)]), knowledge);
     expect(wrong.problems).toEqual(["didn't read the site's tech_league, only events"]);
     expect(wrong.site).toEqual(["events"]);
+  });
+
+  it("judges which category's guidebook was read, and serves a site without the guide as 404 (#207)", async () => {
+    const uiux = byId("league-uiux-judging");
+    const [, send, finish] = uiux.mockCalls ?? [];
+    const guideOnly = await runEvalCase(uiux, answering("", undefined, [], [{ site: { topic: "tech_league" } }, send!, finish!]), knowledge);
+    expect(guideOnly.problems).toEqual(["didn't read the site's tech_league uiux, only tech_league"]);
+    const fee = await runEvalCase(byId("league-fee"), answering("", undefined, [], byId("league-software-works").mockCalls), knowledge);
+    expect(fee.site).toEqual(["tech_league software"]);
+    expect(fee.problems.filter((problem) => problem.startsWith("didn't read"))).toEqual([]);
+    const old = await runEvalCase(byId("league-no-guide"), answering("", undefined, [], byId("league-no-guide").mockCalls), knowledge);
+    expect(old.log.some((entry) => entry.msg === "chat could not read Tech League's guide")).toBe(true);
   });
 
   it("sends a quoted instruction as part of the message, not as one", async () => {
