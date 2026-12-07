@@ -2082,6 +2082,8 @@ function siteAt(now: number, events: readonly SiteEvent[]): SiteApi {
     memberOprec: async () => ({ memberOprec: { open: false, message: "", updatedAt: Date.parse("2026-11-30T17:00:00Z"), url: `${SITE}/bergabung` }, serverTime: now }),
     // Nothing found, unless a case says what the search finds (#159).
     searchMemory: async () => ({ matches: [], meaning: true, serverTime: now }),
+    // The chat never reads it; only "Cek status" does (#203).
+    discordStatus: async () => ({ status: { linked: false, member: false, league: null }, serverTime: now }),
   };
 }
 

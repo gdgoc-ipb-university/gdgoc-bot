@@ -22,6 +22,12 @@ export interface SiteApi {
    * in a POST body, never the URL, and the answer is never cached.
    */
   searchMemory(query: string, limit?: number): Promise<SiteMemorySearch>;
+  /**
+   * Whether this Discord id is linked, to an onboarded member, and its team's category this
+   * season (#203, gdgoc-web#630). An unlinked, deactivated or deleted account answers
+   * `linked: false`. Never cached: the site says `no-store`.
+   */
+  discordStatus(discordId: string): Promise<SiteDiscordStatusResponse>;
 }
 
 /**
@@ -92,6 +98,15 @@ const memoryMatch = object({
   match: oneOf("meaning", "words", "both"),
 });
 
+/** What "Cek status" shows (#203): nothing beyond linked, member yes or no, and the team's category. */
+const discordStatus = object({
+  linked: boolean,
+  /** An active chapter member who finished onboarding: the accounts that get Verified. */
+  member: boolean,
+  /** The account's team this season; null without one, or when the team withdrew. */
+  league: nullable(object({ category: oneOf("software", "uiux", "business"), categoryName: string })),
+});
+
 const responses = {
   programs: object({ programs: array(program), serverTime: number }),
   events: object({ events: array(event), serverTime: number }),
@@ -101,6 +116,7 @@ const responses = {
   memberOprec: object({ memberOprec, serverTime: number }),
   /** `meaning` is false when the site searched by words only, as when Voyage is down. */
   memorySearch: object({ matches: array(memoryMatch), meaning: boolean, serverTime: number }),
+  discordStatus: object({ status: discordStatus, serverTime: number }),
 };
 
 export type SiteProgram = Checked<typeof program>;
@@ -116,6 +132,8 @@ export type SiteMemberOprec = Checked<typeof memberOprec>;
 export type SiteMemberOprecResponse = Checked<typeof responses.memberOprec>;
 export type SiteMemoryMatch = Checked<typeof memoryMatch>;
 export type SiteMemorySearch = Checked<typeof responses.memorySearch>;
+export type SiteDiscordStatus = Checked<typeof discordStatus>;
+export type SiteDiscordStatusResponse = Checked<typeof responses.discordStatus>;
 
 /**
  * - `unauthorized`: 401, the key is wrong.
@@ -172,12 +190,15 @@ export function createSiteApi(options: SiteApiOptions): SiteApi {
   const { url, key, fetch = globalThis.fetch, timeoutMs = SITE_API_TIMEOUT_MS, now = Date.now } = options;
   const cache = new Map<string, { expiresAt: number; value: unknown }>();
 
-  /** A GET, cached as the site allows; with `post`, a POST of it as JSON, never cached. */
-  async function get<T>(name: string, query: string, check: Check<T>, post?: unknown): Promise<T> {
+  /** A GET, cached as the site allows; with `post`, a POST of it as JSON, and with `at`, a GET of that path, neither ever cached. */
+  async function get<T>(name: string, query: string, check: Check<T>, post?: unknown, at?: string): Promise<T> {
     const endpoint = `/bot/v1/${name}`;
-    const path = endpoint + query;
+    // `at`, a path with an id in it, is asked for; errors name only the endpoint.
+    const path = at ?? endpoint + query;
     for (const [cached, entry] of cache) if (entry.expiresAt <= now()) cache.delete(cached);
-    const hit = post === undefined ? cache.get(path) : undefined;
+    // A look-up by id is about one person: never cached, whatever the site says.
+    const cacheable = post === undefined && at === undefined;
+    const hit = cacheable ? cache.get(path) : undefined;
     if (hit) return hit.value as T;
 
     const signal = AbortSignal.timeout(timeoutMs);
@@ -228,7 +249,7 @@ export function createSiteApi(options: SiteApiOptions): SiteApi {
     }
 
     const maxAge = parseMaxAge(response.headers.get("Cache-Control"));
-    if (maxAge > 0 && post === undefined) cache.set(path, { expiresAt: now() + maxAge * 1000, value });
+    if (maxAge > 0 && cacheable) cache.set(path, { expiresAt: now() + maxAge * 1000, value });
     return value;
   }
 
@@ -243,6 +264,11 @@ export function createSiteApi(options: SiteApiOptions): SiteApi {
         : Promise.reject(new RangeError("since must be whole, non-negative epoch milliseconds")),
     memberOprec: () => get("member-oprec", "", responses.memberOprec),
     searchMemory: (query, limit = MEMORY_SEARCH_RESULTS) => get("memory/search", "", responses.memorySearch, { query, limit }),
+    // Checked before it goes into the path; the endpoint in errors and logs never carries it.
+    discordStatus: (discordId) =>
+      /^\d{17,20}$/.test(discordId)
+        ? get("discord/status", "", responses.discordStatus, undefined, `/bot/v1/discord/${discordId}/status`)
+        : Promise.reject(new RangeError("discordId must be a Discord user id")),
   };
 }
 

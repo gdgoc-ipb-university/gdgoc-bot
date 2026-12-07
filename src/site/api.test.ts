@@ -192,6 +192,32 @@ describe("createSiteApi", () => {
     for (const call of calls) expect(call.url).not.toContain("ngoding");
   });
 
+  it("looks up one Discord id's status, never from the cache, and names only the endpoint in errors (#203)", async () => {
+    const id = "689108865857355930";
+    const linked = { status: { linked: true, member: true, league: { category: "software", categoryName: "Software Development" } }, serverTime: SERVER_TIME };
+    const unlinked = { status: { linked: false, member: false, league: null }, serverTime: SERVER_TIME };
+    const { api, calls } = setup([ok(linked, "no-store"), ok(unlinked, LIST_CACHE), ok(unlinked, LIST_CACHE), { status: 404 }]);
+    expect(await api.discordStatus(id)).toEqual(linked);
+    expect(calls[0]?.url).toBe(`${BASE}/bot/v1/discord/${id}/status`);
+    expect(calls[0]?.init.headers).toEqual({ Authorization: `Bearer ${KEY}`, Accept: "application/json" });
+    expect(await api.discordStatus(id)).toEqual(unlinked);
+    // Even when the answer says it may be cached: another press may follow a link.
+    expect(await api.discordStatus(id)).toEqual(unlinked);
+    expect(calls).toHaveLength(3);
+    const error = await failure(api.discordStatus(id));
+    expect(error).toMatchObject({ kind: "request", status: 404, endpoint: "/bot/v1/discord/status" });
+    expect(error.message).not.toContain(id);
+  });
+
+  it("refuses a status that isn't the document's, and an id that isn't a Discord id", async () => {
+    const status = { linked: true, member: false, league: { category: "design", categoryName: "UI/UX Design" } };
+    const { api, calls } = setup([ok({ status, serverTime: SERVER_TIME }, "no-store")]);
+    expect((await failure(api.discordStatus("689108865857355930"))).message).toContain("status.league.category is not one of software, uiux, business");
+    await expect(api.discordStatus("../tasks")).rejects.toThrow(RangeError);
+    await expect(api.discordStatus("12345")).rejects.toThrow("discordId must be a Discord user id");
+    expect(calls).toHaveLength(1);
+  });
+
   it("checks the events' days", async () => {
     const { api } = setup([ok({ events: [{ ...EXAMPLE.event, start: "17/01/2027" }], serverTime: SERVER_TIME })]);
     expect((await failure(api.events())).message).toContain("events[0].start is not a YYYY-MM-DD day");

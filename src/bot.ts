@@ -135,7 +135,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   client.on(Events.Error, (error) => log.error("discord.js error", { error }));
 
   // "Cek status" under the #verifikasi post, which no command sent.
-  const handle = createInteractionHandler(commands, log, [createVerifyButton()]);
+  const handle = createInteractionHandler(commands, log, [createVerifyButton({ siteApi })]);
   client.on(Events.InteractionCreate, (interaction) => void handle(interaction));
 
   try {
