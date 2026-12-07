@@ -1,6 +1,6 @@
 # 0024. Gogo reads the site's programs, events and Tech League on demand, and the member oprec on every request
 
-- Status: Accepted
+- Status: Accepted; amended by [0027](0027-tech-league-guide-from-the-site.md), where the guide's window wins and `LEAGUE_TEAMS` is the fallback
 - Date: 2026-12-03
 - Links: #158; builds on [0019](0019-website-how-to-member-detail-no-plugs.md), [0021](0021-the-model-sends-its-own-messages.md) and [0023](0023-reading-the-channel-and-starting-threads.md); the oprec endpoint is gdgoc-ipb-university/gdgoc-web#464
 
