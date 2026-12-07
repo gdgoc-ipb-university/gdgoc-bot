@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { ChannelType, EmbedType, StickerFormatType, type Message, type MessageCreateOptions, type MessageReplyOptions } from "discord.js";
 import { createLogger } from "../log.ts";
-import type { SiteApi, SiteEvent, SiteMemorySearch, SiteProgram } from "../site/api.ts";
+import { SiteApiError, type SiteApi, type SiteEvent, type SiteMemorySearch, type SiteProgram } from "../site/api.ts";
+import { LEAGUE as LEAGUE_GUIDE, LEAGUE_CATEGORIES } from "../site/test-league.ts";
 import { openStore, type NewFact, type NoteMode } from "../store/store.ts";
 import { CHAT_TEXT, CHAT_TEXT_EN, createChat } from "./chat.ts";
 import type { ChatProvider } from "../config.ts";
@@ -2084,6 +2085,13 @@ function siteAt(now: number, events: readonly SiteEvent[]): SiteApi {
     searchMemory: async () => ({ matches: [], meaning: true, serverTime: now }),
     // The chat never reads it; only "Cek status" does (#203).
     discordStatus: async () => ({ status: { linked: false, member: false, league: null }, serverTime: now }),
+    // Tech League's guide as the site serves it (#207).
+    league: async () => ({ league: LEAGUE_GUIDE, serverTime: now }),
+    leagueCategory: async (slug) => {
+      const category = Object.values(LEAGUE_CATEGORIES).find((each) => each.slug === slug);
+      if (!category) throw new SiteApiError("request", `/bot/v1/league/categories/${slug}`, "answered 404", { status: 404 });
+      return { category, serverTime: now };
+    },
   };
 }
 

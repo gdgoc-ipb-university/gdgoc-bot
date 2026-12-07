@@ -630,20 +630,28 @@ describe("the tool loop (#155)", () => {
     expect(results(third.create.mock.calls[1]?.[0])).toEqual([{ type: "tool_result", tool_use_id: "toolu_1", content: "Alat ini tidak tersedia di pesan ini.", is_error: true }]);
   });
 
-  it("reads the site through the turn's actions, at most three times a turn, and refuses it where there's no site (#158)", async () => {
+  it("reads the site through the turn's actions, at most four times a turn, and refuses it where there's no site (#158, #207)", async () => {
     const { model, create } = script(
       { stop_reason: "tool_use", content: [use("toolu_1", "read_site", { topic: "events" }), use("toolu_2", "read_site", { topic: "jadwal" })] },
-      { stop_reason: "tool_use", content: [use("toolu_3", "read_site", { topic: "programs" }), use("toolu_4", "read_site", { topic: "tech_league" }), use("toolu_5", "read_site", { topic: "events" })] },
+      {
+        stop_reason: "tool_use",
+        content: [
+          use("toolu_3", "read_site", { topic: "programs" }),
+          use("toolu_4", "read_site", { topic: "tech_league", category: "uiux" }),
+          use("toolu_5", "read_site", { topic: "tech_league" }),
+          use("toolu_7", "read_site", { topic: "events" }),
+        ],
+      },
       { stop_reason: "tool_use", content: [use("toolu_6", "finish_turn", {})] },
     );
     const site = vi.fn<Required<TurnActions>["site"]>(async ({ topic }) => ({ content: `<data_situs>\n${topic}\n</data_situs>` }));
     await model.answer(REQUEST, { actions: acting({ site }) });
-    expect(site.mock.calls.map(([input]) => input)).toEqual([{ topic: "events" }, { topic: "programs" }, { topic: "tech_league" }]);
+    expect(site.mock.calls.map(([input]) => input)).toEqual([{ topic: "events" }, { topic: "programs" }, { topic: "tech_league", category: "uiux" }, { topic: "tech_league" }]);
     expect(results(create.mock.calls[1]?.[0]).map((result) => [result.content, result.is_error ?? false])).toEqual([
       ["<data_situs>\nevents\n</data_situs>", false],
       ["Input read_site tidak valid: topic harus salah satu dari events, programs, tech_league. Panggil lagi dengan input yang benar.", true],
     ]);
-    expect(results(create.mock.calls[2]?.[0]).map((result) => result.is_error ?? false)).toEqual([false, false, true]);
+    expect(results(create.mock.calls[2]?.[0]).map((result) => result.is_error ?? false)).toEqual([false, false, false, true]);
     const none = script({ stop_reason: "tool_use", content: [use("toolu_1", "read_site", { topic: "events" })] }, { content: [said("Oke.")] });
     await none.model.answer(REQUEST, { actions: acting() });
     expect(results(none.create.mock.calls[1]?.[0])).toEqual([{ type: "tool_result", tool_use_id: "toolu_1", content: "Alat ini tidak tersedia di pesan ini.", is_error: true }]);

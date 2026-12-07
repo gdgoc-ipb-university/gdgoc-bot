@@ -94,8 +94,8 @@ export const TOOL_TIMEOUT_MS = 60_000;
 export const READS_PER_TURN = 2;
 /** How long one read, or starting a thread, waits for Discord. */
 export const READ_TIMEOUT_MS = 15_000;
-/** Reads of the site one turn may make (#158): one per topic is plenty. */
-export const SITE_READS_PER_TURN = 3;
+/** Reads of the site one turn may make (#158): Tech League's guide and three categories' guidebooks at most (#207). */
+export const SITE_READS_PER_TURN = 4;
 /** Searches of the community memory one turn may make (#159). */
 export const SEARCHES_PER_TURN = 3;
 /** What the model reads back from a tool it may not use on this message. */
