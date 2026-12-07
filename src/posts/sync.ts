@@ -1,10 +1,10 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import { RESTJSONErrorCodes, type APIEmbed, type Client } from "discord.js";
+import { ComponentType, RESTJSONErrorCodes, type APIActionRowComponent, type APIEmbed, type Client } from "discord.js";
 import { POSTS, type Config, type PostName } from "../config.ts";
 import type { Logger } from "../log.ts";
-import { readPost, type Post } from "./render.ts";
+import { readPost, type Post, type PostButton } from "./render.ts";
 
 /** Mentions render as names and never notify anyone, whatever the client's defaults. */
 const NO_PINGS = { parse: [] };
@@ -30,7 +30,16 @@ export interface PostMessage {
   embeds: readonly { title: string | null; description: string | null; color: number | null; image: { url: string } | null }[];
   /** Leaves out the uploads an embed shows, such as the banner. */
   attachments: ReadonlyMap<string, { name: string }>;
+  /** Rows of buttons, as discord.js returns them. */
+  components: readonly { components?: readonly ShownButton[] }[];
   edit(options: PostPayload): Promise<PostMessage>;
+}
+/** A button as discord.js returns it. */
+export interface ShownButton {
+  style?: number | null;
+  label?: string | null;
+  url?: string | null;
+  customId?: string | null;
 }
 export interface PostChannel {
   messages: { fetch(options: string | { limit: number; before?: string }): Promise<unknown> };
@@ -42,6 +51,8 @@ export interface PostPayload {
   files?: { attachment: Buffer; name: string }[];
   /** The uploads to keep when not all of them. A new array each time: discord.js adds `files` to it. */
   attachments?: never[];
+  /** The buttons, sent only to a message that has or should have some. */
+  components?: APIActionRowComponent<PostButton>[];
   allowedMentions: typeof NO_PINGS;
 }
 
@@ -129,9 +140,13 @@ export async function syncPost(
   for (const [i, embeds] of [...post.messages, ...own.slice(post.messages.length).map((): APIEmbed[] => [])].entries()) {
     const content = embeds.length > 0 ? "" : BLANK;
     const message = own[i];
+    // The buttons go under the post's last message; any other loses the ones it had.
+    const buttons = i === post.messages.length - 1 ? post.buttons : [];
+    const rows = buttons.length > 0 ? [{ type: ComponentType.ActionRow as const, components: buttons }] : [];
     if (!message) {
       const files = i === 0 ? { files: banner() } : {};
-      result.messageIds.push((await channel.send({ content, embeds, ...files, allowedMentions: NO_PINGS })).id);
+      const components = rows.length > 0 ? { components: rows } : {};
+      result.messageIds.push((await channel.send({ content, embeds, ...files, ...components, allowedMentions: NO_PINGS })).id);
       result.posted++;
       result.bannerUploaded ||= i === 0;
       continue;
@@ -141,14 +156,16 @@ export async function syncPost(
     const first = i === 0;
     const keepsBanner = first && known?.bannerSha256 === post.banner.sha256 && showsBanner(message, post.banner.name);
     const uploadsMatch = first ? keepsBanner : message.attachments.size === 0;
-    if (uploadsMatch && message.content === content && sameEmbeds(message.embeds, embeds)) {
+    const shown = shownButtons(message);
+    if (uploadsMatch && message.content === content && sameEmbeds(message.embeds, embeds) && sameButtons(shown, buttons)) {
       result.unchanged++;
     } else {
       const replace = () => ({ ...(first && { files: banner() }), attachments: [] });
-      const edited = await message.edit({ content, embeds, ...(keepsBanner ? {} : replace()), allowedMentions: NO_PINGS });
+      const components = rows.length > 0 || shown.length > 0 ? { components: rows } : {};
+      const edited = await message.edit({ content, embeds, ...(keepsBanner ? {} : replace()), ...components, allowedMentions: NO_PINGS });
       // A text-only edit relies on Discord to go on showing the upload; if it doesn't, the banner goes up again.
       const lost = keepsBanner && !showsBanner(edited, post.banner.name);
-      if (lost) await message.edit({ content, embeds, ...replace(), allowedMentions: NO_PINGS });
+      if (lost) await message.edit({ content, embeds, ...replace(), ...components, allowedMentions: NO_PINGS });
       result[content === BLANK ? "blanked" : "edited"]++;
       result.bannerUploaded ||= (first && !keepsBanner) || lost;
     }
@@ -172,6 +189,27 @@ function sameEmbeds(actual: PostMessage["embeds"], wanted: readonly APIEmbed[]):
         text(other?.description) === text(embed.description) &&
         (other?.color ?? undefined) === embed.color &&
         Boolean(other?.image) === Boolean(embed.image)
+      );
+    })
+  );
+}
+
+/** Every button on the message, row after row. */
+function shownButtons(message: Pick<PostMessage, "components">): ShownButton[] {
+  return message.components.flatMap((row) => row.components ?? []);
+}
+
+/** Compares buttons by what members see and press: style, label, and the link or custom id. */
+function sameButtons(actual: readonly ShownButton[], wanted: readonly PostButton[]): boolean {
+  return (
+    actual.length === wanted.length &&
+    wanted.every((button, i) => {
+      const other = actual[i];
+      return (
+        other?.style === button.style &&
+        (other.label ?? undefined) === button.label &&
+        (other.url ?? undefined) === ("url" in button ? button.url : undefined) &&
+        (other.customId ?? undefined) === ("custom_id" in button ? button.custom_id : undefined)
       );
     })
   );

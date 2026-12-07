@@ -94,6 +94,7 @@ Then fill in `~/credentials/gdgoc-bot/env` with an editor, one `NAME=value` per 
 - `RULES_CHANNEL_ID=1570045531567300641`: `#「📰」rules`, for the rules post.
 - `WELCOME_CHANNEL_ID=1570108793042378853`: `#「📢」announcements`, for the welcome post.
 - `PERKENALAN_CHANNEL_ID=1570366885113892884`: `#「👋」perkenalan`, for the introduction template. The pinned template already there was posted as the bot, so the first start finds it by its first title, edits it in place and uploads the banner once more; it stays pinned.
+- `VERIFY_CHANNEL_ID=1579310907241140366`: `#「✅」verifikasi`, for the post asking members and Tech League participants to link Discord, with the "Cek status" button (#203). Only Gogo and Core Team post there, so the bot's role needs an overwrite that lets it send, as in `#rules`.
 - `STAFF_LOG_CHANNEL_ID`: `#moderation-announcements` in Orang Dalam, where AutoMod alerts already go (decided on #7, 14 November 2026), so every staff action is logged there too. Leave it out to keep them in the journal only.
 - `STAFF_ROLE_IDS`: the Core Team role's id, so organizers can use the staff commands without Manage Server (decided on #7, 14 November 2026). Add BoD's role, comma-separated, once the site syncs it (gdgoc-ipb-university/gdgoc-web#243), and restart. Leave it out to keep the staff commands for Manage Server only.
 - `MEMBER_COMMANDS_PUBLIC`: leave it out, or `false`, while `SITE_API_URL` is the development deployment's, so `/event`, `/tugas` and `/profil` stay with Manage Server and staging data never reaches the whole server. Set `true` once the bot reads production.
@@ -119,7 +120,7 @@ In each chat channel the bot needs View Channel, Send Messages and Read Message 
 
 In each announcement channel, and in cohort channels once the site creates them, the bot needs View Channel, Send Messages and Embed Links, and Mention @everyone, @here, and All Roles to ping a role that isn't mentionable.
 
-In the three post channels the bot needs View Channel, Send Messages, Embed Links, Attach Files (for the banner) and Read Message History. `#rules` and `#announcements` are read-only for `@everyone`, so each has a permission overwrite that allows the bot's role to send. The README's "Posts" describes what the bot does there.
+In the four post channels the bot needs View Channel, Send Messages, Embed Links, Attach Files (for the banner) and Read Message History. `#rules`, `#announcements` and `#verifikasi` are read-only for `@everyone`, so each has a permission overwrite that allows the bot's role to send. The README's "Posts" describes what the bot does there.
 
 For `/umumkan`, the bot needs View Channel, Send Messages and Embed Links in each channel staff post to, Attach Files for images, and Mention @everyone, @here, and All Roles to ping `@everyone` or a role that isn't mentionable. Without one, the command names it instead of posting. In the staff log channel it needs View Channel and Send Messages.
 
