@@ -63,6 +63,26 @@ describe("createInteractionHandler", () => {
     expect(orphan.reply).toHaveBeenCalledWith({ content: UNKNOWN_COMMAND, flags: MessageFlags.Ephemeral });
   });
 
+  it("routes a button no command sent to the component handler of its name, never a slash command to one", async () => {
+    const { command } = setup(async () => {});
+    const handler = { name: "verifikasi", handleComponent: vi.fn(async () => {}) };
+    const lines: string[] = [];
+    const handle = createInteractionHandler([command], createLogger({ write: (line) => lines.push(line) }), [handler]);
+    const button = component("button", "verifikasi:status");
+    await handle(button);
+    expect(handler.handleComponent).toHaveBeenCalledExactlyOnceWith(button, expect.anything());
+    const slash = fakeInteraction({ commandName: "verifikasi" });
+    await handle(slash);
+    expect(slash.reply).toHaveBeenCalledWith({ content: UNKNOWN_COMMAND, flags: MessageFlags.Ephemeral });
+    await handle(component("button", "ping:again:1"));
+    expect(command.handleComponent).toHaveBeenCalledOnce();
+    expect(lines.map((line) => JSON.parse(line) as unknown)).toMatchObject([
+      { msg: "command answered", command: "verifikasi", component: "button" },
+      { level: "warn", msg: "unknown command", command: "verifikasi" },
+      { msg: "command answered", command: "ping", component: "button" },
+    ]);
+  });
+
   it("apologises when a button's handler fails", async () => {
     const { handle, entries } = setup(async () => {}, () => Promise.reject(new Error("boom")));
     const button = component("button", "ping:again:1");
