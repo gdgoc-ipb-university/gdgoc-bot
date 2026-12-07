@@ -4,6 +4,8 @@ import type {
   SiteChanges,
   SiteCohort,
   SiteCohorts,
+  SiteDiscordStatus,
+  SiteDiscordStatusResponse,
   SiteEvent,
   SiteEvents,
   SiteMemberOprec,
@@ -83,7 +85,17 @@ export const EXAMPLE = {
 };
 
 /** A site API answering with these lists, or failing every call with `error`. */
-export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEvent[]; tasks?: SiteTask[]; memberOprec?: SiteMemberOprec; memory?: SiteMemorySearch; error?: Error } = {}) {
+export function fakeSiteApi(
+  lists: {
+    programs?: SiteProgram[];
+    events?: SiteEvent[];
+    tasks?: SiteTask[];
+    memberOprec?: SiteMemberOprec;
+    memory?: SiteMemorySearch;
+    discordStatus?: SiteDiscordStatus;
+    error?: Error;
+  } = {},
+) {
   const answer = <T>(value: T) =>
     vi.fn(async (): Promise<T> => {
       if (lists.error) throw lists.error;
@@ -103,6 +115,11 @@ export function fakeSiteApi(lists: { programs?: SiteProgram[]; events?: SiteEven
       void limit;
       if (lists.error) throw lists.error;
       return lists.memory ?? { matches: [], meaning: true, serverTime: SERVER_TIME };
+    }),
+    discordStatus: vi.fn(async (discordId: string): Promise<SiteDiscordStatusResponse> => {
+      void discordId;
+      if (lists.error) throw lists.error;
+      return { status: lists.discordStatus ?? { linked: false, member: false, league: null }, serverTime: SERVER_TIME };
     }),
   } satisfies SiteApi;
 }
