@@ -59,12 +59,12 @@ Khusus member: Member yang meraih prestasi bisa mengirim ceritanya lewat menu Ap
 ## Tim Tech League
 Sumber: https://league.gdgocipb.com/daftar
 
-- Setiap anggota tim, bukan hanya kapten, masuk dengan Google dan menyelesaikan kenalan sebagai member GDGoC IPB dulu, lewat Daftar di https://league.gdgocipb.com/daftar. Terbuka untuk siapa pun, juga yang belum member, dan tetap bisa selama pendaftaran tim walau oprec member ditutup.
-- Tim hanya bisa dibentuk dan menerima anggota selama pendaftaran tim, 7 Desember 2026 pukul 00.00 WIB sampai akhir 6 Januari 2027. Sebelum itu, halaman Daftar belum menampilkan form tim atau kotak kode undangan.
+- Setiap anggota tim, bukan hanya kapten, masuk dengan akun Google-nya sendiri lewat Daftar di https://league.gdgocipb.com/daftar dan melengkapi profil peserta. Terbuka untuk siapa pun: tidak harus member GDGoC IPB, dan ikut Tech League tidak menjadikannya member.
+- Tim hanya bisa dibentuk dan menerima anggota selama pendaftaran tim; tanggalnya ada di jadwal Tech League di situs. Sebelum dibuka, halaman Daftar belum menampilkan form tim atau kotak kode undangan.
 - Bentuk tim: isi nama tim dan pilih kategori (Software Development, UI/UX Design, atau Business Plan); pembuatnya jadi kapten. Satu orang satu tim per musim, satu tim 2–4 orang, dan nama tim tidak boleh sama.
 - Kapten mengundang anggota dengan kode undangan (delapan huruf dan angka, ditulis empat-empat dengan tanda hubung di tengah) atau tautan undangan dari halaman timnya, dan mengirimnya hanya ke anggota timnya. "Ganti kode" membuat kode dan tautan lama tidak berlaku.
 - Bergabung: masukkan kode dari kaptenmu di kotak "Diajak teman?" atau buka tautannya. Kamu melihat nama tim, kategori, dan kaptennya, lalu pilih "Gabung ke tim". Tim yang penuh baru bisa menerima anggota lagi kalau ada yang keluar.
-- Kapten bisa menyerahkan posisi kapten ("Jadikan kapten"), mengeluarkan anggota, serta mengubah nama tim dan kategori; kategori terkunci setelah tim mengumpulkan karya. Siapa pun bisa "Keluar dari tim"; kapten yang keluar digantikan anggota yang bergabung paling awal. Pengaturan tim yang sudah ada tetap bisa dilakukan di luar masa pendaftaran.
+- Kapten bisa menyerahkan posisi kapten ("Jadikan kapten") serta mengubah nama tim dan kategori; kategori terkunci setelah tim mengumpulkan karya. Sebelum kapten menekan Daftar untuk mendaftarkan tim, kapten bisa mengeluarkan anggota dan siapa pun bisa "Keluar dari tim"; kapten yang keluar digantikan anggota yang bergabung paling awal. Setelah itu tim terkunci: keluar dari tim atau mengundurkan diri hanya lewat surat pernyataan yang dikonfirmasi panitia, seperti yang dijelaskan situs Tech League. Pengaturan tim yang sudah ada tetap bisa dilakukan di luar masa pendaftaran.
 
 ## Bogor Run dan papan skornya
 Sumber: https://www.gdgocipb.com/

@@ -506,8 +506,37 @@ describe("the site's data on demand (#158)", () => {
     ], fakeSiteApi({ error: new SiteApiError("unavailable", "/bot/v1/programs", "answered 503", { status: 503 }) }));
     await send({ dm: true, mention: false });
     expect(results[0]).toEqual({ content: "Data situs sedang tidak bisa dibaca. Bilang terus terang, lalu arahkan ke https://www.example.com/program.", error: true });
-    expect(results[1]?.content).toContain("Pendaftaran tim Tech League: belum dibuka. Dibuka Senin, 7 Desember 2026 pukul 00.00 WIB");
-    expect(results[1]?.content).toContain("pakai bagian Jadwal Tech League di PENGETAHUAN");
+    expect(results[1]?.content).toContain("Pendaftaran tim Tech League: belum dibuka. Dibuka Senin, 7 Desember 2026 pukul 14.00 WIB");
+    expect(results[1]?.content).toContain("Jadwal lengkapnya sedang tidak bisa dibaca dari situs: jangan menebak tanggalnya");
+    expect(results[1]?.content).toContain("Rincian Tech League dari situs (biaya, kategori, guidebook, karya, pengunduran diri, tanya jawab) sedang tidak bisa dibaca.");
+  });
+
+  it("reads Tech League's guide and a category's guidebook only when asked, and allows their links (#207)", async () => {
+    const template = "https://ipb.link/proposal-uiux-tech-league";
+    const siteApi = fakeSiteApi({ events: [EXAMPLE.event] });
+    const { send, results, entries } = claude([
+      { text: "", finished: true, calls: [{ site: { topic: "tech_league", category: "uiux" } }, { send: { content: `Template proposalnya: ${template}` } }, { finish: true }] },
+    ], siteApi);
+    const sent = await send();
+    expect(siteApi.leagueCategory).toHaveBeenCalledWith("ui-ux-design");
+    expect(results[0]?.content).toContain("Guidebook Tech League kategori UI/UX Design, dari situs.");
+    expect(said(sent)).toEqual([`Template proposalnya: ${template}`]);
+    expect(entries().find((entry) => entry.msg === "chat read the site for the model")).toMatchObject({ topic: "tech_league", category: "uiux", guide: true, guidebook: true });
+    // Nothing of it on a question about events.
+    const other = fakeSiteApi();
+    await claude([asking("events", "Belum ada event.")], other).send();
+    expect(other.league).not.toHaveBeenCalled();
+  });
+
+  it("goes on without the guide on a site released before it, which answers 404 (#207)", async () => {
+    const { send, results, entries } = claude([asking("tech_league", "Cek guidebook-nya di https://ipb.link/orisinalitas-tech-league ya.")], fakeSiteApi({ events: [EXAMPLE.event], league: null }));
+    const sent = await send();
+    expect(results[0]?.error).toBeUndefined();
+    expect(results[0]?.content).toContain("- Final daring (Final) · Minggu, 17 Januari 2027");
+    expect(results[0]?.content).toContain("Rincian Tech League dari situs (biaya, kategori, guidebook, karya, pengunduran diri, tanya jawab) sedang tidak bisa dibaca.");
+    expect(entries().find((entry) => entry.msg === "chat could not read Tech League's guide")).toMatchObject({ what: "guide", kind: "request" });
+    // A link the site didn't give this turn isn't sent.
+    expect(said(sent).join("\n")).not.toContain("ipb.link");
   });
 });
 

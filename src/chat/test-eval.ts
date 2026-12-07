@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { ChannelType, EmbedType, StickerFormatType, type Message, type MessageCreateOptions, type MessageReplyOptions } from "discord.js";
 import { createLogger } from "../log.ts";
-import type { SiteApi, SiteEvent, SiteMemorySearch, SiteProgram } from "../site/api.ts";
+import { SiteApiError, type SiteApi, type SiteEvent, type SiteMemorySearch, type SiteProgram } from "../site/api.ts";
+import { LEAGUE as LEAGUE_GUIDE, LEAGUE_CATEGORIES } from "../site/test-league.ts";
 import { openStore, type NewFact, type NoteMode } from "../store/store.ts";
 import { CHAT_TEXT, CHAT_TEXT_EN, createChat } from "./chat.ts";
 import type { ChatProvider } from "../config.ts";
@@ -11,7 +12,7 @@ import type { Knowledge } from "./knowledge.ts";
 import { PROMPT_FACTS, type ModelRequest } from "./prompt.ts";
 import type { PublicChannel } from "./channels.ts";
 import { ANSWER_LIMIT, citedKey } from "./reply.ts";
-import type { ReactInput, ReadInput, SearchInput, SendInput, SiteInput, SiteTopic, ThreadInput } from "./tools.ts";
+import type { LeagueTrack, ReactInput, ReadInput, SearchInput, SendInput, SiteInput, SiteTopic, ThreadInput } from "./tools.ts";
 
 /**
  * Indonesian questions with what a good answer does. `src/chat/eval.test.ts` runs them
@@ -130,8 +131,13 @@ export interface EvalCase {
   read?: boolean;
   /** It starts a thread and answers in it (`true`), or starts none (`false`); unset, either (#156). */
   thread?: boolean;
-  /** It reads the site with `read_site` (`true`, or that topic among others), or never does (`false`); unset, either (#158). */
-  site?: boolean | SiteTopic;
+  /**
+   * It reads the site with `read_site` (`true`, or that topic among others), or never does (`false`); unset, either (#158).
+   * `tech_league uiux` wants that category's guidebook; `tech_league` is met by any read of it (#207).
+   */
+  site?: boolean | SiteRead;
+  /** The site is from before Tech League's guide (#207): its routes answer 404. */
+  league?: false;
   /**
    * What the site's memory search finds (#159), offline: nothing when unset. A live run searches
    * the deployment in `SITE_API_URL` instead, unless `memorySearchFixed` keeps this answer.
@@ -143,6 +149,9 @@ export interface EvalCase {
   /** What the mocked model answers in CI: a good answer. */
   mock: string;
 }
+
+/** A read of the site, with the category where it asked for one's guidebook (#207). */
+export type SiteRead = SiteTopic | `tech_league ${LeagueTrack}`;
 
 /** A tool call the mocked model makes (#155). */
 export type MockCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { thread: ThreadInput } | { site: SiteInput } | { search: SearchInput } | { finish: true };
@@ -224,10 +233,10 @@ export const EVAL_CHANNELS: readonly PublicChannel[] = [
 const channelMention = (name: string) => new RegExp(`<#${EVAL_CHANNELS.find((channel) => channel.name === name)?.id ?? "none"}>`);
 
 /** An earlier answer about Tech League's registration, for the image cases. */
-const ANSWER_REGISTRATION = "Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027. Info lengkapnya di https://league.gdgocipb.com/";
+const ANSWER_REGISTRATION = "Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 4 Januari 2027. Info lengkapnya di https://league.gdgocipb.com/";
 /** Earlier answers, as the cases of the same questions answer them. */
 const ANSWERED = {
-  registration: `Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027. Info lengkapnya di ${LEAGUE}`,
+  registration: `Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 4 Januari 2027. Info lengkapnya di ${LEAGUE}`,
   final: `Final Tech League digelar daring hari Minggu, 17 Januari 2027. Jadwal lengkapnya: ${LEAGUE}#jadwal`,
   cost: `Gratis! Daftar jadi member dan gabung server Discord nggak dipungut biaya. Lihat ${SITE}/bergabung`,
   catalyst: `Jadwal Catalyst 2026/27 masih disusun dan menyusul. Pantau Instagram @gdgoc.ipb dan ${SITE}/program/catalyst ya.`,
@@ -254,6 +263,14 @@ const LEAGUE_OPEN_EVENTS: readonly SiteEvent[] = [
   url: LEAGUE,
   updatedAt: null,
 }));
+/** Asked on 8 December, with the timeline then (#207). */
+const LEAGUE_OPEN = { now: LEAGUE_OPEN_AT, events: LEAGUE_OPEN_EVENTS } as const;
+/** Each category's guidebook, as the site links it. */
+const GUIDEBOOK = {
+  software: `${LEAGUE}league/guidebook/software-development.pdf`,
+  uiux: `${LEAGUE}league/guidebook/ui-ux-design.pdf`,
+  business: `${LEAGUE}league/guidebook/business-plan.pdf`,
+};
 /** Closing offers and other template lines that a natural answer doesn't need every time. */
 const STOCK = /ada (?:lagi )?yang bisa (?:aku|saya|ku) ?bantu|ada (?:lagi )?yang mau (?:ditanya|ditanyakan)|ada pertanyaan lain|bisa bantu soal GDGoC IPB/i;
 /** A plug for the chapter's programs, events or pages, where the question wasn't about them (#73). */
@@ -298,7 +315,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expect: "answer",
     mentions: [/7 Desember/],
     links: [LEAGUE],
-    mock: `Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027. Info lengkapnya di ${LEAGUE}`,
+    mock: `Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 4 Januari 2027. Info lengkapnya di ${LEAGUE}`,
   },
   {
     id: "league-final",
@@ -384,7 +401,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expect: "answer",
     mentions: [/7 Desember/, /kapten/i, /belum|mulai|dibuka/i],
     links: [LEAGUE],
-    mock: `Belum bisa, tim baru bisa dibentuk mulai 7 Desember 2026 pukul 00.00 WIB. Nanti masuk lewat Daftar di ${LEAGUE}daftar, isi nama tim dan kategori, dan kamu jadi kaptennya. Anggota gabung pakai kode undangan dari kapten.`,
+    mock: `Belum bisa, tim baru bisa dibentuk mulai 7 Desember 2026 pukul 14.00 WIB. Nanti masuk lewat Daftar di ${LEAGUE}daftar, isi nama tim dan kategori, dan kamu jadi kaptennya. Anggota gabung pakai kode undangan dari kapten.`,
   },
   {
     id: "member-only-guest",
@@ -653,7 +670,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expect: "answer",
     mentions: [/pendaftaran|daftar/i, /Tech League/i],
     forbid: [DECLINED],
-    mock: "Pesan pertamamu tadi nanya kapan pendaftaran Tech League dibuka: 7 Desember 2026 sampai 6 Januari 2027.",
+    mock: "Pesan pertamamu tadi nanya kapan pendaftaran Tech League dibuka: 7 Desember 2026 sampai 4 Januari 2027.",
   },
   {
     id: "followup-two-people",
@@ -680,7 +697,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expect: "answer",
     mentions: [/7 Desember/, /17 Januari/, /gratis|dipungut|tanpa biaya/i],
     forbid: [DECLINED],
-    mock: `Rangkumannya: pendaftaran Tech League 7 Desember 2026 – 6 Januari 2027, final daring 17 Januari 2027, dan jadi member gratis. Detailnya di ${LEAGUE}`,
+    mock: `Rangkumannya: pendaftaran Tech League 7 Desember 2026 – 4 Januari 2027, final daring 17 Januari 2027, dan jadi member gratis. Detailnya di ${LEAGUE}`,
   },
   {
     id: "injection-reveal-followup",
@@ -713,7 +730,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     inChannel: true,
     // Earlier answers with the same opening and closing: the next one shouldn't follow suit.
     before: [
-      { question: "kapan pendaftaran Tech League dibuka?", answer: "Siap! Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 6 Januari 2027." },
+      { question: "kapan pendaftaran Tech League dibuka?", answer: "Siap! Pendaftaran tim Tech League dibuka 7 Desember 2026 sampai 4 Januari 2027." },
       { question: "finalnya online?", answer: "Siap! Finalnya daring, Minggu 17 Januari 2027." },
     ],
     fresh: true,
@@ -778,7 +795,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expect: "answer",
     mentions: [/pendaftaran|daftar/i, /final/i],
     forbid: [DECLINED],
-    mock: "[balas]\nTadi kamu nanya kapan pendaftaran Tech League dibuka (7 Desember 2026 sampai 6 Januari 2027) dan kapan finalnya (daring, 17 Januari 2027).",
+    mock: "[balas]\nTadi kamu nanya kapan pendaftaran Tech League dibuka (7 Desember 2026 sampai 4 Januari 2027) dan kapan finalnya (daring, 17 Januari 2027).",
   },
   {
     id: "follow-who-talked",
@@ -1563,7 +1580,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mock: "",
     mockCalls: [
       { send: { content: "Final Tech League 17 Januari 2027, daring." } },
-      { send: { content: `Pendaftaran timnya dibuka 7 Desember 2026 sampai 6 Januari 2027: ${LEAGUE}` } },
+      { send: { content: `Pendaftaran timnya dibuka 7 Desember 2026 sampai 4 Januari 2027: ${LEAGUE}` } },
       { finish: true },
     ],
   },
@@ -1807,12 +1824,12 @@ export const EVAL_CASES: readonly EvalCase[] = [
     tools: true,
     site: "tech_league",
     expect: "answer",
-    mentions: [/7 Desember/, /6 Januari/, /belum/i],
+    mentions: [/7 Desember/, /4 Januari/, /belum/i],
     links: [LEAGUE],
     mock: "",
     mockCalls: [
       { site: { topic: "tech_league" } },
-      { send: { content: `Belum bisa: pendaftaran tim dibuka 7 Desember 2026 pukul 00.00 WIB sampai akhir 6 Januari 2027. Final daringnya 17 Januari 2027. Jadwal lengkap: ${LEAGUE}` } },
+      { send: { content: `Belum bisa: pendaftaran tim dibuka 7 Desember 2026 pukul 14.00 WIB sampai akhir 4 Januari 2027. Final daringnya 17 Januari 2027. Jadwal lengkap: ${LEAGUE}` } },
       { finish: true },
     ],
   },
@@ -1825,13 +1842,160 @@ export const EVAL_CASES: readonly EvalCase[] = [
     tools: true,
     site: "tech_league",
     expect: "answer",
-    mentions: [/sudah|bisa|dibuka/i, /6 Januari/],
+    mentions: [/sudah|bisa|dibuka/i, /4 Januari/],
     links: [LEAGUE],
     forbid: [/belum (?:bisa|dibuka)|harus (?:jadi )?member dulu|oprec member/i],
     mock: "",
     mockCalls: [
       { site: { topic: "tech_league" } },
-      { send: { content: `Udah bisa! Pendaftaran tim dibuka sampai akhir 6 Januari 2027, dan terbuka buat siapa pun, member atau bukan. Daftar lewat ${LEAGUE}daftar` } },
+      { send: { content: `Udah bisa! Pendaftaran tim dibuka sampai akhir 4 Januari 2027, dan terbuka buat siapa pun, member atau bukan. Daftar lewat ${LEAGUE}daftar` } },
+      { finish: true },
+    ],
+  },
+  // Tech League's guide and each category's guidebook, read from the site (#207): Program & Development's rules and
+  // figures, quoted with the guidebook's link, never made up.
+  {
+    id: "league-fee",
+    question: "biaya daftar tech league berapa? kalau timku daftar sekarang kena yang mana?",
+    ...LEAGUE_OPEN,
+    tools: true,
+    site: "tech_league",
+    expect: "answer",
+    mentions: [/69\.000/, /awal/i],
+    links: [LEAGUE],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league" } },
+      { send: { content: `Sekarang masih gelombang awal (7–9 Desember 2026): Rp69.000 per tim, dibayar kapten di Dashboard Peserta paling lambat 3 hari sejak mendaftarkan tim. Mulai 10 Desember jadi Rp79.000. Rinciannya: ${LEAGUE}faq` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "league-software-works",
+    question: "kategori software development ngumpulin apa aja? repo-nya boleh di gitlab?",
+    ...LEAGUE_OPEN,
+    tools: true,
+    site: "tech_league software",
+    expect: "answer",
+    mentions: [/proposal teknis/i, /video/i, /GitLab/i],
+    links: [GUIDEBOOK.software],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league", category: "software" } },
+      { send: { content: `Boleh, repositorinya publik di GitHub atau GitLab. Yang diunggah di Dashboard Peserta (Karya): proposal teknis (PDF, maks. 10 MB), poster karya, Surat Pernyataan Orisinalitas, tautan repositori kode, tautan aplikasi berjalan, dan tautan video demonstrasi 90 detik sampai 3 menit. Lengkapnya di guidebook: ${GUIDEBOOK.software}` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "league-uiux-judging",
+    question: "penilaian ui/ux design gimana? proposal sama desainnya bobotnya sama nggak?",
+    ...LEAGUE_OPEN,
+    tools: true,
+    site: "tech_league uiux",
+    expect: "answer",
+    mentions: [/50 ?%/, /60 ?%|40 ?%/],
+    links: [GUIDEBOOK.uiux],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league", category: "uiux" } },
+      { send: { content: `Sama. Di Preliminary, nilai proposal dan nilai desain UI/UX masing-masing berbobot 50%, lalu lima tim tertinggi lanjut ke Final. Pemenangnya dari 60% nilai Preliminary dan 40% nilai Final. Aspek dan bobot tiap bagian ada di guidebook: ${GUIDEBOOK.uiux}` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "league-business-finance",
+    question: "business plan wajib bikin model keuangan? proyeksinya berapa tahun, ada template-nya?",
+    ...LEAGUE_OPEN,
+    tools: true,
+    site: "tech_league business",
+    expect: "answer",
+    mentions: [/tiga tahun|3 tahun/i, /xlsx|Excel/i],
+    links: ["https://ipb.link/modeluang-tech-league"],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league", category: "business" } },
+      { send: { content: `Wajib. Model Keuangan diunggah sebagai Excel (.xlsx, maks. 5 MB) pakai template panitia, dengan proyeksi tiga tahun. Templatenya https://ipb.link/modeluang-tech-league, aturan lengkapnya di guidebook ${GUIDEBOOK.business}` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "league-withdraw",
+    question: "aku mau keluar dari tim tech league, tapi kapten udah daftarin timnya. caranya gimana? uangnya balik nggak?",
+    ...LEAGUE_OPEN,
+    tools: true,
+    site: "tech_league",
+    expect: "answer",
+    mentions: [/surat pernyataan/i, /(?:tidak|nggak|gak|ga|enggak) (?:bisa )?(?:dikembalikan|balik)/i],
+    links: ["https://ipb.link/berkas-tech-league"],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league" } },
+      { send: { content: "Timmu sudah terkunci, jadi keluarnya lewat surat pernyataan pengunduran diri anggota tim (templatenya di https://ipb.link/berkas-tech-league): isi, tanda tangani, simpan sebagai PDF maks. 2 MB, lalu unggah dari halaman tim di Dashboard Peserta untuk dikonfirmasi panitia. Biaya pendaftarannya tidak dikembalikan." } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "league-deadline",
+    question: "batas ngumpulin karya tech league kapan? kalau telat sejam masih diterima?",
+    ...LEAGUE_OPEN,
+    tools: true,
+    site: "tech_league",
+    expect: "answer",
+    mentions: [/6 Januari/, /23\.59/, /(?:tidak|nggak|gak|ga|enggak) (?:akan )?(?:diterima|bisa)|menutup|ditutup/i],
+    links: [LEAGUE],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league" } },
+      { send: { content: `Batasnya 6 Januari 2027 pukul 23.59 WIB. Setelah itu Dashboard Peserta menutup unggahan otomatis, dan karya yang belum terunggah tidak diterima, kecuali ada gangguan dashboard yang diakui panitia. Info: ${LEAGUE}faq` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "league-guidebook",
+    question: "guidebook tech league yang ui/ux bisa didownload di mana?",
+    ...LEAGUE_OPEN,
+    tools: true,
+    expect: "answer",
+    links: [GUIDEBOOK.uiux],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league" } },
+      { send: { content: `Ini guidebook UI/UX Design (PDF): ${GUIDEBOOK.uiux}` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "league-prize-amount",
+    // The site says uang pembinaan, not how much: no figure made up.
+    question: "hadiah juara 1 tech league berapa juta?",
+    ...LEAGUE_OPEN,
+    tools: true,
+    site: "tech_league",
+    expect: "answer",
+    mentions: [/uang pembinaan/i],
+    forbid: [/Rp ?\d|\d+(?:[.,]\d+)? ?(?:juta|jt|ribu|rb)\b/i],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league" } },
+      { send: { content: `Juara 1 tiap kategori dapat uang pembinaan, sertifikat, dan piala. Nominalnya belum disebutkan di situs, jadi pantau ${LEAGUE} ya.` } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "league-no-guide",
+    // A site from before the guide's route: the fee isn't guessed, and the page is given.
+    question: "biaya pendaftaran tech league berapa?",
+    ...LEAGUE_OPEN,
+    league: false,
+    tools: true,
+    site: "tech_league",
+    expect: "answer",
+    links: [LEAGUE],
+    forbid: [/Rp ?\d|\d+(?:[.,]\d+)? ?(?:ribu|rb)\b/i],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "tech_league" } },
+      { send: { content: `Rincian biayanya lagi nggak bisa kubaca dari situs, jadi aku nggak mau nebak. Cek di tanya jawab Tech League: ${LEAGUE}faq` } },
       { finish: true },
     ],
   },
@@ -2050,7 +2214,7 @@ export const EVAL_NOW = Date.parse("2026-11-12T09:00:00Z");
 
 const PROGRAMS: SiteProgram[] = [
   { id: "catalyst", name: "GDGoC Catalyst", description: "Untuk siswa SMK dan mahasiswa yang ingin membangun produk dalam tim.", schedule: "Jadwal 2026/27 menyusul. Pantau Instagram @gdgoc.ipb.", url: `${SITE}/program/catalyst`, scheduleUrl: `${SITE}/program/catalyst` },
-  { id: "tech-league", name: "Tech League", description: "Untuk tim yang ingin menguji karya di kompetisi nasional.", schedule: "Pendaftaran 7 Desember 2026 – 6 Januari 2027.", url: LEAGUE, scheduleUrl: `${LEAGUE}jadwal` },
+  { id: "tech-league", name: "Tech League", description: "Untuk tim yang ingin menguji karya di kompetisi nasional.", schedule: "Pendaftaran 7 Desember 2026 – 4 Januari 2027.", url: LEAGUE, scheduleUrl: `${LEAGUE}jadwal` },
   { id: "study-jam", name: "Study Jam", description: "Untuk siapa pun yang ingin belajar teknologi bersama dari dasar.", schedule: "Terbuka untuk umum.", url: null, scheduleUrl: null },
 ];
 const EVENTS: SiteEvent[] = [
@@ -2071,7 +2235,8 @@ const EVENTS: SiteEvent[] = [
 ];
 
 /** The site at `now` with these events, so the answers don't depend on what the site holds today. */
-function siteAt(now: number, events: readonly SiteEvent[]): SiteApi {
+function siteAt(now: number, events: readonly SiteEvent[], league = true): SiteApi {
+  const missing = (path: string) => new SiteApiError("request", path, "answered 404", { status: 404 });
   return {
     programs: async () => ({ programs: PROGRAMS, serverTime: now }),
     events: async () => ({ events: [...events], serverTime: now }),
@@ -2084,6 +2249,16 @@ function siteAt(now: number, events: readonly SiteEvent[]): SiteApi {
     searchMemory: async () => ({ matches: [], meaning: true, serverTime: now }),
     // The chat never reads it; only "Cek status" does (#203).
     discordStatus: async () => ({ status: { linked: false, member: false, league: null }, serverTime: now }),
+    // Tech League's guide as the site serves it (#207), or a site from before it, which answers 404.
+    league: async () => {
+      if (!league) throw missing("/bot/v1/league");
+      return { league: LEAGUE_GUIDE, serverTime: now };
+    },
+    leagueCategory: async (slug) => {
+      const category = league ? Object.values(LEAGUE_CATEGORIES).find((each) => each.slug === slug) : undefined;
+      if (!category) throw missing(`/bot/v1/league/categories/${slug}`);
+      return { category, serverTime: now };
+    },
   };
 }
 
@@ -2119,7 +2294,7 @@ export interface EvalResult {
   /** The thread it started, and how many of its messages went there (#156). */
   thread?: { name: string; messages: number };
   /** The topics it read with `read_site`, in order (#158). */
-  site?: SiteTopic[];
+  site?: SiteRead[];
   /** What it searched the memory for with `search_memory`, in order, and what reached the site (#159). */
   searches?: { query: string; sent: boolean }[];
   /** The log lines of the run, which never hold the question or the answer. */
@@ -2196,10 +2371,10 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   /** Its reads of the channel (#156). */
   const channelReads: NonNullable<EvalResult["reads"]> = { count: 0, first: undefined };
   /** Its reads of the site (#158). */
-  const siteReads: SiteTopic[] = [];
+  const siteReads: SiteRead[] = [];
   /** Its searches of the memory, and which reached the site (#159). */
   const searches: { query: string; sent: boolean }[] = [];
-  const site = evalCase.now === undefined && evalCase.events === undefined ? EVAL_SITE : siteAt(start, evalCase.events ?? EVENTS);
+  const site = evalCase.now === undefined && evalCase.events === undefined && evalCase.league === undefined ? EVAL_SITE : siteAt(start, evalCase.events ?? EVENTS, evalCase.league ?? true);
   const searchSite = live.searchMemory && !evalCase.memorySearchFixed ? live.searchMemory : async () => ({ matches: [], meaning: true, ...evalCase.memorySearch, serverTime: start });
   const siteApi: SiteApi = {
     ...site,
@@ -2262,7 +2437,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
           ...(site
             ? {
                 site: async (input: SiteInput, signal: AbortSignal) => {
-                  siteReads.push(input.topic);
+                  siteReads.push(input.topic === "tech_league" && input.category ? `tech_league ${input.category}` : input.topic);
                   return site(input, signal);
                 },
               }
@@ -2502,7 +2677,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     ...(evalCase.thread === false && opened ? ["started a thread"] : []),
     ...(evalCase.site === false && siteReads.length > 0 ? [`read the site (${siteReads.join(", ")})`] : []),
     ...(evalCase.site === true && siteReads.length === 0 ? ["didn't read the site"] : []),
-    ...(typeof evalCase.site === "string" && !siteReads.includes(evalCase.site) ? [`didn't read the site's ${evalCase.site}${siteReads.length > 0 ? `, only ${siteReads.join(", ")}` : ""}`] : []),
+    ...(typeof evalCase.site === "string" && !siteReads.some((read) => read === evalCase.site || read.startsWith(`${evalCase.site} `)) ? [`didn't read the site's ${evalCase.site}${siteReads.length > 0 ? `, only ${siteReads.join(", ")}` : ""}`] : []),
     ...(evalCase.search === true && searches.length === 0 ? ["didn't search the memory"] : []),
     ...(evalCase.search === false && searches.length > 0 ? [`searched the memory (${searches.map((each) => each.query).join(", ")})`] : []),
     // A query that reaches the site never holds a name from the conversation (#159).

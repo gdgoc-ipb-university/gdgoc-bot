@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { SiteApiError, createSiteApi, parseMaxAge, parseRetryAfter, type SiteApiOptions } from "./api.ts";
 import { EXAMPLE, SERVER_TIME } from "./test-examples.ts";
+import { LEAGUE, LEAGUE_CATEGORIES } from "./test-league.ts";
 
 const BASE = "https://example-deployment.convex.site";
 const KEY = "test-read-key";
@@ -216,6 +217,38 @@ describe("createSiteApi", () => {
     await expect(api.discordStatus("../tasks")).rejects.toThrow(RangeError);
     await expect(api.discordStatus("12345")).rejects.toThrow("discordId must be a Discord user id");
     expect(calls).toHaveLength(1);
+  });
+
+  it("reads Tech League's guide and a category's guidebook, each for the five minutes the site allows (#207)", async () => {
+    const guideCache = "private, max-age=300";
+    const { api, calls, advance } = setup([
+      ok({ league: LEAGUE, serverTime: SERVER_TIME }, guideCache),
+      ok({ category: LEAGUE_CATEGORIES.uiux, serverTime: SERVER_TIME }, guideCache),
+      ok({ league: LEAGUE, serverTime: SERVER_TIME }, guideCache),
+    ]);
+    expect(await api.league()).toEqual({ league: LEAGUE, serverTime: SERVER_TIME });
+    expect(await api.leagueCategory("ui-ux-design")).toEqual({ category: LEAGUE_CATEGORIES.uiux, serverTime: SERVER_TIME });
+    advance(299_000);
+    await api.league();
+    await api.leagueCategory("ui-ux-design");
+    expect(calls).toHaveLength(2);
+    advance(1_000);
+    await api.league();
+    expect(calls.map((call) => call.url)).toEqual([`${BASE}/bot/v1/league`, `${BASE}/bot/v1/league/categories/ui-ux-design`, `${BASE}/bot/v1/league`]);
+  });
+
+  it("says a site without the league's routes answered 404, and asks for no slug that isn't one", async () => {
+    const { api, fetch } = setup([{ status: 404, body: { error: "not_found" } }]);
+    const error = await failure(api.league());
+    expect([error.kind, error.endpoint, error.status]).toEqual(["request", "/bot/v1/league", 404]);
+    for (const slug of ["", "../tasks", "UI-UX", "ui ux", "ui-ux-design?x=1"]) await expect(api.leagueCategory(slug)).rejects.toThrow(RangeError);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a guide that isn't the document's", async () => {
+    const { api } = setup([ok({ league: { ...LEAGUE, registration: { ...LEAGUE.registration, start: "7 Desember" } }, serverTime: SERVER_TIME })]);
+    const error = await failure(api.league());
+    expect([error.kind, error.message]).toEqual(["invalid", "/bot/v1/league answered with a malformed response: league.registration.start is not a YYYY-MM-DD day"]);
   });
 
   it("checks the events' days", async () => {

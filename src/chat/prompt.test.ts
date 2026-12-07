@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { LEAGUE, LEAGUE_CATEGORIES } from "../site/test-league.ts";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { EVENT_LIMIT, MENTIONABLE_LIMIT, NOTE_LIMIT, OPREC_CLOSED, QUESTION_LIMIT, REACTIONS, SENT_TO, buildRequest, buildTriage, cleanNote, cleanQuestion, formatSite, happening, leagueRegistration, memoryResult, neutralize, promptFacts, PROMPT_FACTS, siteResult, type PromptInput } from "./prompt.ts";
@@ -597,7 +598,10 @@ describe("the site's data on demand (#158)", () => {
     expect(current).not.toContain("DATA SITUS, program dan event");
     expect(current).not.toContain("Final daring");
     expect(current).toContain("- Registrasi gelombang awal (Tech League), 7–9 Desember 2026, pendaftaran dibuka · https://league.example.com/");
-    expect(current).toContain("Daftar program, semua event yang belum selesai, dan jadwal serta pendaftaran tim Tech League tidak dilampirkan di sini: baca dengan read_site");
+    expect(current).toContain("Daftar program, semua event yang belum selesai, serta jadwal, pendaftaran, biaya, dan guidebook Tech League tidak dilampirkan di sini: baca dengan read_site");
+    expect(system.slice(0, stable)).toContain("Untuk pertanyaan apa pun soal Tech League, seperti pendaftaran dan gelombangnya, biaya dan pembayaran,");
+    expect(system).toContain("Tambahkan category (software, uiux, atau business) kalau pertanyaannya soal isi guidebook satu kategori");
+    expect(buildRequest({ ...INPUT, site, now: DEC7 + DAY }).system).not.toContain("read_site tech_league");
     expect(system).toContain("panggil read_site dulu (events, programs, atau tech_league), walau PENGETAHUAN juga menyebutnya");
     expect(system).toContain("Pertanyaan yang tidak butuh data situs, seperti pertanyaan umum, sapaan, atau obrolan biasa, tidak perlu read_site.");
     // Without tools, everything as before.
@@ -617,11 +621,11 @@ describe("the site's data on demand (#158)", () => {
     expect(closed.system).toContain("Bisa atau tidaknya jadi member GDGoC IPB sekarang dijawab dari OPREC MEMBER di bawah, bukan dari PENGETAHUAN atau ingatanmu. Pendaftaran tim Tech League terpisah dari oprec member");
   });
 
-  it("knows Tech League's team registration from its dates, 00.00 WIB on 7 December to the end of 6 January", () => {
-    expect(leagueRegistration(DEC7 - 1)).toBe("upcoming");
-    expect(leagueRegistration(DEC7)).toBe("open");
-    expect(leagueRegistration(Date.parse("2027-01-06T16:59:59Z"))).toBe("open");
-    expect(leagueRegistration(Date.parse("2027-01-06T17:00:00Z"))).toBe("closed");
+  it("knows Tech League's team registration from the site's dates when it can't read them, 14.00 WIB on 7 December to the end of 4 January", () => {
+    expect(leagueRegistration(Date.parse("2026-12-07T13:59:59+07:00"))).toBe("upcoming");
+    expect(leagueRegistration(Date.parse("2026-12-07T14:00:00+07:00"))).toBe("open");
+    expect(leagueRegistration(Date.parse("2027-01-04T23:59:59+07:00"))).toBe("open");
+    expect(leagueRegistration(Date.parse("2027-01-05T00:00:00+07:00"))).toBe("closed");
   });
 
   it("gives each topic as data: the events, the programs, and Tech League's registration and whole timeline", () => {
@@ -630,13 +634,49 @@ describe("the site's data on demand (#158)", () => {
     expect(siteResult("programs", site, DEC7 + DAY, INPUT.siteUrl).content).toContain("Program:\n- Tech League: Untuk tim yang ingin menguji karya di kompetisi nasional.");
     const before = siteResult("tech_league", site, DEC7 - DAY, INPUT.siteUrl).content;
     expect(before).toContain(
-      "Pendaftaran tim Tech League: belum dibuka. Dibuka Senin, 7 Desember 2026 pukul 00.00 WIB dan ditutup akhir Rabu, 6 Januari 2027 (23.59 WIB). Sebelum itu tim belum bisa dibentuk dan kode undangan belum bisa dipakai. Terbuka untuk siapa pun, member GDGoC IPB atau bukan",
+      "Pendaftaran tim Tech League: belum dibuka. Dibuka Senin, 7 Desember 2026 pukul 14.00 WIB dan ditutup akhir Senin, 4 Januari 2027 (23.59 WIB). Sebelum itu tim belum bisa dibentuk dan kode undangan belum bisa dipakai. Terbuka untuk siapa pun, member GDGoC IPB atau bukan",
     );
     expect(before).toContain("- Registrasi gelombang awal (Registrasi) · 7–9 Desember 2026\n- Final daring (Final) · Minggu, 17 Januari 2027\nHalaman: https://league.example.com/");
-    expect(siteResult("tech_league", site, DEC7 + DAY, INPUT.siteUrl).content).toContain("Pendaftaran tim Tech League: dibuka sekarang, sampai akhir Rabu, 6 Januari 2027 (23.59 WIB).");
+    expect(before).toContain("Rincian Tech League dari situs (biaya, kategori, guidebook, karya, pengunduran diri, tanya jawab) sedang tidak bisa dibaca. Jangan menebaknya");
+    expect(siteResult("tech_league", site, DEC7 + DAY, INPUT.siteUrl).content).toContain("Pendaftaran tim Tech League: dibuka sekarang, sampai akhir Senin, 4 Januari 2027 (23.59 WIB).");
     const after = siteResult("tech_league", site, Date.parse("2027-01-10T00:00:00Z"), INPUT.siteUrl).content;
-    expect(after).toContain("sudah ditutup pada Rabu, 6 Januari 2027.");
+    expect(after).toContain("sudah ditutup pada Senin, 4 Januari 2027.");
     expect(after).toContain("- Registrasi gelombang awal (Registrasi) · 7–9 Desember 2026, sudah lewat");
+  });
+
+  it("gives Tech League's guide after the timeline, its registration window winning over the bot's own (#207)", () => {
+    const at = Date.parse("2026-12-08T12:00:00+07:00");
+    const moved = { ...LEAGUE, registration: { ...LEAGUE.registration, end: "2027-01-06", endsAt: Date.parse("2027-01-07T00:00:00+07:00") } };
+    const content = siteResult("tech_league", site, at, INPUT.siteUrl, { guide: moved }).content;
+    expect(content).toContain("Pendaftaran tim Tech League: dibuka sekarang, sampai akhir Rabu, 6 Januari 2027 (23.59 WIB).");
+    expect(content).toContain("- Final daring (Final) · Minggu, 17 Januari 2027\nPeserta: siswa aktif SMA/SMK sederajat dan mahasiswa aktif D3, D4, atau S1 di Indonesia, dalam tim 2–4 orang.");
+    expect(content).toContain("- Gelombang awal, 7–9 Desember 2026, mulai 14.00 WIB: Rp69.000, berlaku sekarang\n- Gelombang reguler, 10 Desember 2026 – 4 Januari 2027: Rp79.000\n");
+    expect(content).toContain("Pengumpulan karya di Dashboard Peserta (Karya): 21 Desember 2026 – 6 Januari 2027, ditutup 23.59 WIB hari terakhirnya.");
+    expect(content).toContain(
+      "- UI/UX Design (category: uiux): Antarmuka dan pengalaman pengguna berbasis riset. Halaman: https://league.gdgocipb.com/kategori/ui-ux-design · Guidebook (PDF): https://league.gdgocipb.com/league/guidebook/ui-ux-design.pdf · Template: Template Surat Pernyataan Orisinalitas https://ipb.link/orisinalitas-tech-league;",
+    );
+    expect(content).toContain("Mengundurkan diri: Setelah kapten menekan Daftar, tim terkunci");
+    expect(content).toContain("- Berapa biaya pendaftarannya? Rp69.000 per tim untuk gelombang awal");
+    expect(content).not.toContain("Halaman: https://league.example.com/");
+    expect(content).not.toMatch(/wa\.me|\+62/);
+  });
+
+  it("gives a category's guidebook when one is asked for, and says so when it can't be read (#207)", () => {
+    const at = Date.parse("2026-12-08T12:00:00+07:00");
+    const business = siteResult("tech_league", site, at, INPUT.siteUrl, { guide: LEAGUE, category: { track: "business", read: LEAGUE_CATEGORIES.business } }).content;
+    expect(business).toMatch(/^<data_situs>\nPendaftaran tim Tech League: dibuka sekarang[^\n]*\nGuidebook Tech League kategori Business Plan, dari situs\. Halaman: https:\/\/league\.gdgocipb\.com\/kategori\/business-plan · Guidebook \(PDF\): https:\/\/league\.gdgocipb\.com\/league\/guidebook\/business-plan\.pdf\n/);
+    expect(business).toContain("- Model Keuangan (wajib, Excel (.xlsx), maksimal 5 MB): Memakai template panitia, proyeksi tiga tahun.");
+    expect(business).toContain("Kriteria penilaian tahap Preliminary:\n- Inovasi dan Orisinalitas (10%): Tingkat kebaruan ide");
+    expect(business).toContain("Template Model Keuangan https://ipb.link/modeluang-tech-league");
+    expect(business).not.toContain("Final daring");
+    const uiux = siteResult("tech_league", site, at, INPUT.siteUrl, { category: { track: "uiux", read: LEAGUE_CATEGORIES.uiux } }).content;
+    expect(uiux).toContain("Kriteria Wajib AI Agent pada UI/UX:\n- AI Agent Integration:");
+    expect(uiux).toContain("Penilaian Proposal:\n- Identifikasi dan relevansi masalah (20%)\n");
+    expect(uiux).toContain("Pemenang ditentukan berdasarkan akumulasi nilai Tahap Preliminary sebesar 60% dan Tahap Final sebesar 40%.");
+    const software = siteResult("tech_league", site, at, INPUT.siteUrl, { category: { track: "software", read: LEAGUE_CATEGORIES.software } }).content;
+    expect(software).toContain("- Tautan repositori kode (wajib, tautan di github.com atau gitlab.com): Repositori publik di GitHub atau GitLab.");
+    const missing = siteResult("tech_league", site, at, INPUT.siteUrl, { category: { track: "uiux" } }).content;
+    expect(missing).toContain("Guidebook kategori uiux sedang tidak bisa dibaca dari situs. Bilang terus terang, jangan menebak isinya");
   });
 });
 

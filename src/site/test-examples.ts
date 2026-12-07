@@ -1,4 +1,6 @@
 import { vi } from "vitest";
+import { SiteApiError } from "./api.ts";
+import { LEAGUE, LEAGUE_CATEGORIES } from "./test-league.ts";
 import type {
   SiteApi,
   SiteChanges,
@@ -8,6 +10,9 @@ import type {
   SiteDiscordStatusResponse,
   SiteEvent,
   SiteEvents,
+  SiteLeague,
+  SiteLeagueCategoryResponse,
+  SiteLeagueResponse,
   SiteMemberOprec,
   SiteMemberOprecResponse,
   SiteMemorySearch,
@@ -93,6 +98,8 @@ export function fakeSiteApi(
     memberOprec?: SiteMemberOprec;
     memory?: SiteMemorySearch;
     discordStatus?: SiteDiscordStatus;
+    /** Tech League's guide (#207); null for a site without the route, which answers 404. */
+    league?: SiteLeague | null;
     error?: Error;
   } = {},
 ) {
@@ -120,6 +127,17 @@ export function fakeSiteApi(
       void discordId;
       if (lists.error) throw lists.error;
       return { status: lists.discordStatus ?? { linked: false, member: false, league: null }, serverTime: SERVER_TIME };
+    }),
+    league: vi.fn(async (): Promise<SiteLeagueResponse> => {
+      if (lists.error) throw lists.error;
+      if (lists.league === null) throw new SiteApiError("request", "/bot/v1/league", "answered 404", { status: 404 });
+      return { league: lists.league ?? LEAGUE, serverTime: SERVER_TIME };
+    }),
+    leagueCategory: vi.fn(async (slug: string): Promise<SiteLeagueCategoryResponse> => {
+      if (lists.error) throw lists.error;
+      const category = Object.values(LEAGUE_CATEGORIES).find((each) => each.slug === slug);
+      if (lists.league === null || !category) throw new SiteApiError("request", `/bot/v1/league/categories/${slug}`, "answered 404", { status: 404 });
+      return { category, serverTime: SERVER_TIME };
     }),
   } satisfies SiteApi;
 }

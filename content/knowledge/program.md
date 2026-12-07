@@ -8,7 +8,7 @@ Sumber: https://www.gdgocipb.com/program
 
 Program utama:
 - GDGoC Catalyst: untuk siswa SMK dan mahasiswa yang ingin membangun produk dalam tim. Jadwal 2026/27 menyusul; pantau Instagram @gdgoc.ipb.
-- Tech League: untuk tim yang ingin menguji karya di kompetisi nasional. Pendaftaran 7 Desember 2026 – 6 Januari 2027.
+- Tech League: untuk tim yang ingin menguji karya di kompetisi nasional. Jadwal dan pendaftarannya ada di halaman Tech League.
 - Tech Support: untuk member yang membutuhkan mentor untuk lomba. Sepanjang tahun; permintaan dibalas paling lama 3 hari kerja.
 
 Program rutin:

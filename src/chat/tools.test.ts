@@ -82,7 +82,16 @@ describe("siteInput (#158)", () => {
     expect(siteInput({ topic: "tasks" })).toBe("topic harus salah satu dari events, programs, tech_league");
     expect(siteInput({})).toMatch(/topic/);
     expect(siteInput("events")).toBe("input harus objek");
-    expect(Object.keys(SITE_TOOL.input_schema.properties)).toEqual(["topic"]);
+    expect(Object.keys(SITE_TOOL.input_schema.properties)).toEqual(["topic", "category"]);
+    expect(SITE_TOOL.input_schema.required).toEqual(["topic"]);
+  });
+
+  it("takes a category with tech_league only, by its track (#207)", () => {
+    expect(siteInput({ topic: "tech_league", category: "uiux" })).toEqual({ topic: "tech_league", category: "uiux" });
+    expect(siteInput({ topic: "tech_league", category: "" })).toEqual({ topic: "tech_league" });
+    expect(siteInput({ topic: "tech_league", category: null })).toEqual({ topic: "tech_league" });
+    expect(siteInput({ topic: "events", category: "business" })).toEqual({ topic: "events" });
+    expect(siteInput({ topic: "tech_league", category: "ui-ux-design" })).toBe("category harus salah satu dari software, uiux, business");
   });
 });
 

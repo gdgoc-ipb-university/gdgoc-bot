@@ -20,10 +20,11 @@ import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, namesIn, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
-import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, memoryResult, readResult, siteResult, type Deciding, type Said, type SiteData } from "./prompt.ts";
-import { WITHHELD, allowedLinks, citedKey, cleanAnswer } from "./reply.ts";
+import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, memoryResult, readResult, siteResult, type Deciding, type LeagueRead, type Said, type SiteData } from "./prompt.ts";
+import { WITHHELD, allowedLinks, citedKey, cleanAnswer, normalize } from "./reply.ts";
+import { linksIn } from "./knowledge.ts";
 import { DELIVERY_TEXT, createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
-import { READ_LIMIT, THREAD_NAME_LIMIT, type ReadInput, type SearchInput, type SiteInput, type ThreadInput, type ToolResult } from "./tools.ts";
+import { LEAGUE_SLUGS, READ_LIMIT, THREAD_NAME_LIMIT, type LeagueTrack, type ReadInput, type SearchInput, type SiteInput, type ThreadInput, type ToolResult } from "./tools.ts";
 import { createChannelLocks } from "./locks.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
@@ -650,6 +651,22 @@ export function createChat(options: ChatOptions) {
     }
   }
 
+  /**
+   * Tech League's guide, and a category's guidebook when one is asked for (#207), each undefined when it can't be read:
+   * a site released before gdgoc-web#674 answers 404. The client keeps them for the site's five minutes.
+   */
+  async function readLeague(category: LeagueTrack | undefined): Promise<LeagueRead> {
+    const failed = (what: string) => (error: unknown) => {
+      log.warn("chat could not read Tech League's guide", { what, kind: error instanceof SiteApiError ? error.kind : undefined, error });
+      return undefined;
+    };
+    const [guide, read] = await Promise.all([
+      siteApi?.league().then((answer) => answer.league, failed("guide")),
+      category ? siteApi?.leagueCategory(LEAGUE_SLUGS[category]).then((answer) => answer.category, failed("category")) : undefined,
+    ]);
+    return { ...(guide ? { guide } : {}), ...(category ? { category: { track: category, ...(read ? { read } : {}) } } : {}) };
+  }
+
   /** The member oprec (#158), apart from the lists, so one failing leaves the other. */
   async function readOprec(): Promise<SiteMemberOprec | undefined> {
     if (!siteApi) return undefined;
@@ -1050,13 +1067,19 @@ export function createChat(options: ChatOptions) {
      * failed, and what comes back allowed then. Never throws.
      */
     let site = read;
-    const readSiteFor = async ({ topic }: SiteInput): Promise<ToolResult> => {
+    const readSiteFor = async ({ topic, category }: SiteInput): Promise<ToolResult> => {
+      // Tech League's guide, its guidebooks and templates, only when the question is about Tech League (#207).
+      const reading = topic === "tech_league" ? readLeague(category) : undefined;
       if (!site) {
         site = await readSite();
         if (site) for (const link of allowedLinks(siteUrl, knowledge, site).links) given.add(link);
       }
-      log.info("chat read the site for the model", { where, topic, read: site !== undefined });
-      return siteResult(topic, site, now(), siteUrl);
+      const league = await reading;
+      log.info("chat read the site for the model", { where, topic, ...(category ? { category } : {}), read: site !== undefined, ...(league ? { guide: league.guide !== undefined, guidebook: league.category?.read !== undefined } : {}) });
+      const result = siteResult(topic, site, now(), siteUrl, league);
+      // Its links, the guidebooks and templates among them, may be given for the rest of the turn.
+      if (league) for (const link of linksIn(result.content)) given.add(normalize(link));
+      return result;
     };
     /**
      * `search_memory` (#159): the site's matches, each with the store's number for it. A query that

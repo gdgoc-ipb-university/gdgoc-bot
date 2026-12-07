@@ -77,7 +77,7 @@ export function allowedLinks(siteUrl: string, knowledge: Knowledge, site: SiteDa
   return { hosts, links: new Set(given.map(normalize)), channels: new Set(channels.map((channel) => channel.id)) };
 }
 
-function normalize(link: string): string {
+export function normalize(link: string): string {
   return link.replace(/\/+$/, "");
 }
 

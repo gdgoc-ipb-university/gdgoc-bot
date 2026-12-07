@@ -1,12 +1,13 @@
 import type { ChatProvider } from "../config.ts";
 import type { CommunityFact, NoteMode } from "../store/store.ts";
-import type { SiteEvent, SiteMemberOprec, SiteMemoryMatch, SiteMemorySearch, SiteProgram } from "../site/api.ts";
+import type { SiteEvent, SiteLeague, SiteLeagueCategory, SiteMemberOprec, SiteMemoryMatch, SiteMemorySearch, SiteProgram } from "../site/api.ts";
 import { formatDateTime, formatDays } from "../wib.ts";
 import { MEMBERS_MARK, formatKnowledge, hasMemberSections, type Knowledge } from "./knowledge.ts";
 import type { ImageInput } from "./media.ts";
 import { formatChannels, type PublicChannel } from "./channels.ts";
 import { LIMITS } from "./limits.ts";
-import { MEMORY_TOOL, NOTE_TOOL, REACTIONS, SEARCH_TOOL, TOOL_SPECS, WEB_SUMMARY, type SiteTopic, type ToolResult } from "./tools.ts";
+import { MEMORY_TOOL, NOTE_TOOL, REACTIONS, SEARCH_TOOL, TOOL_SPECS, WEB_SUMMARY, type LeagueTrack, type SiteTopic, type ToolResult } from "./tools.ts";
+import { categoryLines, guideLines, registrationLine, windowState, type LeagueWindow } from "./league.ts";
 
 /** What the model is sent: its instructions, then the conversation, the newest message last. */
 export interface ModelRequest {
@@ -376,6 +377,11 @@ Cara menjawab:
       : "Kalau ditanya soal event, sebutkan beberapa event terdekat dari daftar event di DATA SITUS"
   }, urut dari yang paling dekat, masing-masing dengan tanggalnya (WIB) dan tautannya. Program bukan event: jangan menjawab pertanyaan soal event dengan daftar program. Kalau tidak ada event terjadwal, bilang begitu dan arahkan ke ${siteUrl}/program.${
     sends(provider) ? " Pertanyaan yang tidak butuh data situs, seperti pertanyaan umum, sapaan, atau obrolan biasa, tidak perlu read_site." : ""
+  }${
+    sends(provider)
+      ? `
+- Untuk pertanyaan apa pun soal Tech League, seperti pendaftaran dan gelombangnya, biaya dan pembayaran, syarat peserta dan tim, kategori dan temanya, karya yang dikumpulkan, penilaian, tahap final, template, guidebook, pengunduran diri, hadiah, atau jadwal, panggil read_site tech_league. Tambahkan category (software, uiux, atau business) kalau pertanyaannya soal isi guidebook satu kategori: karya dan formatnya, tema dan kriteria agen AI, kriteria penilaian dan bobotnya, atau tahap final. Kalau kategorinya tidak jelas, baca tanpa category dulu atau tanyakan kategorinya. Jawab dengan isi data itu, boleh diringkas tapi tanpa menambah, mengubah, atau mengarang aturan, angka, dan tanggal, lalu sertakan tautan guidebook PDF kategorinya atau halaman yang paling pas dari data itu. Yang tidak ada di sana, bilang belum tahu dan arahkan ke guidebook atau Bantuan di Dashboard Peserta.`
+      : ""
   }
 - Bisa atau tidaknya jadi member GDGoC IPB sekarang dijawab dari OPREC MEMBER di bawah, bukan dari PENGETAHUAN atau ingatanmu. Pendaftaran tim Tech League terpisah dari oprec member: terbuka untuk siapa pun, member GDGoC IPB atau bukan.
 - Kalau menjawab dari PENGETAHUAN atau DATA SITUS, sertakan tautan sumbernya, ditulis utuh (misalnya ${siteUrl}/program). Pakai hanya tautan yang ada di PENGETAHUAN atau DATA SITUS, jangan membuat tautan sendiri.
@@ -669,7 +675,7 @@ ${oprecLines(oprec, siteUrl)}
 ${
     // With tools, the rest of the site's data is read when a question needs it (#158).
     sends(provider)
-      ? "Daftar program, semua event yang belum selesai, dan jadwal serta pendaftaran tim Tech League tidak dilampirkan di sini: baca dengan read_site saat pertanyaannya butuh itu."
+      ? "Daftar program, semua event yang belum selesai, serta jadwal, pendaftaran, biaya, dan guidebook Tech League tidak dilampirkan di sini: baca dengan read_site saat pertanyaannya butuh itu."
       : `DATA SITUS, program dan event langsung dari situs:\n${fence("data_situs", site ? formatSite(site) : `Data situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke ${siteUrl}/program.`)}`
   }`;
 }
@@ -829,45 +835,60 @@ function eventLines({ programs, events, readAt }: SiteData): string[] {
 }
 
 /**
- * Tech League's team registration (#158): the window gdgoc-web keeps in code (`techLeague.registration`),
- * from 00.00 WIB on its first day to the end of its last, WIB. Fixed here, as on the site: a change
- * there is a release, and this follows it.
+ * Tech League's team registration when the site's guide can't be read (#158, #207): the window gdgoc-web keeps in code
+ * (`techLeague.registration`), from 14.00 WIB on its first day to the end of its last, WIB. The guide's own window wins;
+ * this follows the site's code when it changes.
  */
-export const LEAGUE_TEAMS = { opens: "2026-12-07", closes: "2027-01-06" } as const;
+export const LEAGUE_TEAMS: LeagueWindow = {
+  start: "2026-12-07",
+  end: "2027-01-04",
+  startsAt: Date.parse("2026-12-07T14:00:00+07:00"),
+  endsAt: Date.parse("2027-01-05T00:00:00+07:00"),
+};
 
-/** Whether teams can form or join Tech League at `at`. */
+/** Whether teams can form or join Tech League at `at`, by the bot's own window. */
 export function leagueRegistration(at: number): "upcoming" | "open" | "closed" {
-  const start = (day: string) => Date.parse(`${day}T00:00:00+07:00`);
-  if (at < start(LEAGUE_TEAMS.opens)) return "upcoming";
-  return at < start(LEAGUE_TEAMS.closes) + 86_400_000 ? "open" : "closed";
+  return windowState(LEAGUE_TEAMS, at);
 }
 
-/** Tech League's team registration, then its whole timeline from the site's events, the earliest first. */
-function leagueLines(site: SiteData | undefined, at: number): string[] {
-  const opens = formatDays(LEAGUE_TEAMS.opens, LEAGUE_TEAMS.opens);
-  const closes = formatDays(LEAGUE_TEAMS.closes, LEAGUE_TEAMS.closes);
-  const state = {
-    upcoming: `belum dibuka. Dibuka ${opens} pukul 00.00 WIB dan ditutup akhir ${closes} (23.59 WIB). Sebelum itu tim belum bisa dibentuk dan kode undangan belum bisa dipakai.`,
-    open: `dibuka sekarang, sampai akhir ${closes} (23.59 WIB).`,
-    closed: `sudah ditutup pada ${closes}.`,
-  }[leagueRegistration(at)];
-  const registration = `Pendaftaran tim Tech League: ${state} Terbuka untuk siapa pun, member GDGoC IPB atau bukan, lewat Daftar di halaman Tech League.`;
+/**
+ * What `read_site tech_league` read of Tech League's guide (#207): each undefined when it couldn't be read, as from a
+ * site released before gdgoc-web#674, which answers 404.
+ */
+export interface LeagueRead {
+  guide?: SiteLeague;
+  /** The category asked for, and its guidebook. */
+  category?: { track: LeagueTrack; read?: SiteLeagueCategory };
+}
+
+/**
+ * Tech League: the team registration, then a category's guidebook when one was asked for, or the whole timeline from
+ * the site's events, the earliest first, and the guide.
+ */
+function leagueLines(site: SiteData | undefined, at: number, league: LeagueRead = {}): string[] {
+  const registration = registrationLine(league.guide?.registration ?? LEAGUE_TEAMS, at);
+  if (league.category) {
+    const { track, read } = league.category;
+    if (read) return [registration, ...categoryLines(read)];
+    return [registration, `Guidebook kategori ${track} sedang tidak bisa dibaca dari situs. Bilang terus terang, jangan menebak isinya, dan arahkan ke halaman kategori dan guidebook PDF-nya di PENGETAHUAN bagian Tech League.`];
+  }
+  const guide = league.guide ? guideLines(league.guide, at) : ["Rincian Tech League dari situs (biaya, kategori, guidebook, karya, pengunduran diri, tanya jawab) sedang tidak bisa dibaca. Jangan menebaknya: arahkan ke halaman Tech League dan guidebook di PENGETAHUAN bagian Tech League."];
   const items = (site?.events ?? []).filter((event) => event.program === "tech-league").toSorted((a, b) => a.startsAt - b.startsAt || a.endsAt - b.endsAt);
-  if (!site || items.length === 0) return [registration, "Jadwal lengkapnya sedang tidak bisa dibaca dari situs: pakai bagian Jadwal Tech League di PENGETAHUAN, dan bilang jadwal bisa berubah."];
+  if (!site || items.length === 0) return [registration, "Jadwal lengkapnya sedang tidak bisa dibaca dari situs: jangan menebak tanggalnya, dan arahkan ke halaman jadwal Tech League.", ...guide];
   const page = site.programs.find((program) => program.id === "tech-league")?.url ?? items[0]?.url;
   const lines = items.map((event) => {
     const now = event.endsAt <= at ? "sudah lewat" : happening(event, at);
     return `- ${[`${event.title}${event.phase ? ` (${event.phase})` : ""}`, formatDays(event.start, event.end) + (now ? `, ${now}` : ""), event.note].filter(Boolean).join(" · ")}`;
   });
-  return [registration, `Jadwal Tech League dari situs, dibaca ${formatDateTime(site.readAt)}:`, ...lines, ...(page ? [`Halaman: ${page}`] : [])];
+  return [registration, `Jadwal Tech League dari situs, dibaca ${formatDateTime(site.readAt)}:`, ...lines, ...(page && !league.guide ? [`Halaman: ${page}`] : []), ...guide];
 }
 
 /**
  * What `read_site` gives back (#158): the topic's data, fenced as `<data_situs>`. Without the
  * site, an error that says to tell so; Tech League's registration is known without it.
  */
-export function siteResult(topic: SiteTopic, site: SiteData | undefined, at: number, siteUrl: string): ToolResult {
-  if (topic === "tech_league") return { content: fence("data_situs", leagueLines(site, at).join("\n")) };
+export function siteResult(topic: SiteTopic, site: SiteData | undefined, at: number, siteUrl: string, league?: LeagueRead): ToolResult {
+  if (topic === "tech_league") return { content: fence("data_situs", leagueLines(site, at, league).join("\n")) };
   if (!site) return { content: `Data situs sedang tidak bisa dibaca. Bilang terus terang, lalu arahkan ke ${siteUrl}/program.`, error: true };
   const read = `Dibaca ${formatDateTime(site.readAt)}.`;
   const lines = topic === "programs" ? [read, "Program:", ...programLines(site)] : [read, "Event yang belum selesai, dari yang terdekat:", ...eventLines(site)];
