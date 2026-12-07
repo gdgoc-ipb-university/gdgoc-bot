@@ -28,6 +28,13 @@ export interface SiteApi {
    * `linked: false`. Never cached: the site says `no-store`.
    */
   discordStatus(discordId: string): Promise<SiteDiscordStatusResponse>;
+  /**
+   * Tech League as its pages show it (#207, gdgoc-web#674): windows, fees, categories with their guidebooks and
+   * templates, withdrawal, the FAQ. Built from the site's own files, so a release changes it; cached five minutes.
+   */
+  league(): Promise<SiteLeagueResponse>;
+  /** One category's guidebook text by its slug, such as `ui-ux-design` (#207). */
+  leagueCategory(slug: string): Promise<SiteLeagueCategoryResponse>;
 }
 
 /**
@@ -107,6 +114,57 @@ const discordStatus = object({
   league: nullable(object({ category: oneOf("software", "uiux", "business"), categoryName: string })),
 });
 
+/** WIB days, and the times they open (an opening hour included) and close, as events give theirs. */
+const window = object({ start: day, end: day, startsAt: number, endsAt: number });
+/** A guidebook's page and its download, or null while Program & Development haven't shared it. */
+const guidebook = nullable(object({ url: link, download: nullable(link) }));
+const template = object({ label: string, url: link });
+/** Tech League's guide (gdgoc-web#674): nobody's contact, no team. The timeline is the events'. */
+const league = object({
+  url: link,
+  theme: string,
+  entrants: string,
+  teamSize: object({ min: number, max: number }),
+  /** When teams form, join and register. */
+  registration: window,
+  /** When Karya takes uploads. */
+  submission: window,
+  fees: object({
+    per: string,
+    /** `price` in rupiah per team, null until it's set. */
+    waves: array(object({ key: string, label: string, start: day, end: day, startsAt: number, endsAt: number, price: nullable(number) })),
+    payWithinDays: number,
+  }),
+  categories: array(object({ slug: string, track: string, name: string, summary: string, url: link, guidebook, templates: array(template) })),
+  prizes: array(object({ place: string, prize: string })),
+  withdrawal: object({ rule: string, kinds: array(object({ kind: string, label: string, template: string, url: link })), statement: string, refund: string }),
+  /** The Tanya jawab page's questions, each answer as text with its links in parentheses. */
+  faq: array(object({ topic: string, question: string, text: string })),
+  links: object({ register: link, schedule: link, faq: link, twibbon: link, help: link, files: link, rubric: nullable(link), helpdesk: nullable(link) }),
+});
+/** A stage's judging: its aspects by weight, in percent, in parts where the guidebook splits it. */
+const judging = object({ parts: array(object({ name: nullable(string), items: array(object({ aspect: string, weight: number, detail: nullable(string) })) })), note: nullable(string) });
+/** One category's guidebook, word for word (gdgoc-web#674). */
+const leagueCategory = object({
+  slug: string,
+  track: string,
+  name: string,
+  url: link,
+  summary: string,
+  description: string,
+  background: string,
+  goals: array(string),
+  theme: string,
+  agentHeading: nullable(string),
+  agentRules: array(object({ title: string, text: string })),
+  /** What a team hands in for the preliminary: a file's `rule` is its format and size, a link's `hosts` where it may be. */
+  works: array(object({ label: string, required: boolean, kind: oneOf("file", "link"), rule: nullable(string), hosts: nullable(array(string)), hint: string })),
+  final: string,
+  criteria: object({ preliminary: judging, final: judging, note: nullable(string) }),
+  guidebook,
+  templates: array(template),
+});
+
 const responses = {
   programs: object({ programs: array(program), serverTime: number }),
   events: object({ events: array(event), serverTime: number }),
@@ -117,6 +175,8 @@ const responses = {
   /** `meaning` is false when the site searched by words only, as when Voyage is down. */
   memorySearch: object({ matches: array(memoryMatch), meaning: boolean, serverTime: number }),
   discordStatus: object({ status: discordStatus, serverTime: number }),
+  league: object({ league, serverTime: number }),
+  leagueCategory: object({ category: leagueCategory, serverTime: number }),
 };
 
 export type SiteProgram = Checked<typeof program>;
@@ -134,6 +194,10 @@ export type SiteMemoryMatch = Checked<typeof memoryMatch>;
 export type SiteMemorySearch = Checked<typeof responses.memorySearch>;
 export type SiteDiscordStatus = Checked<typeof discordStatus>;
 export type SiteDiscordStatusResponse = Checked<typeof responses.discordStatus>;
+export type SiteLeague = Checked<typeof league>;
+export type SiteLeagueResponse = Checked<typeof responses.league>;
+export type SiteLeagueCategory = Checked<typeof leagueCategory>;
+export type SiteLeagueCategoryResponse = Checked<typeof responses.leagueCategory>;
 
 /**
  * - `unauthorized`: 401, the key is wrong.
@@ -269,6 +333,11 @@ export function createSiteApi(options: SiteApiOptions): SiteApi {
       /^\d{17,20}$/.test(discordId)
         ? get("discord/status", "", responses.discordStatus, undefined, `/bot/v1/discord/${discordId}/status`)
         : Promise.reject(new RangeError("discordId must be a Discord user id")),
+    league: () => get("league", "", responses.league),
+    leagueCategory: (slug) =>
+      /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)
+        ? get(`league/categories/${slug}`, "", responses.leagueCategory)
+        : Promise.reject(new RangeError("slug must be a category's slug, such as ui-ux-design")),
   };
 }
 
