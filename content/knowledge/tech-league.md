@@ -1,37 +1,25 @@
 <!--
-Written from Tech League's public page on 12 November 2026: Program & Development's timeline of 11 November 2026.
+Rewritten on 7 December 2026 (#207). Tech League's dates, fees, rules, works and guidebook text come from the site, which
+Gogo reads with read_site tech_league (gdgoc-web#674) and which follows every site release. Keep here only what a release
+doesn't change: what Tech League is, its categories, and where its pages and guidebooks are. The guidebook links are
+the PDFs the site serves at /league/guidebook/<slug>.pdf; if Program & Development move them elsewhere, change them here.
 How to form and join a team is in website.md (#150).
-The full rules are in the guidebook, which the page links once it's published; add its link here then.
 -->
 
 ## Tech League
 Sumber: https://league.gdgocipb.com/
 
-Tech League GDGoC IPB 2026/27 adalah kompetisi nasional untuk tim, di tiga kategori: Software Development, UI/UX Design, dan Business Plan. Terbuka untuk tim dari seluruh Indonesia. Pendaftaran tim dibuka 7 Desember 2026 dan ditutup 6 Januari 2027. Aturan lengkap ada di guidebook Tech League, yang ditautkan di halaman Tech League setelah terbit. Biaya pendaftaran Tech League belum dicantumkan di halaman Tech League; untuk info biaya, pantau halaman itu dan Instagram @gdgoc.ipb. Cara daftar dan membentuk tim ada di bagian "Tim Tech League"; pengumpulan karya dibuka di halaman Tech League dan diumumkan di Instagram @gdgoc.ipb.
+Tech League GDGoC IPB 2026/27 adalah kompetisi nasional untuk tim, di tiga kategori: Software Development, UI/UX Design, dan Business Plan. Terbuka untuk siswa dan mahasiswa dari seluruh Indonesia, member GDGoC IPB atau bukan. Program & Development GDGoC IPB menetapkan semua aturan, tanggal, dan biayanya. Jadwal, biaya, syarat, karya yang dikumpulkan, penilaian, dan isi guidebook yang terbaru ada di situs Tech League, bukan di sini.
 
-## Jadwal Tech League 2026/27
-Sumber: https://league.gdgocipb.com/#jadwal
+Halaman:
+- Jadwal: https://league.gdgocipb.com/jadwal
+- Tanya jawab: https://league.gdgocipb.com/faq
+- Daftar: https://league.gdgocipb.com/daftar
+- Kategori: https://league.gdgocipb.com/kategori/software-development, https://league.gdgocipb.com/kategori/ui-ux-design, dan https://league.gdgocipb.com/kategori/business-plan
 
-Registrasi:
-- 7–9 Desember 2026: registrasi gelombang awal
-- 10 Desember 2026 – 4 Januari 2027: registrasi reguler
-- 5–6 Januari 2027: perpanjangan registrasi
+Guidebook tiap kategori (PDF), berisi aturan lengkapnya:
+- Software Development: https://league.gdgocipb.com/league/guidebook/software-development.pdf
+- UI/UX Design: https://league.gdgocipb.com/league/guidebook/ui-ux-design.pdf
+- Business Plan: https://league.gdgocipb.com/league/guidebook/business-plan.pdf
 
-Karya:
-- 7 Desember 2026 – 6 Januari 2027: pengerjaan karya
-- 6 Januari 2027: batas pengumpulan karya dan poster
-
-Seleksi:
-- 7–12 Januari 2027: seleksi preliminary, tiga cabang dinilai bersamaan
-- 13 Januari 2027: pengumuman finalis, lima finalis tiap cabang
-- 13–20 Januari 2027: voting juara favorit, lewat poster lima finalis tiap cabang
-
-Final:
-- 14 Januari 2027: Technical Meeting finalis
-- 14–16 Januari 2027: persiapan presentasi final
-- 16 Januari 2027: batas pitch deck
-- Minggu, 17 Januari 2027: final daring, tiga cabang bersamaan
-- 20 Januari 2027: pengumuman hasil akhir
-- Sabtu, 30 Januari 2027: awarding luring, tempatnya diumumkan kemudian
-
-Jadwal dapat berubah. Perubahan diumumkan di Instagram GDGoC IPB dan di halaman Tech League.
+Pertanyaan peserta yang tidak terjawab di sana: menu Bantuan di Dashboard Peserta (https://league.gdgocipb.com/peserta/bantuan), atau narahubung kategorinya, yang tercantum di halaman kategori dan di guidebook.

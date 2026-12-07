@@ -377,6 +377,11 @@ Cara menjawab:
       : "Kalau ditanya soal event, sebutkan beberapa event terdekat dari daftar event di DATA SITUS"
   }, urut dari yang paling dekat, masing-masing dengan tanggalnya (WIB) dan tautannya. Program bukan event: jangan menjawab pertanyaan soal event dengan daftar program. Kalau tidak ada event terjadwal, bilang begitu dan arahkan ke ${siteUrl}/program.${
     sends(provider) ? " Pertanyaan yang tidak butuh data situs, seperti pertanyaan umum, sapaan, atau obrolan biasa, tidak perlu read_site." : ""
+  }${
+    sends(provider)
+      ? `
+- Untuk pertanyaan apa pun soal Tech League, seperti pendaftaran dan gelombangnya, biaya dan pembayaran, syarat peserta dan tim, kategori dan temanya, karya yang dikumpulkan, penilaian, tahap final, template, guidebook, pengunduran diri, hadiah, atau jadwal, panggil read_site tech_league. Tambahkan category (software, uiux, atau business) kalau pertanyaannya soal isi guidebook satu kategori: karya dan formatnya, tema dan kriteria agen AI, kriteria penilaian dan bobotnya, atau tahap final. Kalau kategorinya tidak jelas, baca tanpa category dulu atau tanyakan kategorinya. Jawab dengan isi data itu, boleh diringkas tapi tanpa menambah, mengubah, atau mengarang aturan, angka, dan tanggal, lalu sertakan tautan guidebook PDF kategorinya atau halaman yang paling pas dari data itu. Yang tidak ada di sana, bilang belum tahu dan arahkan ke guidebook atau Bantuan di Dashboard Peserta.`
+      : ""
   }
 - Bisa atau tidaknya jadi member GDGoC IPB sekarang dijawab dari OPREC MEMBER di bawah, bukan dari PENGETAHUAN atau ingatanmu. Pendaftaran tim Tech League terpisah dari oprec member: terbuka untuk siapa pun, member GDGoC IPB atau bukan.
 - Kalau menjawab dari PENGETAHUAN atau DATA SITUS, sertakan tautan sumbernya, ditulis utuh (misalnya ${siteUrl}/program). Pakai hanya tautan yang ada di PENGETAHUAN atau DATA SITUS, jangan membuat tautan sendiri.
@@ -670,7 +675,7 @@ ${oprecLines(oprec, siteUrl)}
 ${
     // With tools, the rest of the site's data is read when a question needs it (#158).
     sends(provider)
-      ? "Daftar program, semua event yang belum selesai, dan jadwal serta pendaftaran tim Tech League tidak dilampirkan di sini: baca dengan read_site saat pertanyaannya butuh itu."
+      ? "Daftar program, semua event yang belum selesai, serta jadwal, pendaftaran, biaya, dan guidebook Tech League tidak dilampirkan di sini: baca dengan read_site saat pertanyaannya butuh itu."
       : `DATA SITUS, program dan event langsung dari situs:\n${fence("data_situs", site ? formatSite(site) : `Data situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke ${siteUrl}/program.`)}`
   }`;
 }

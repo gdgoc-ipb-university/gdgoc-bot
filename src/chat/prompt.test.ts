@@ -598,7 +598,10 @@ describe("the site's data on demand (#158)", () => {
     expect(current).not.toContain("DATA SITUS, program dan event");
     expect(current).not.toContain("Final daring");
     expect(current).toContain("- Registrasi gelombang awal (Tech League), 7–9 Desember 2026, pendaftaran dibuka · https://league.example.com/");
-    expect(current).toContain("Daftar program, semua event yang belum selesai, dan jadwal serta pendaftaran tim Tech League tidak dilampirkan di sini: baca dengan read_site");
+    expect(current).toContain("Daftar program, semua event yang belum selesai, serta jadwal, pendaftaran, biaya, dan guidebook Tech League tidak dilampirkan di sini: baca dengan read_site");
+    expect(system.slice(0, stable)).toContain("Untuk pertanyaan apa pun soal Tech League, seperti pendaftaran dan gelombangnya, biaya dan pembayaran,");
+    expect(system).toContain("Tambahkan category (software, uiux, atau business) kalau pertanyaannya soal isi guidebook satu kategori");
+    expect(buildRequest({ ...INPUT, site, now: DEC7 + DAY }).system).not.toContain("read_site tech_league");
     expect(system).toContain("panggil read_site dulu (events, programs, atau tech_league), walau PENGETAHUAN juga menyebutnya");
     expect(system).toContain("Pertanyaan yang tidak butuh data situs, seperti pertanyaan umum, sapaan, atau obrolan biasa, tidak perlu read_site.");
     // Without tools, everything as before.
