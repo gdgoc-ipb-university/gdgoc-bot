@@ -20,3 +20,9 @@ export interface Command {
   /** Buttons and modals whose custom id starts with `<command name>:` come here. */
   handleComponent?(interaction: ComponentInteraction, context: CommandContext): Promise<void>;
 }
+
+/** Buttons and modals on a message no command sent, such as a synced post's, whose custom id starts with `<name>:`. */
+export interface ComponentHandler {
+  name: string;
+  handleComponent(interaction: ComponentInteraction, context: CommandContext): Promise<void>;
+}

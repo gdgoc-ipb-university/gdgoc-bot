@@ -14,6 +14,7 @@ import { registerCommands, type Registrar } from "./register.ts";
 import { startReminders, type Reminders } from "./remind/schedule.ts";
 import { createSiteApi, type SiteApi } from "./site/api.ts";
 import { openStore, type Store } from "./store/store.ts";
+import { createVerifyButton } from "./verify/status.ts";
 
 export interface BotOptions {
   config: Config;
@@ -133,7 +134,8 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   client.on(Events.Warn, (detail) => log.warn("discord.js warning", { detail }));
   client.on(Events.Error, (error) => log.error("discord.js error", { error }));
 
-  const handle = createInteractionHandler(commands, log);
+  // "Cek status" under the #verifikasi post, which no command sent.
+  const handle = createInteractionHandler(commands, log, [createVerifyButton({ siteApi })]);
   client.on(Events.InteractionCreate, (interaction) => void handle(interaction));
 
   try {

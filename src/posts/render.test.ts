@@ -6,7 +6,11 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { COLORS, LIMITS, PostError, readPost, renderPost } from "./render.ts";
 
-const references = { channel: { general: "111111111111111111" }, role: { staff: "222222222222222222" } };
+const references = {
+  channel: { general: "111111111111111111" },
+  role: { staff: "222222222222222222" },
+  action: { check: "verifikasi:status" },
+};
 const post = (colors: string, body: string) => `---\nbanner: banner.png\ncolors: ${colors}\n---\n\n${body}`;
 const sections = (count: number, length = 1) =>
   Array.from({ length: count }, (_, i) => `## Section ${String(i + 1)}\n${"x".repeat(length)}`).join("\n\n");
@@ -24,7 +28,35 @@ describe("renderPost", () => {
           { title: "Short", color: 0xea4335 },
         ],
       ],
+      buttons: [],
     });
+  });
+
+  it("turns each button line into a link or a button the bot answers, in order", () => {
+    const markdown =
+      "---\nbanner: banner.png\nbutton: Profil | https://www.example.com/dashboard/profil\ncolors: blue\nbutton: Cek status | {action:check}\n---\n\n## Hi\n";
+    expect(renderPost(markdown, references).buttons).toEqual([
+      { type: 2, style: 5, label: "Profil", url: "https://www.example.com/dashboard/profil" },
+      { type: 2, style: 1, label: "Cek status", custom_id: "verifikasi:status" },
+    ]);
+  });
+
+  const withButtons = (...lines: string[]) =>
+    `---\nbanner: banner.png\ncolors: blue\n${lines.map((line) => `button: ${line}\n`).join("")}---\n\n## Hi\n`;
+
+  it.each([
+    ["a button without a target", withButtons("Profil"), 'its button "Profil" isn\'t "<label> | <link or {action:<key>}>"'],
+    ["a button with two targets", withButtons("A | https://a.example | https://b.example"), "isn't \"<label> | "],
+    ["a button without a label", withButtons(" | https://a.example"), "isn't \"<label> | "],
+    ["a link that isn't https", withButtons("A | http://a.example"), 'the button "A" doesn\'t link to an https URL'],
+    ["a link that isn't a URL", withButtons("A | /dashboard"), 'the button "A" doesn\'t link to an https URL'],
+    ["an unknown action", withButtons("A | {action:nope}"), "unknown button action: {action:nope}"],
+    ["a label over 80 characters", withButtons(`${"l".repeat(81)} | https://a.example`), "is over 80 characters"],
+    ["six buttons", withButtons(...Array.from({ length: 6 }, () => "A | https://a.example")), "it has 6 buttons; a message holds 5"],
+  ])("refuses %s", (_, markdown, message) => {
+    const render = () => renderPost(markdown, references);
+    expect(render).toThrow(PostError);
+    expect(render).toThrow(message);
   });
 
   it("keeps a fenced code block whole in its card, even a ## line inside it", () => {
@@ -51,6 +83,7 @@ describe("renderPost", () => {
     ["a color short", post("blue", sections(2)), "its front matter lists 1 colors for 2 sections"],
     ["no front matter", sections(1), "it doesn't start with front matter"],
     ["an unknown field", `---\nbanner: banner.png\ncolor: blue\n---\n${sections(1)}`, 'front matter line "color: blue"'],
+    ["an action outside a button", post("blue", "## Hi\n{action:check}"), "unknown placeholders: {action:check}"],
     ["a banner outside the folder", `---\nbanner: ../secret.png\ncolors: blue\n---\n${sections(1)}`, 'banner "../secret.png"'],
     ["text outside a section", post("blue", `Hi\n\n${sections(1)}`), "text before its first ## heading"],
     ["no sections", post("", "\n"), "it has no ## sections"],
@@ -116,7 +149,7 @@ describe("readPost", () => {
 });
 
 describe("the post files", () => {
-  it.each(["rules", "welcome", "perkenalan"])("%s renders into one message, every card with its color", async (name) => {
+  it.each(["rules", "welcome", "perkenalan", "verifikasi"])("%s renders into one message, every card with its color", async (name) => {
     const { messages, banner } = await readPost(name);
     const [embeds = [], ...rest] = messages;
     expect(rest).toEqual([]);
@@ -137,6 +170,25 @@ describe("the post files", () => {
     const block = /^```\n([^`]*)\n```\n/.exec(template?.description ?? "")?.[1];
     expect(block).toMatch(/^Nama:\n[^]*\nFun fact tentang aku:$/);
     expect(block?.split("\n")).toHaveLength(9);
+  });
+
+  it("verifikasi links both pages, checks the status, and names every role the site gives", async () => {
+    const { messages, buttons } = await readPost("verifikasi");
+    expect(buttons).toEqual([
+      { type: 2, style: 5, label: "Profil member", url: "https://www.gdgocipb.com/dashboard/profil" },
+      { type: 2, style: 5, label: "Dashboard Peserta", url: "https://league.gdgocipb.com/peserta" },
+      { type: 2, style: 1, label: "Cek status", custom_id: "verifikasi:status" },
+    ]);
+    const text = JSON.stringify(messages);
+    for (const role of ["1579309925639913643", "1570610827721973821", "1579310192120692766", "1579310297800507442", "1579310354121359553"]) {
+      expect(text).toContain(`<@&${role}>`);
+    }
+    expect(text).toContain("https://www.gdgocipb.com/privasi");
+    expect(messages[0]?.[1]?.title).toBe("✅ Hubungkan Discord-mu, role-mu datang sendiri");
+  });
+
+  it("the other posts have no buttons", async () => {
+    for (const name of ["rules", "welcome", "perkenalan"]) expect((await readPost(name)).buttons).toEqual([]);
   });
 
   it("welcome carries the Discord flag task's flag exactly, in a code span to copy", async () => {
