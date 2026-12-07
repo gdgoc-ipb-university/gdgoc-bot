@@ -40,15 +40,16 @@ describe("the repository's knowledge", () => {
   it("keeps each program's fee with that program", async () => {
     const sections = new Map((await readKnowledge()).sections.map((section) => [section.title, section.text]));
     expect(sections.get("Pertanyaan umum soal bergabung")).toContain("Jawaban ini hanya untuk keanggotaan dan Catalyst, bukan untuk Tech League");
-    expect(sections.get("Tech League")).toContain("Biaya pendaftaran Tech League belum dicantumkan");
+    // Tech League's fees, dates and rules are the site's, read with read_site (#207): none of them here.
+    expect(sections.get("Tech League")).not.toMatch(/Rp ?\d|\d+ (?:Desember|Januari)/);
+    expect(sections.get("Tech League")).toContain("https://league.gdgocipb.com/league/guidebook/ui-ux-design.pdf");
     expect(sections.get("Tugas dan tugas flag")).toContain("https://www.gdgocipb.com/dashboard/tugas");
   });
 
-  it("covers the programs, Tech League's timeline and the FAQ on /bergabung", async () => {
+  it("covers the programs, Tech League and the FAQ on /bergabung, but not Tech League's timeline, which is the site's (#207)", async () => {
     const titles = (await readKnowledge()).sections.map((section) => section.title);
-    expect(titles).toEqual(
-      expect.arrayContaining(["Program GDGoC IPB", "Pertanyaan umum soal bergabung", "Tech League", "Jadwal Tech League 2026/27"]),
-    );
+    expect(titles).toEqual(expect.arrayContaining(["Program GDGoC IPB", "Pertanyaan umum soal bergabung", "Tech League"]));
+    expect(titles).not.toContain("Jadwal Tech League 2026/27");
   });
 });
 
@@ -61,7 +62,8 @@ describe("the website's how-to (#150)", () => {
     for (const title of everyone) expect(sections.get(title)?.summary, title).toBeUndefined();
     // Only these are for members: the rest of the knowledge is public.
     expect([...sections.values()].filter((section) => section.summary).map((section) => section.title)).toEqual(memberOnly);
-    expect(sections.get("Tim Tech League")?.text).toContain("7 Desember 2026 pukul 00.00 WIB sampai akhir 6 Januari 2027");
+    expect(sections.get("Tim Tech League")?.text).toContain("tanggalnya ada di jadwal Tech League di situs");
+    expect(sections.get("Tim Tech League")?.text).toContain("tidak harus member GDGoC IPB");
     expect(sections.get("Menghubungkan Discord")?.text).toContain("role Member");
     expect(sections.get("Privasi dan syarat penggunaan")?.text).toContain("https://www.gdgocipb.com/ketentuan");
   });
