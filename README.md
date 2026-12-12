@@ -400,4 +400,4 @@ The bot runs on Mitya, the chapter's production host, as systemd user units of `
 
 ## Contributing
 
-Every change starts from an issue and lands through a squash-merged pull request; see [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md). GitHub enforces none of the merge rules in this private repository, so read "What GitHub does not enforce here" before your first merge. Decisions are recorded in [`docs/decisions/`](docs/decisions/README.md).
+Every change starts from an issue and lands through a squash-merged pull request; see [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md). The repository is public ([ADR 0029](docs/decisions/0029-the-repository-is-public.md)), and GitHub enforces none of its merge rules yet, so read "What GitHub does not enforce here" before your first merge. Decisions are recorded in [`docs/decisions/`](docs/decisions/README.md).

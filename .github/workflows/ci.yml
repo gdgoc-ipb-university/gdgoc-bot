@@ -16,8 +16,9 @@ jobs:
   check:
     # Keep this name: the guide and release checks refer to it, and it matches gdgoc-web's check.
     name: Lint, typecheck and test
-    # The repository variable CI_RUNNER picks the runner: "evergarden" for the self-hosted
-    # runner on the production host, or unset for GitHub's. See "Where CI runs" in docs/CONTRIBUTING.md.
+    # The repository variable CI_RUNNER picks the runner: unset for GitHub's, as while the repository
+    # is public (ADR 0029), or "evergarden" for the self-hosted group, which takes private repositories
+    # only. See "Where CI runs" in docs/CONTRIBUTING.md.
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:

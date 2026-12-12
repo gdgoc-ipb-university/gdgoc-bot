@@ -1,27 +1,27 @@
 # Contributing
 
-How a change moves from an issue to the bot in the chapter server. This is gdgoc-web's contribution SOP (its `docs/CONTRIBUTING.md`, from gdgoc-ipb-university/gdgoc-web#124), adapted to a private repository whose only deployment is the bot on Mitya, the chapter's production host (#8, #51, #146).
+How a change moves from an issue to the bot in the chapter server. This is gdgoc-web's contribution SOP (its `docs/CONTRIBUTING.md`, from gdgoc-ipb-university/gdgoc-web#124), adapted to a public repository ([ADR 0029](decisions/0029-the-repository-is-public.md)) whose only deployment is the bot on Mitya, the chapter's production host (#8, #51, #146).
 
 The [project board](https://github.com/orgs/gdgoc-ipb-university/projects/1) readme holds the working agreements. Where it already states a rule, this guide quotes it in one line and links the board; the board wins if the two ever disagree.
 
 ## What GitHub does not enforce here
 
-The organization is on GitHub's free plan, which gives private repositories no rulesets and no branch protection ([ADR 0001](decisions/0001-private-repository.md)). Every merge rule in this guide is one people follow; GitHub checks none of them:
+The repository has no rulesets or branch protection yet. It is public, and GitHub Free enforces rulesets on public repositories, so they are an option for the maintainer ([ADR 0029](decisions/0029-the-repository-is-public.md)); until they exist, every merge rule in this guide is one people follow, and GitHub checks none of them:
 
 - **`main` takes squash merges only** ([ADR 0002](decisions/0002-squash-only-merges.md)). The repository allows merge commits too, because release pull requests need them, so GitHub also offers "Create a merge commit" on pull requests to `main`. Pick **Squash and merge**.
 - **`release` takes merge commits only**, and only from the release pull request ([ADR 0004](decisions/0004-bot-runs-release-on-the-staging-vm.md)). Pick **Create a merge commit**: a squash would leave `release` with a commit `main` doesn't have.
 - **CI must pass.** "Lint, typecheck and test" must pass on the pull request's own head commit before it merges. GitHub shows the result but does not disable the merge button.
 - **Never push to `main` or `release`**, force-push them or delete them. GitHub allows all three to anyone with write access.
 
-The repository settings do what they can: rebase merging is off, and merged branches are deleted. If the organization moves to a paid plan, turn these rules into rulesets like gdgoc-web's "Protect main" and "Protect release", and update this section.
+The repository settings do what they can: rebase merging is off, merged branches are deleted, secret scanning and push protection are on, workflows get a read-only token by default, and a first-time contributor's fork waits for approval before its workflows run. When rulesets like gdgoc-web's "Protect main" and "Protect release" are added, update this section. No workflow may use `pull_request_target`: it would run a fork's code with this repository's token.
 
 ### Where CI runs
 
-The free plan also limits Actions to 2,000 minutes a month across the organization's private repositories. CI can run on the organization's self-hosted runner on Evergarden, whose minutes are not counted: `ci.yml` runs on `${{ vars.CI_RUNNER || 'ubuntu-latest' }}`, so the repository variable `CI_RUNNER` set to `evergarden` sends CI there, and deleting it (`gh variable delete CI_RUNNER --repo gdgoc-ipb-university/gdgoc-bot`) sends it back to GitHub's runners, for example while Evergarden is busy or down. gdgoc-web has its own `CI_RUNNER`: GitHub Free does not pass organization variables to private repositories. The runner shares the host with development sessions and other projects, though no longer with the bot and the website (they moved to Mitya on 26 November 2026), so it is capped below them and sandboxed away from them; its setup, limits and removal are in gdgoc-web's [`deploy/ci-runner/`](https://github.com/gdgoc-ipb-university/gdgoc-web/tree/main/deploy/ci-runner) (gdgoc-web#422). A job there cannot reach the host's local services, Docker or private networks, and a test that opens a server should listen on port 0, as the health tests do. The Release workflow stays on `ubuntu-latest`: it holds a write token and runs about a dozen times a month.
+CI runs on GitHub's runners (`ubuntu-latest`), which are free for public repositories ([ADR 0029](decisions/0029-the-repository-is-public.md)). `ci.yml` runs on `${{ vars.CI_RUNNER || 'ubuntu-latest' }}`, and the repository variable `CI_RUNNER` is unset. The organization's self-hosted runner on Evergarden, in the runner group `ci`, doesn't take public repositories: set `CI_RUNNER` to `evergarden` again (`gh variable set CI_RUNNER --body evergarden --repo gdgoc-ipb-university/gdgoc-bot`) only if this repository goes private again, where Actions minutes count against the organization's 2,000 a month. gdgoc-web has its own `CI_RUNNER`: GitHub Free does not pass organization variables to private repositories. That runner shares the host with development sessions and other projects, though no longer with the bot and the website (they moved to Mitya on 26 November 2026), so it is capped below them and sandboxed away from them; its setup, limits and removal are in gdgoc-web's [`deploy/ci-runner/`](https://github.com/gdgoc-ipb-university/gdgoc-web/tree/main/deploy/ci-runner) (gdgoc-web#422). A job there cannot reach the host's local services, Docker or private networks, and a test that opens a server should listen on port 0, as the health tests do. The Release workflow stays on `ubuntu-latest`: it holds a write token and runs about a dozen times a month.
 
 ## How work starts
 
-1. **Issue first.** Every change answers to an issue, opened from the bug, feature or task form. The repository is private, but the whole organization reads it: no member names, Discord usernames or ids, message contents, roster names, probation details or partner terms in issues.
+1. **Issue first.** Every change answers to an issue, opened from the bug, feature or task form. The repository is public, so anyone reads it: no member names, Discord usernames or ids, message contents, roster names, probation details or partner terms in issues.
 2. **Approach comment.** Before writing code, post a short comment on the issue: what you will change, where, and anything that needs a decision. Two or three sentences are enough. If the plan needs the Lead or BoD, add the `needs-decision` label and wait.
 3. **Board card.** The board does not add this repository's issues on its own, so add the card by hand: open the issue's **Projects** box and pick the board. Every E12 sub-issue (#1) gets one. Then set Priority, Size and Area, and move it to In progress when you start: "In progress: Being worked on. Limit 3" ([board](https://github.com/orgs/gdgoc-ipb-university/projects/1)). An XL item is split into sub-issues before anyone starts it.
 
@@ -66,7 +66,7 @@ To see a change in Discord before it merges, create your own application in the 
 
 Screenshots, recordings, log excerpts and other evidence for a pull request go on one shared branch, `docs/pr-evidence`, under `issue-<N>/<slug>/`. Discord screenshots come from a test server, or have names and avatars cropped out; log excerpts never contain message text.
 
-- **Embed** each image in the pull request body by its blob URL with `?raw=true`: `https://github.com/gdgoc-ipb-university/gdgoc-bot/blob/docs/pr-evidence/issue-<N>/<slug>/<file>.png?raw=true`. The repository is private, so a `raw.githubusercontent.com` link, as gdgoc-web uses, does not load; the blob link loads for anyone signed in with access to this repository.
+- **Embed** each image in the pull request body by its blob URL with `?raw=true`: `https://github.com/gdgoc-ipb-university/gdgoc-bot/blob/docs/pr-evidence/issue-<N>/<slug>/<file>.png?raw=true`. The repository is public, so the blob link loads for anyone; keep it rather than a `raw.githubusercontent.com` link, so the evidence of earlier pull requests reads the same way.
 - **Index.** Add a row for the folder to the index table in that branch's README.
 - **One branch.** Never create a per-PR evidence branch. `docs/pr-evidence` is never merged and never force-pushed.
 

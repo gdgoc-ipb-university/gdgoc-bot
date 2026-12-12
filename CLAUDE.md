@@ -15,7 +15,7 @@ The full rules are in `docs/CONTRIBUTING.md`; these are the ones to check every 
 - Commit per logical step on a `yorha/<kebab-name>` branch, with `pnpm check` and `pnpm test` green before each commit.
 - Keep a pull request under about 500 changed lines, or split it into a stack of pull requests.
 - Put screenshots and other evidence on the `docs/pr-evidence` branch under `issue-<N>/<slug>/`, never on a new branch; never force-push or merge `docs/pr-evidence`. See "Evidence" in `docs/CONTRIBUTING.md`.
-- GitHub enforces none of the merge rules in this private repository. Merge to `main` with "Squash and merge" only, and only after "Lint, typecheck and test" passes on the pull request's head commit.
+- The repository is public ([ADR 0029](docs/decisions/0029-the-repository-is-public.md)): issues, pull requests, evidence and commits are readable by anyone. GitHub enforces none of its merge rules yet. Merge to `main` with "Squash and merge" only, and only after "Lint, typecheck and test" passes on the pull request's head commit.
 
 # Releases and the bot
 
