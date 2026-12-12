@@ -61,7 +61,8 @@ export function authorizeUrl(attempt: Attempt, { hostId, idTokenHint, loginHint,
     code_challenge: createHash("sha256").update(attempt.verifier).digest("base64url"),
     ...(consent ? { prompt: "consent" } : {}),
   });
-  return `${AUTHORIZE_URL}?${query.toString()}`;
+  // Spaces as %20, as each value is URL-encoded; a literal + is already %2B.
+  return `${AUTHORIZE_URL}?${query.toString().replace(/\+/g, "%20")}`;
 }
 
 /** The callback's code and the client id to exchange it with, once its state matches this attempt. */
