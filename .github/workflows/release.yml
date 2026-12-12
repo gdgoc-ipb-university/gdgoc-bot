@@ -71,7 +71,7 @@ jobs:
             echo "## Checklist"
             echo
             echo "- [ ] Deployment prerequisites of the shipped pull requests done: variables in the VM's environment file, Discord developer portal changes, files under \`deploy/\` reinstalled"
-            echo "- [ ] Merge with a merge commit, not squash (GitHub does not enforce it here)"
+            echo "- [ ] Merge with a merge commit, the only method the \"Protect release\" ruleset allows"
             echo "- [ ] After release: the VM picked it up, the bot is online, and the shipped changes work in the chapter server"
           } >"$RUNNER_TEMP/body.md"
 

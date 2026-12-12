@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        This repository is private, but the whole organization can read its issues. Keep roster names, probation details and partner terms out; link the Linear issue for that context.
+        This repository is public: anyone can read its issues. Keep roster names, probation details and partner terms out; link the Linear issue for that context.
   - type: textarea
     id: problem
     attributes:
