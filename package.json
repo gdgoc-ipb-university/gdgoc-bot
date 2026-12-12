@@ -14,7 +14,8 @@
     "typecheck": "tsc --noEmit",
     "check": "pnpm lint && pnpm typecheck",
     "test": "vitest run",
-    "eval:chat": "node --env-file-if-exists=.env scripts/eval-chat.ts"
+    "eval:chat": "node --env-file-if-exists=.env scripts/eval-chat.ts",
+    "chatgpt-auth": "node --env-file-if-exists=.env scripts/chatgpt-auth.ts"
   },
   "packageManager": "pnpm@11.22.0",
   "dependencies": {

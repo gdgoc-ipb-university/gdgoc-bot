@@ -42,6 +42,7 @@ Every credential on the chapter's hosts lives under `~/credentials/<project>/` o
 | `env` | The environment file, with the bot token and the other keys, the chat's provider key included | `~/.config/gdgoc-bot/env`, a symlink to it, which `gdgoc-bot.service` and `update.sh` read |
 | `deploy-key` | The read-only deploy key, titled after its host on GitHub (Mitya still uses Evergarden's; see [1. Deploy key](#1-deploy-key)) | The checkout's `core.sshCommand` |
 | `heartbeat` | The Uptime Kuma push URL | `gdgoc-bot-heartbeat.service` (see [6. Heartbeat](#6-heartbeat)) |
+| `chatgpt-auth.json`, `chatgpt-host-id` | With `CHAT_PROVIDER=chatgpt`: the ChatGPT plan's sign-in, which the bot refreshes, and this host's id for it; the lock `chatgpt-auth.json.lock` comes and goes beside them | The bot and `pnpm chatgpt-auth` (see [Chat on the ChatGPT plan](#chat-on-the-chatgpt-plan)) |
 
 Each host gets its own deploy key. Copy `env` and `heartbeat` only host to host, over SSH: never through a chat, an issue or a clipboard.
 
@@ -209,6 +210,59 @@ A healthy push logs nothing of its own, and the monitor turns green. A `down` pu
 - **Checking the chat against its model.** The keys are only here, so `pnpm eval:chat` runs here: `cd ~/gdgoc-bot && node --env-file=$HOME/.config/gdgoc-bot/env scripts/eval-chat.ts`, with Node 24 on `PATH`, against the provider in `CHAT_PROVIDER`; with Anthropic, a full run of about 45 answers and 21 triage requests cost about 1.4 US cents on Haiku and should stay under a dollar on Sonnet 5.5 at `auto`, and prints the tokens, the time (mean, median and p90, per request and per case) and the cost. To compare OpenRouter's free models one by one, add `--model baidu/ernie-5.5-flash-preview:free` (with `CHAT_PROVIDER=openrouter` in front of the command if the file doesn't set it yet). It sends about 45 requests (`pnpm eval:chat follow-` about 12, for messages without a mention) from the same free quota as the bot, so under OpenRouter's 50 a day, which the bot shares, compare models with `core` (11 requests) or `follow-` (about 12) one model at a time until the account has bought 10 credits; it prints the free requests left today first, and prints the answers to its fixed questions, never a member's message. For a branch that isn't released yet, run it from a separate clone rather than in `~/gdgoc-bot`, which only the updater writes.
 - **Who sent what.** Every `/umumkan` send logs `announcement sent` with the sender's id, the channel id and the message link: `journalctl --user -u gdgoc-bot -o cat | grep 'announcement sent'`.
 - **Commands missing in Discord.** If the bot's log says `could not register slash commands` with `Missing Access`, the bot was added without the `applications.commands` scope. Open `https://discord.com/oauth2/authorize?client_id=<application id>&scope=bot+applications.commands` and pick the chapter server again.
+
+## Chat on the ChatGPT plan
+
+With `CHAT_PROVIDER=chatgpt` the chat answers on Aldio's ChatGPT plan through OpenAI's Sign in with ChatGPT ([ADR 0028](decisions/0028-chat-on-the-chatgpt-plan.md), #211). The sign-in needs a browser, which Mitya doesn't have, so it runs on Aldio's Mac and its credential file is imported on Mitya, as OpenAI's [self-hosted VM guide](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms) describes. Mitya keeps its own host id and refreshes the tokens from then on. No command prints a token; never paste the file anywhere but over SSH.
+
+Before starting: a release with #211's stack is on Mitya, and the Mac has a checkout of this repository at `main` with Node 24 and `pnpm install` done. Below, `mitya` stands for however you SSH to Mitya as `arisu`. On Mitya, the commands run as `arisu` in `~/gdgoc-bot`, with Node 24 on `PATH`: `export PATH=$HOME/.nvm/versions/node/v24.20.0/bin:$PATH`.
+
+1. **Mitya, its own host id**, once for the host's life:
+
+   ```sh
+   cd ~/gdgoc-bot && pnpm chatgpt-auth host-id
+   ```
+
+2. **Mac, sign in** with the account whose plan Gogo uses. The first sign-in registers the app as "Gogo" and asks to allow plan usage; allow it. The Mac gets its own host id on the way.
+
+   ```sh
+   cd <the checkout> && pnpm chatgpt-auth login
+   ```
+
+   The browser opens (or open the printed address); the listener waits on `127.0.0.1:1455`. It ends with `ChatGPT plan usage is allowed`. If it says plan usage isn't allowed, the IPB workspace may not let apps use the plan: a workspace admin has to allow it, or, after declining by mistake, `pnpm chatgpt-auth login --consent`. Stop there; Gemini stays on.
+
+3. **Mac, check it and pick the model.** `pnpm chatgpt-auth models` lists the account's models; `pnpm chatgpt-auth check --model <slug>` sends one small response through to `response.completed`. A plan that is out of usage or not allowed says so here. Choose a model that reads images.
+
+4. **Mac to Mitya, the file**, over SSH into the 0700 credentials folder, then delete the Mac's copy: two copies of a rotating refresh token break each other, and Mitya owns it now. Don't `logout` on the Mac: it would revoke Mitya's session too.
+
+   ```sh
+   scp ~/credentials/gdgoc-bot/chatgpt-auth.json mitya:credentials/gdgoc-bot/chatgpt-auth.import.json
+   rm ~/credentials/gdgoc-bot/chatgpt-auth.json
+   ```
+
+5. **Mitya, import and check.** `import` writes `chatgpt-auth.json` with Mitya's host id and deletes the copy; `status` shows the account, `Plan usage: allowed` and Mitya's host id, never a token.
+
+   ```sh
+   pnpm chatgpt-auth import ~/credentials/gdgoc-bot/chatgpt-auth.import.json
+   pnpm chatgpt-auth status
+   pnpm chatgpt-auth check --model <slug>
+   ```
+
+6. **Mitya, the environment file.** Change `CHAT_PROVIDER` and add the model, leaving the Gemini and Anthropic lines in place for a rollback:
+
+   ```sh
+   CHAT_PROVIDER=chatgpt
+   CHATGPT_MODEL=<slug>
+   ```
+
+   Leave out `CHATGPT_AUTH_FILE` (the default is the file above), `CHAT_THINKING_LEVEL` (`low`, sent as reasoning effort) and the daily limits (300 answers, 30 per person, 300 triage, 12 digests, 30 chime-ins, counted per WIB day; ADR 0028). Keep `INCIDENT_WEBHOOK_URL`: the plan limit, plan use not enabled and a sign-in OpenAI no longer accepts are posted there.
+
+7. **Restart and watch:** `systemctl --user restart gdgoc-bot`, then `journalctl --user -u gdgoc-bot -o cat | grep 'chat on'` shows `"provider":"chatgpt"` and the model. Ask Gogo something in `#bot-testing`. `/status` shows ChatGPT and the day's requests; [ChatGPT Settings → Usage](https://chatgpt.com/settings/usage) shows what Gogo spends of the plan.
+
+- **Rollback:** `CHAT_PROVIDER=gemini` (or `anthropic` with a working key) in the environment file, then `systemctl --user restart gdgoc-bot`. The sign-in can stay for later.
+- **Signing in again**, after an incident post about the sign-in or `status` saying signed out: repeat steps 2 to 5. To keep the same registration, pass its client id, from `pnpm chatgpt-auth status` on Mitya: `pnpm chatgpt-auth login --client-id <id>`. A refresh token lasts 30 days from the last refresh, and the bot refreshes hourly while it runs, so this is rare.
+- **Signing out for good:** `pnpm chatgpt-auth logout` on Mitya revokes the session at OpenAI and clears the tokens, then switch the provider back. If it says the revocation wasn't confirmed, disconnect the app under ChatGPT Settings. A leaked file is handled the same way.
+- **The eval** runs on Mitya against the plan, spending its usage: `cd ~/gdgoc-bot && node --env-file=$HOME/.config/gdgoc-bot/env scripts/eval-chat.ts core`. It shares the credential file with the bot; the lock keeps their refreshes apart.
 
 ## Moving to another host
 

@@ -1,5 +1,5 @@
 import { ChannelType, DiscordAPIError, MessageFlags, PermissionFlagsBits, RESTJSONErrorCodes, ThreadAutoArchiveDuration, type AnyThreadChannel, type Message, type TextBasedChannel } from "discord.js";
-import type { ChatConfig } from "../config.ts";
+import { usesTools, type ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi, type SiteMemberOprec, type SiteMemorySearch } from "../site/api.ts";
 import type { NoteMode, Store } from "../store/store.ts";
@@ -229,8 +229,8 @@ export function createChat(options: ChatOptions) {
   const locks = createChannelLocks();
   /** When each channel, thread or DM last tagged the creator, so asking again and again can't (#155). In memory. */
   const creatorTagged = new Map<string, number>();
-  // Each provider's free day starts at its own midnight; the cap on Anthropic, at the members'.
-  const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" ? WIB : PACIFIC;
+  // Each provider's free day starts at its own midnight; the cap on Anthropic or ChatGPT, at the members'.
+  const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" || config.provider === "chatgpt" ? WIB : PACIFIC;
   const budget = createBudget(store, config.dailyLimit, zone);
   const buffer = createBuffer();
   const follows = createFollowBudget(config.dailyLimit, limits, zone);
@@ -257,7 +257,7 @@ export function createChat(options: ChatOptions) {
   }
   /** Where a message counts: its channel, or `dm`. */
   const countedAt = (message: Message) => (message.inGuild() ? message.channelId : "dm");
-  /** The requests an answer took and what they cost, Anthropic's only. */
+  /** The requests an answer took and what they cost, Anthropic's only: the ChatGPT plan has no price per token (#211). */
   const spent = (answer: ModelAnswer): Partial<ActivityCounts> => ({ requests: answer.requests ?? 1, costMicroUsd: config.provider === "anthropic" ? costMicroUsd(answer) : 0 });
   /** For /status: the model that last answered, since the start. */
   let lastModel: string | undefined;
@@ -277,11 +277,11 @@ export function createChat(options: ChatOptions) {
   const finish = new Map<Burst, () => void>();
   /** When each member last changed their memory with /memori: a note written by a request from before it is dropped (#100). */
   const notesChangedAt = new Map<string, number>();
-  /** Notes are kept only with Anthropic, whose tool writes them. */
-  const keepsNotes = config.provider === "anthropic";
+  /** Notes are kept only where the provider has tools, whose note tool writes them. */
+  const keepsNotes = usesTools(config.provider);
 
-  /** The community memory is kept only with Anthropic, whose tool changes it (#118). */
-  const keepsFacts = config.provider === "anthropic";
+  /** The community memory is kept only where the provider has tools, whose memory tool changes it (#118). */
+  const keepsFacts = usesTools(config.provider);
   /** Staff: Manage Server or a role in `STAFF_ROLE_IDS`, as the staff commands check. */
   const isStaff = (message: Message) =>
     message.member?.permissions.has(PermissionFlagsBits.ManageGuild) === true || staffRoleIds.some((id) => message.member?.roles.cache.has(id) === true);
@@ -991,8 +991,8 @@ export function createChat(options: ChatOptions) {
       nameSpeakers(message, [...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)]),
       isMember(message),
     ]);
-    // The burst's images and the replied-to message's, fetched small for this request only, with Anthropic (#110).
-    const images = config.provider === "anthropic" ? await fetchImages([...burst.media, ...(repliedTo?.media ?? [])], fetchImage) : [];
+    // The burst's images and the replied-to message's, fetched small for this request only, where the provider has tools (#110).
+    const images = usesTools(config.provider) ? await fetchImages([...burst.media, ...(repliedTo?.media ?? [])], fetchImage) : [];
     const facts = keepsFacts ? readFacts() : undefined;
     const teacher = teacherOf(message, where);
     // A taught rule this message calls up: once a day per person, never for someone who asked not to be teased (#127 review).
@@ -1035,7 +1035,8 @@ export function createChat(options: ChatOptions) {
       decides: deciding,
       asker: named(message.author.id),
       member,
-      web: config.web,
+      // Off for everyone once the provider refused web search for good (#211).
+      web: model.searchesWeb?.() === false ? false : config.web,
       question,
       ...refOf(message.id),
       askerIsCreator: byCreator(message.author.id),

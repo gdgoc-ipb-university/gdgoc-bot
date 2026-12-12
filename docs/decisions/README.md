@@ -21,7 +21,7 @@ Records are not edited after they are accepted, except to mark them superseded. 
 
 | No. | Decision | Date |
 | --- | --- | --- |
-| [0001](0001-private-repository.md) | The bot lives in its own private repository | 2026-11-12 |
+| [0001](0001-private-repository.md) | The bot lives in its own private repository; superseded by [0029](0029-the-repository-is-public.md) | 2026-11-12 |
 | [0002](0002-squash-only-merges.md) | `main` accepts squash merges only | 2026-11-12 |
 | [0003](0003-no-tool-attribution.md) | No tool attribution in commits, pull requests, code or docs | 2026-11-12 |
 | [0004](0004-bot-runs-release-on-the-staging-vm.md) | The bot runs `release` on the staging VM, as a single instance; superseded by [0009](0009-bot-runs-release-on-evergarden.md) | 2026-11-12 |
@@ -48,3 +48,5 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0025](0025-searching-the-community-memory.md) | Gogo searches the community memory by meaning on the site, and the prompt carries the 80 most used facts | 2026-12-04 |
 | [0026](0026-staff-teach-facts-in-chat.md) | Staff and the creator teach Gogo staff facts in a chat, official status included; a newer staff status beats the knowledge | 2026-12-05 |
 | [0027](0027-tech-league-guide-from-the-site.md) | Gogo reads Tech League's guide and each category's guidebook from the site | 2026-12-07 |
+| [0028](0028-chat-on-the-chatgpt-plan.md) | The chat can answer on a ChatGPT plan, through Sign in with ChatGPT | 2026-12-12 |
+| [0029](0029-the-repository-is-public.md) | The repository is public | 2026-12-12 |
