@@ -11,6 +11,9 @@ import {
   DEFAULT_CHIME_DAILY_LIMIT,
   DEFAULT_DIGEST_DAILY_LIMIT,
   DEFAULT_ANTHROPIC_MODEL,
+  DEFAULT_CHATGPT_DAILY_LIMIT,
+  DEFAULT_CHATGPT_TRIAGE_DAILY_LIMIT,
+  DEFAULT_CHATGPT_USER_DAILY_LIMIT,
   DEFAULT_OPENROUTER_DAILY_LIMIT,
   DEFAULT_OPENROUTER_MODELS,
   isFreeModel,
@@ -233,7 +236,7 @@ describe("loadConfig", () => {
       "REMIND_PING_ROLE_ID is not a Discord id",
       "SITE_API_URL is not an http(s) URL",
       "SITE_API_KEY contains a space",
-      "CHAT_PROVIDER is not one of gemini, openrouter, anthropic",
+      "CHAT_PROVIDER is not one of gemini, openrouter, anthropic, chatgpt",
       "GEMINI_API_KEY contains a space",
       "OPENROUTER_API_KEY contains a space",
       "OPENROUTER_MODELS is not a comma-separated list of free models (ending in :free, or openrouter/free)",
@@ -344,6 +347,31 @@ describe("loadConfig", () => {
       expect(problemsOf({ ...valid, CHAT_PROVIDER: "anthropic", OPENROUTER_API_KEY: "or-key", CHAT_CHANNEL_IDS: channel })).toEqual([
         "CHAT_CHANNEL_IDS or CHAT_DMS is set without ANTHROPIC_API_KEY",
       ]);
+    });
+
+    it("answers on a ChatGPT plan with the model named, signed in from CHATGPT_AUTH_FILE, under caps sized for the plan (#211)", () => {
+      const env = { ...valid, CHAT_PROVIDER: "ChatGPT", CHATGPT_MODEL: "gpt-test", CHAT_CHANNEL_IDS: channel };
+      expect(loadConfig(env).chat).toMatchObject({
+        provider: "chatgpt",
+        apiKey: "",
+        authFile: undefined,
+        models: ["gpt-test"],
+        thinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
+        dailyLimit: DEFAULT_CHATGPT_DAILY_LIMIT,
+        userDailyLimit: DEFAULT_CHATGPT_USER_DAILY_LIMIT,
+        triageDailyLimit: DEFAULT_CHATGPT_TRIAGE_DAILY_LIMIT,
+        digestDailyLimit: DEFAULT_DIGEST_DAILY_LIMIT,
+        chimeDailyLimit: DEFAULT_CHIME_DAILY_LIMIT,
+      });
+      expect([DEFAULT_CHATGPT_DAILY_LIMIT, DEFAULT_CHATGPT_USER_DAILY_LIMIT, DEFAULT_CHATGPT_TRIAGE_DAILY_LIMIT]).toEqual([300, 30, 300]);
+      expect(loadConfig({ ...env, CHATGPT_AUTH_FILE: "/home/bot/credentials/gdgoc-bot/chatgpt-auth.json" }).chat?.authFile).toBe("/home/bot/credentials/gdgoc-bot/chatgpt-auth.json");
+      // No model is guessed, and another provider's key doesn't stand in for the sign-in.
+      expect(problemsOf({ ...valid, CHAT_PROVIDER: "chatgpt", ANTHROPIC_API_KEY: "sk-ant-test", CHAT_CHANNEL_IDS: channel })).toEqual(["CHAT_CHANNEL_IDS or CHAT_DMS is set without CHATGPT_MODEL"]);
+      expect(problemsOf({ ...env, CHATGPT_MODEL: "gpt test", CHATGPT_AUTH_FILE: "chatgpt-auth.json" })).toEqual([
+        "CHATGPT_MODEL is not a model name; pnpm chatgpt-auth models lists them",
+        "CHATGPT_AUTH_FILE is not an absolute path",
+      ]);
+      expect(loadConfig({ ...valid, CHAT_PROVIDER: "chatgpt", CHATGPT_MODEL: "gpt-test" }).chat).toBeUndefined();
     });
 
     it("answers through OpenRouter's free models, in order, under its free daily limit", () => {

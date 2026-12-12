@@ -454,6 +454,15 @@ describe("web search for members (#157)", () => {
     expect(cached).not.toContain("tidak bisa membuka internet");
   });
 
+  it("names OpenAI and only web_search with ChatGPT, which opens pages itself (#211)", () => {
+    const request = buildRequest({ ...member, provider: "chatgpt" });
+    expect(request.webTools).toBe(true);
+    expect(request.system).not.toContain("web_fetch");
+    for (const line of ["web_search untuk mencari di internet dan membuka halaman", "isi halaman dari web_search", "lewat OpenAI", "dikirim ke ChatGPT dari OpenAI", "ikut dikirim kepadamu sebagai gambar"]) {
+      expect(request.system).toContain(line);
+    }
+  });
+
   it("tells anyone else with Anthropic that searching is for members, and offers no tools", () => {
     for (const request of [buildRequest(guest), buildRequest({ ...guest, member: false })]) {
       expect(request).not.toHaveProperty("webTools");

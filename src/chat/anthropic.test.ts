@@ -20,8 +20,8 @@ import {
   quietOf,
   type AnthropicClient,
   type AnthropicOptions,
-  type AnthropicWatch,
 } from "./anthropic.ts";
+import type { ChatWatch } from "./alerts.ts";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
 import type { TurnActions } from "./tools.ts";
@@ -471,7 +471,7 @@ describe("createAnthropic", () => {
   });
 
   it("tells the watcher of failures a person must fix and of every answer, without holding up the reply", async () => {
-    const watch = { failed: vi.fn<AnthropicWatch["failed"]>(), answered: vi.fn<AnthropicWatch["answered"]>() };
+    const watch = { failed: vi.fn<ChatWatch["failed"]>(), answered: vi.fn<ChatWatch["answered"]>() };
     await failure(setup(apiError(401, "authentication_error"), { watch }).model.answer(REQUEST));
     await failure(setup(apiError(400, "invalid_request_error"), { watch }).model.answer(REQUEST));
     await failure(setup({ stop_reason: "refusal", content: [] }, { watch }).model.answer(REQUEST));
@@ -479,7 +479,7 @@ describe("createAnthropic", () => {
     expect(watch.failed.mock.calls).toEqual([[{ kind: "key", status: 401, type: "authentication_error" }]]);
     expect(watch.answered).toHaveBeenCalledTimes(2);
 
-    const throwing: AnthropicWatch = {
+    const throwing: ChatWatch = {
       failed: () => {
         throw new Error("alerts broke");
       },

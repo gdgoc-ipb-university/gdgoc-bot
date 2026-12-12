@@ -2,8 +2,9 @@
  * Runs the chat's eval set (src/chat/test-eval.ts) against the provider in CHAT_PROVIDER:
  * `pnpm eval:chat`, `pnpm eval:chat <case id>…` for some of it, or `pnpm eval:chat follow-`
  * for every case whose id starts so. `--model <id>` runs one model alone, to compare them.
- * It needs the provider's key, ANTHROPIC_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY, and
- * reads the models and CHAT_THINKING_LEVEL (or GEMINI_THINKING_LEVEL) as the bot does. With Anthropic
+ * It needs the provider's key, ANTHROPIC_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY, or with
+ * ChatGPT the sign-in at CHATGPT_AUTH_FILE and CHATGPT_MODEL (#211), and reads the models and
+ * CHAT_THINKING_LEVEL (or GEMINI_THINKING_LEVEL) as the bot does; a ChatGPT run spends the plan's usage. With Anthropic
  * it prints the tokens and what the run cost at the price of each model that answered. Each case goes through the whole chat, as a DM
  * or in a channel, with the site's data fixed; earlier exchanges of a follow-up have fixed
  * answers. About 45 requests, spaced 7 seconds apart. Exits 1 when a case fails.
@@ -38,8 +39,10 @@ const fail = (message: string): never => {
 const env = (name: string) => process.env[name]?.trim() || undefined;
 const provider = (env("CHAT_PROVIDER")?.toLowerCase() ?? "gemini") as ChatProvider;
 if (!CHAT_PROVIDERS.includes(provider)) fail(`CHAT_PROVIDER is not one of ${CHAT_PROVIDERS.join(", ")}.`);
-const keyName = { anthropic: "ANTHROPIC_API_KEY", openrouter: "OPENROUTER_API_KEY", gemini: "GEMINI_API_KEY" }[provider];
-const apiKey = env(keyName) ?? fail(`${keyName} is not set. Put it in .env, or pass the bot's environment file with --env-file.`);
+// ChatGPT signs in instead (#211): what it can't run without is its model.
+const keyName = { anthropic: "ANTHROPIC_API_KEY", openrouter: "OPENROUTER_API_KEY", chatgpt: "CHATGPT_MODEL", gemini: "GEMINI_API_KEY" }[provider];
+const credential = env(keyName) ?? fail(`${keyName} is not set. Put it in .env, or pass the bot's environment file with --env-file.`);
+const apiKey = provider === "chatgpt" ? "" : credential;
 const thinkingName = env("CHAT_THINKING_LEVEL") !== undefined ? "CHAT_THINKING_LEVEL" : "GEMINI_THINKING_LEVEL";
 const thinkingLevel = env(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
 if (!isThinkingLevel(thinkingLevel)) fail(`${thinkingName} is not one of ${THINKING_LEVELS.join(", ")}.`);
@@ -50,7 +53,9 @@ const configured =
     ? (env("OPENROUTER_MODELS")?.split(",").map((id) => id.trim()).filter(Boolean) ?? DEFAULT_OPENROUTER_MODELS)
     : provider === "anthropic"
       ? [env("ANTHROPIC_MODEL") ?? DEFAULT_ANTHROPIC_MODEL]
-      : [env("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL];
+      : provider === "chatgpt"
+        ? [credential]
+        : [env("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL];
 // One model to compare it with others, or the configured order with its fallbacks.
 const models = args.model ? [args.model] : configured;
 if (provider === "openrouter" && !models.every(isFreeModel)) fail("Only free OpenRouter models: ending in :free, or openrouter/free.");
@@ -68,7 +73,7 @@ if (env("EVAL_SITE_SEARCH") === "live" && !(siteUrl && siteKey)) fail("EVAL_SITE
 const searched = env("EVAL_SITE_SEARCH") === "live" && siteUrl && siteKey ? createSiteApi({ url: siteUrl, key: siteKey }) : undefined;
 const live = searched ? { searchMemory: (query: string, limit?: number) => searched.searchMemory(query, limit) } : {};
 if (live.searchMemory) console.log(`Memory searches go to ${new URL(siteUrl!).host}.`);
-const asked = createChatModel({ provider, apiKey, models, thinkingLevel: thinkingLevel as (typeof THINKING_LEVELS)[number] });
+const asked = createChatModel({ provider, apiKey, authFile: env("CHATGPT_AUTH_FILE"), models, thinkingLevel: thinkingLevel as (typeof THINKING_LEVELS)[number] });
 // Counts the tokens of every answer and every triage apart, for what each costs.
 const tallies = () => ({ requests: 0, prompt: 0, cacheRead: 0, cacheWrite: 0, output: 0, microUsd: 0, ms: 0, times: [] as number[] });
 const spent = { answers: tallies(), triage: tallies() };

@@ -16,6 +16,8 @@ export interface ChatModel {
    * reactions, where the provider has tools (#155); without them, its text is the answer.
    */
   answer(request: ModelRequest, options?: AnswerOptions): Promise<ModelAnswer>;
+  /** False once the provider refused web search for good, as ChatGPT may (#211): members are then told Gogo can't search. */
+  searchesWeb?(): boolean;
 }
 
 export interface AnswerOptions {
