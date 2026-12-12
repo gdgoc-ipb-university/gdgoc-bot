@@ -1,6 +1,7 @@
 import type { ThinkingLevel } from "../config.ts";
+import type { ChatWatch } from "./alerts.ts";
 import type { ChatGptAuth, Fetch } from "./chatgpt-auth.ts";
-import { CHATGPT_TIMEOUT_MS, ChatGptError, createResponse, type ChatGptIncident, type CompletedResponse, type OutputItem } from "./chatgpt-responses.ts";
+import { CHATGPT_TIMEOUT_MS, ChatGptError, createResponse, type CompletedResponse, type OutputItem } from "./chatgpt-responses.ts";
 import { ModelError, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
 import { TOOL_SPECS } from "./tools.ts";
 import { MAX_ROUNDS, TURN_BUDGET_MS, newTurn, runRound } from "./turn.ts";
@@ -32,34 +33,19 @@ export const WEB_SEARCH_TOOL = { type: "web_search", user_location: { type: "app
 export const WEB_TURN_FACTOR = 2;
 export const WEB_TIMEOUT_MS = 120_000;
 
-export interface ChatGptIncidentReport {
-  kind: ChatGptIncident;
-  /** OpenAI's HTTP status, if it answered. */
-  status: number | undefined;
-  /** OpenAI's error code, such as `subscription_sharing_usage_limit_exceeded`. */
-  type: string | undefined;
-}
-
-/** Called without waiting; whatever it does, the member's reply goes out as before. */
-export interface ChatGptWatch {
-  failed(incident: ChatGptIncidentReport): void;
-  /** OpenAI answered. */
-  answered(): void;
-}
-
 export interface ChatGptOptions {
   auth: ChatGptAuth;
   /** `CHATGPT_MODEL`: one the account lists. */
   model: string;
   thinkingLevel?: ThinkingLevel | undefined;
-  watch?: ChatGptWatch | undefined;
+  /** Told of failures a person must fix, with OpenAI's code as the type, and of every answer, for the incident alerts. */
+  watch?: ChatWatch | undefined;
   /** Replaced in tests. */
   fetch?: Fetch;
   turnMs?: number;
 }
 
 export interface ChatGptModel extends ChatModel {
-  /** False once OpenAI refused hosted web search for this account, model or workspace: members are told Gogo can't search. */
   searchesWeb(): boolean;
 }
 
@@ -76,7 +62,7 @@ export function createChatGpt({ auth, model, thinkingLevel, watch, fetch = globa
   /** Hosted web search, until OpenAI refuses it once. */
   let searches = true;
   // A watcher that throws is a bug in the alerts, never a reason to fail the reply.
-  const tell = (call: (watch: ChatGptWatch) => void) => {
+  const tell = (call: (watch: ChatWatch) => void) => {
     if (!watch) return;
     try {
       call(watch);
@@ -212,7 +198,7 @@ function read(responses: readonly CompletedResponse[], spoken: CompletedResponse
 
 /**
  * What one response did on the web (#157), added to `used`: the queries and pages its searches
- * name, and the links that came back as sources or citations. Returns those links.
+ * name, and the links that came back as sources, pages opened or citations. Returns those links.
  */
 function webOf(output: readonly OutputItem[], used: WebUse): string[] {
   const found: string[] = [];
@@ -222,7 +208,10 @@ function webOf(output: readonly OutputItem[], used: WebUse): string[] {
       const action = isRecord(item.action) ? item.action : {};
       if (typeof action.query === "string") used.searches.push(action.query);
       else if (Array.isArray(action.queries)) used.searches.push(...action.queries.filter((query): query is string => typeof query === "string"));
-      if (action.type === "open_page" && typeof action.url === "string") used.reads.push(action.url);
+      if (action.type === "open_page" && typeof action.url === "string") {
+        used.reads.push(action.url);
+        found.push(action.url);
+      }
       if (Array.isArray(action.sources)) found.push(...action.sources.flatMap(url));
       if (item.status === "failed") used.errors.push("failed");
     } else if (item.type === "message" && Array.isArray(item.content)) {

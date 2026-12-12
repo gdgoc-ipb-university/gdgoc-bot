@@ -15,6 +15,7 @@ import type {
   MessageCreateParamsNonStreaming as BetaMessageCreateParamsNonStreaming,
 } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { ThinkingLevel } from "../config.ts";
+import type { ChatWatch, Incident } from "./alerts.ts";
 import { MAX_OUTPUT_TOKENS, ModelError, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
 import { MEMORY_TOOL as MEMORY, NOTE_TOOL as NOTE, TOOL_SPECS, type ToolSpec } from "./tools.ts";
 import { MAX_ROUNDS, TURN_BUDGET_MS, newTurn, runRound } from "./turn.ts";
@@ -94,29 +95,11 @@ export interface AnthropicOptions {
    */
   thinkingLevel?: ThinkingLevel;
   /** Told of failures a person must fix and of every answer, for the incident alerts. */
-  watch?: AnthropicWatch;
+  watch?: ChatWatch;
   /** Replaced in tests. */
   client?: AnthropicClient;
   /** A turn's time, `TURN_BUDGET_MS`, twice that with the web tools; shorter in tests. */
   turnMs?: number;
-}
-
-/** A failure someone has to look at: the key, the billing, a rate limit or overload that lasts, or the connection. */
-export type IncidentKind = "key" | "billing" | "busy" | "connection";
-
-export interface Incident {
-  kind: IncidentKind;
-  /** Anthropic's HTTP status, if it answered. */
-  status: number | undefined;
-  /** Anthropic's error type, such as `authentication_error`; for a connection, `timeout` or `connection`. */
-  type: string | undefined;
-}
-
-/** Called without waiting; whatever it does, the member's reply goes out as before. */
-export interface AnthropicWatch {
-  failed(incident: Incident): void;
-  /** Anthropic answered, a refusal included. */
-  answered(): void;
 }
 
 /** Anthropic's stop reasons, as the chat reads Gemini's finish reasons. */
@@ -179,7 +162,7 @@ function fallbackOf(model: string): Partial<Pick<BetaMessageCreateParamsNonStrea
 export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, turnMs = TURN_BUDGET_MS }: AnthropicOptions): ChatModel {
   const sdk: AnthropicClient = client ?? new Anthropic({ apiKey, timeout: ANTHROPIC_TIMEOUT_MS, maxRetries: ANTHROPIC_MAX_RETRIES });
   // A watcher that throws is a bug in the alerts, never a reason to fail the reply.
-  const tell = (call: (watch: AnthropicWatch) => void) => {
+  const tell = (call: (watch: ChatWatch) => void) => {
     if (!watch) return;
     try {
       call(watch);
