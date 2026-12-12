@@ -4,16 +4,16 @@ How a change moves from an issue to the bot in the chapter server. This is gdgoc
 
 The [project board](https://github.com/orgs/gdgoc-ipb-university/projects/1) readme holds the working agreements. Where it already states a rule, this guide quotes it in one line and links the board; the board wins if the two ever disagree.
 
-## What GitHub does not enforce here
+## What GitHub enforces here
 
-The repository has no rulesets or branch protection yet. It is public, and GitHub Free enforces rulesets on public repositories, so they are an option for the maintainer ([ADR 0029](decisions/0029-the-repository-is-public.md)); until they exist, every merge rule in this guide is one people follow, and GitHub checks none of them:
+The repository is public, and GitHub Free enforces rulesets on public repositories. Two rulesets, copies of gdgoc-web's, guard the branches since 12 December 2026 ([ADR 0029](decisions/0029-the-repository-is-public.md)):
 
-- **`main` takes squash merges only** ([ADR 0002](decisions/0002-squash-only-merges.md)). The repository allows merge commits too, because release pull requests need them, so GitHub also offers "Create a merge commit" on pull requests to `main`. Pick **Squash and merge**.
-- **`release` takes merge commits only**, and only from the release pull request ([ADR 0004](decisions/0004-bot-runs-release-on-the-staging-vm.md)). Pick **Create a merge commit**: a squash would leave `release` with a commit `main` doesn't have.
-- **CI must pass.** "Lint, typecheck and test" must pass on the pull request's own head commit before it merges. GitHub shows the result but does not disable the merge button.
-- **Never push to `main` or `release`**, force-push them or delete them. GitHub allows all three to anyone with write access.
+- **"Protect main"**, on `main`: changes only through a pull request, merged with **Squash and merge** only ([ADR 0002](decisions/0002-squash-only-merges.md)); "Lint, typecheck and test" from GitHub Actions passing on the pull request's head; every conversation resolved. No approval is required ("Human review only when asked for"), and the check isn't strict: the branch needn't be up to date with `main`. No force push, no deletion.
+- **"Protect release"**, on `release`: the same, but **Create a merge commit** only, so `release` never gets a commit `main` doesn't have ([ADR 0004](decisions/0004-bot-runs-release-on-the-staging-vm.md)).
 
-The repository settings do what they can: rebase merging is off, merged branches are deleted, secret scanning and push protection are on, workflows get a read-only token by default, and a first-time contributor's fork waits for approval before its workflows run. When rulesets like gdgoc-web's "Protect main" and "Protect release" are added, update this section. No workflow may use `pull_request_target`: it would run a fork's code with this repository's token.
+Organization admins can bypass both: they follow the rules anyway. What GitHub doesn't check: only the release pull request goes to `release`; GitHub would merge another pull request there that passes the ruleset.
+
+The other settings: rebase merging is off, merged branches are deleted, secret scanning and push protection are on, workflows get a read-only token by default, and a first-time contributor's fork waits for approval before its workflows run. No workflow may use `pull_request_target`: it would run a fork's code with this repository's token. If the repository goes private again, GitHub Free stops enforcing the rulesets: then every rule above is one people follow, and this section has to say so.
 
 ### Where CI runs
 
@@ -53,7 +53,7 @@ CI runs on GitHub's runners (`ubuntu-latest`), which are free for public reposit
   - **Deployment prerequisites:** variables to add to the VM's environment file, intents or permissions to change in the Discord developer portal, files under `deploy/` to reinstall on the VM. "None" when there are none.
   - **Notes:** follow-ups, open questions, and migration steps when they apply.
 - **Review.** "Human review only when asked for" ([board](https://github.com/orgs/gdgoc-ipb-university/projects/1)). There are no required reviewers; ask on the pull request when you want one.
-- **Merge.** Wait for "Lint, typecheck and test" to pass on the pull request's own head commit, then **Squash and merge**. Nothing stops a red or merge-commit merge here, so look before you click (see [What GitHub does not enforce here](#what-github-does-not-enforce-here)).
+- **Merge.** Once "Lint, typecheck and test" passes on the pull request's own head commit and every conversation is resolved, **Squash and merge**, the only method "Protect main" allows (see [What GitHub enforces here](#what-github-enforces-here)). Organization admins can bypass the ruleset: never do so to merge a red or unresolved pull request.
 - **Done.** "Done means shipped: `pnpm test`, `pnpm check`, `pnpm build` pass, docs are updated, and user-facing changes are checked on production" ([board](https://github.com/orgs/gdgoc-ipb-university/projects/1)). For the bot, production is the chapter server. The card moves to Done when the pull request merges to `main`; the check in the server follows the next release.
 
 ### Trying a change
@@ -86,7 +86,7 @@ Mitya runs `release`, not `main` ([ADR 0018](decisions/0018-bot-runs-release-on-
 
 1. The maintainer runs **Actions → Release → Run workflow**. It opens a `main` → `release` pull request, `chore(release): YYYY-MM-DD WIB`, listing every commit, pull request and closed issue it ships. It stops with a notice when `main` has nothing new, and refuses when a release pull request is already open.
 2. Before merging, do what the shipped pull requests list under deployment prerequisites: add variables to the VM's environment file, change the application in the Discord developer portal, reinstall changed files under `deploy/`.
-3. Merge it with a **merge commit**, never squash. GitHub would allow either here.
+3. Merge it with a **merge commit**, the only method "Protect release" allows.
 4. Within about 5 minutes the VM fetches `release`, builds, restarts the bot and checks its health ([`docs/DEPLOY.md`](DEPLOY.md)). Check in the chapter server that the bot is online and the shipped changes work; `journalctl --user -u gdgoc-bot-update` on the VM shows the update.
 
 A hotfix is a normal pull request to `main` followed by a release. Never push to `release` directly.
