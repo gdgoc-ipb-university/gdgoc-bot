@@ -5,7 +5,7 @@ import { SiteApiError, type SiteApi, type SiteEvent, type SiteMemorySearch, type
 import { LEAGUE as LEAGUE_GUIDE, LEAGUE_CATEGORIES } from "../site/test-league.ts";
 import { openStore, type NewFact, type NoteMode } from "../store/store.ts";
 import { CHAT_TEXT, CHAT_TEXT_EN, createChat } from "./chat.ts";
-import type { ChatProvider } from "../config.ts";
+import { usesTools, type ChatProvider } from "../config.ts";
 import { namesIn, type MemoryEdit } from "./facts.ts";
 import type { ChatModel, WebUse } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
@@ -2639,7 +2639,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const light = evalCase.expect === "light";
   const touch = evalCase.expect === "touch";
   // With tools an answer may be a few messages (#155); a reaction alone is one emoji and no message.
-  const tooled = request !== undefined && (evalCase.tools === true || provider === "anthropic" || Boolean(memory || community || evalCase.chime));
+  const tooled = request !== undefined && (evalCase.tools === true || usesTools(provider) || Boolean(memory || community || evalCase.chime));
   const [fewest, most] = evalCase.messages ?? (tooled ? [1, 3] : [1, 1]);
   const replyCounts =
     evalCase.expect === "silent" || evalCase.expect === "quiet" || evalCase.expect === "react" ? [0] : light || touch ? [0, 1] : Array.from({ length: most - fewest + 1 }, (_, index) => fewest + index);

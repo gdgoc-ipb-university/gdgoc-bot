@@ -1,3 +1,5 @@
+import { isAbsolute } from "node:path";
+
 export const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 export type LogLevel = (typeof LOG_LEVELS)[number];
 
@@ -83,10 +85,12 @@ export const DEFAULT_REMIND_BEFORE_HOURS = [24, 2];
  * listed channels, and in DMs when they're allowed.
  */
 export interface ChatConfig {
-  /** Who answers: Claude on Anthropic's API (#86), OpenRouter's free models, or Gemini on AI Studio's free tier (#69). */
+  /** Who answers: Claude on Anthropic's API (#86), a ChatGPT plan (#211), OpenRouter's free models, or Gemini on AI Studio's free tier (#69). */
   provider: ChatProvider;
-  /** The provider's key: Anthropic's, OpenRouter's, or the Google AI Studio key sent as `x-goog-api-key`. */
+  /** The provider's key: Anthropic's, OpenRouter's, or the Google AI Studio key sent as `x-goog-api-key`; empty with ChatGPT, which signs in. */
   apiKey: string;
+  /** `CHATGPT_AUTH_FILE` (#211), an absolute path; unset, `~/credentials/gdgoc-bot/chatgpt-auth.json`. Only with ChatGPT. */
+  authFile?: string | undefined;
   /** The models to ask, in order: OpenRouter's free models falling back one to the next, or Anthropic's or Gemini's one model. */
   models: readonly string[];
   /** How much the model thinks before it answers (docs/decisions/0006-chat-thinks-at-a-low-level.md). */
@@ -120,7 +124,7 @@ export interface ChatConfig {
   chimeDailyLimit?: number;
   /** A staff-only channel where each change the chat makes to the community memory is posted (#118); unset, only logged. */
   memoryLogChannelId?: string | undefined;
-  /** `CHAT_WEB` (#157): web search and page reading for members, with Anthropic; unset, on. False turns it off for everyone. */
+  /** `CHAT_WEB` (#157): web search and page reading for members, with Anthropic or ChatGPT; unset, on. False turns it off for everyone. */
   web?: boolean;
 }
 
@@ -128,8 +132,12 @@ export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 /** Under Gemini's 500 requests a day for Flash-Lite on the free tier (ADR 0005). */
 export const DEFAULT_CHAT_DAILY_LIMIT = 400;
 
-export const CHAT_PROVIDERS = ["gemini", "openrouter", "anthropic"] as const;
+export const CHAT_PROVIDERS = ["gemini", "openrouter", "anthropic", "chatgpt"] as const;
 export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
+/** The providers that send Gogo's tools (#155): its own messages, notes, the community memory, the web and images come with them. */
+export function usesTools(provider: ChatProvider | undefined): boolean {
+  return provider === "anthropic" || provider === "chatgpt";
+}
 /** Gemini until the VM's environment file has an OpenRouter key; `CHAT_PROVIDER=openrouter` switches. */
 export const DEFAULT_CHAT_PROVIDER: ChatProvider = "gemini";
 /**
@@ -162,9 +170,17 @@ export const DEFAULT_ANTHROPIC_USER_DAILY_LIMIT = 50;
  * the free quota, so none by default.
  */
 export const DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT = 2_000;
-/** Digests a WIB day with Anthropic (#118): two an hour at most across the chat channels. */
+/**
+ * With a ChatGPT plan (#211, ADR 0028): OpenAI gives the plan's limits as usage windows, not
+ * request counts, and the plan is also its owner's, so a busy day must not spend the window.
+ * Under the 1,000 answers a day named to OpenAI.
+ */
+export const DEFAULT_CHATGPT_DAILY_LIMIT = 300;
+export const DEFAULT_CHATGPT_USER_DAILY_LIMIT = 30;
+export const DEFAULT_CHATGPT_TRIAGE_DAILY_LIMIT = 300;
+/** Digests a WIB day with Anthropic or ChatGPT (#118): two an hour at most across the chat channels. */
 export const DEFAULT_DIGEST_DAILY_LIMIT = 12;
-/** Chime-ins a WIB day with Anthropic (#119): how often Gogo joins in uncalled, not what it costs. */
+/** Chime-ins a WIB day with Anthropic or ChatGPT (#119): how often Gogo joins in uncalled, not what it costs. */
 export const DEFAULT_CHIME_DAILY_LIMIT = 30;
 
 /**
@@ -332,6 +348,11 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const geminiModel = optional("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL;
   // It becomes part of the request's path.
   if (!/^[a-z0-9][a-z0-9.-]*$/.test(geminiModel)) problems.push("GEMINI_MODEL is not a model name such as gemini-3.5-flash-lite");
+  // Required with ChatGPT: the plan's models are the account's, so none is guessed (#211).
+  const chatgptModel = optional("CHATGPT_MODEL");
+  if (chatgptModel && !/^[a-z0-9][\w.:-]*$/i.test(chatgptModel)) problems.push("CHATGPT_MODEL is not a model name; pnpm chatgpt-auth models lists them");
+  const authFile = optional("CHATGPT_AUTH_FILE");
+  if (authFile && !isAbsolute(authFile)) problems.push("CHATGPT_AUTH_FILE is not an absolute path");
   // CHAT_THINKING_LEVEL names it for every provider (#154); GEMINI_THINKING_LEVEL, its older name, still counts when it is unset.
   const thinkingName = optional("CHAT_THINKING_LEVEL") !== undefined ? "CHAT_THINKING_LEVEL" : "GEMINI_THINKING_LEVEL";
   const thinkingLevel = optional(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
@@ -351,38 +372,43 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
         ? DEFAULT_OPENROUTER_DAILY_LIMIT
         : provider === "anthropic"
           ? DEFAULT_ANTHROPIC_DAILY_LIMIT
-          : DEFAULT_CHAT_DAILY_LIMIT;
+          : provider === "chatgpt"
+            ? DEFAULT_CHATGPT_DAILY_LIMIT
+            : DEFAULT_CHAT_DAILY_LIMIT;
   if (!Number.isInteger(dailyLimit) || dailyLimit < 1 || dailyLimit > 10_000) {
     problems.push("CHAT_DAILY_LIMIT is not a whole number from 1 to 10000");
   }
   const userLimit = optional("CHAT_USER_DAILY_LIMIT");
-  const userDailyLimit = userLimit !== undefined ? Number(userLimit) : provider === "anthropic" ? DEFAULT_ANTHROPIC_USER_DAILY_LIMIT : DEFAULT_CHAT_USER_DAILY_LIMIT;
+  const userDailyLimit =
+    userLimit !== undefined ? Number(userLimit) : provider === "anthropic" ? DEFAULT_ANTHROPIC_USER_DAILY_LIMIT : provider === "chatgpt" ? DEFAULT_CHATGPT_USER_DAILY_LIMIT : DEFAULT_CHAT_USER_DAILY_LIMIT;
   if (!Number.isInteger(userDailyLimit) || userDailyLimit < 1 || userDailyLimit > 1_000) {
     problems.push("CHAT_USER_DAILY_LIMIT is not a whole number from 1 to 1000");
   }
   const triageLimit = optional("CHAT_TRIAGE_DAILY_LIMIT");
-  const triageDailyLimit = triageLimit !== undefined ? Number(triageLimit) : provider === "anthropic" ? DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT : 0;
+  const triageDailyLimit = triageLimit !== undefined ? Number(triageLimit) : provider === "anthropic" ? DEFAULT_ANTHROPIC_TRIAGE_DAILY_LIMIT : provider === "chatgpt" ? DEFAULT_CHATGPT_TRIAGE_DAILY_LIMIT : 0;
   if (!Number.isInteger(triageDailyLimit) || triageDailyLimit < 0 || triageDailyLimit > 10_000) {
     problems.push("CHAT_TRIAGE_DAILY_LIMIT is not a whole number from 0 to 10000");
   }
   const digestLimit = optional("CHAT_DIGEST_DAILY_LIMIT");
-  const digestDailyLimit = digestLimit !== undefined ? Number(digestLimit) : provider === "anthropic" ? DEFAULT_DIGEST_DAILY_LIMIT : 0;
+  const digestDailyLimit = digestLimit !== undefined ? Number(digestLimit) : usesTools(provider as ChatProvider) ? DEFAULT_DIGEST_DAILY_LIMIT : 0;
   if (!Number.isInteger(digestDailyLimit) || digestDailyLimit < 0 || digestDailyLimit > 1_000) {
     problems.push("CHAT_DIGEST_DAILY_LIMIT is not a whole number from 0 to 1000");
   }
   const chimeLimit = optional("CHAT_CHIME_DAILY_LIMIT");
-  const chimeDailyLimit = chimeLimit !== undefined ? Number(chimeLimit) : provider === "anthropic" ? DEFAULT_CHIME_DAILY_LIMIT : 0;
+  const chimeDailyLimit = chimeLimit !== undefined ? Number(chimeLimit) : usesTools(provider as ChatProvider) ? DEFAULT_CHIME_DAILY_LIMIT : 0;
   if (!Number.isInteger(chimeDailyLimit) || chimeDailyLimit < 0 || chimeDailyLimit > 1_000) {
     problems.push("CHAT_CHIME_DAILY_LIMIT is not a whole number from 0 to 1000");
   }
   const memoryLogChannelId = snowflake("MEMORY_LOG_CHANNEL_ID", optional("MEMORY_LOG_CHANNEL_ID"));
   const chatWanted = chatChannelIds.length > 0 || dmSwitch === "true";
-  const { key: apiKey, name: keyName } = {
+  // ChatGPT has no key: it signs in, and its model is what it can't answer without.
+  const { key: credential, name: keyName } = {
     openrouter: { key: openRouterApiKey, name: "OPENROUTER_API_KEY" },
     anthropic: { key: anthropicApiKey, name: "ANTHROPIC_API_KEY" },
+    chatgpt: { key: chatgptModel, name: "CHATGPT_MODEL" },
     gemini: { key: geminiApiKey, name: "GEMINI_API_KEY" },
   }[provider as ChatProvider] ?? { key: geminiApiKey, name: "GEMINI_API_KEY" };
-  if (chatWanted && !apiKey) problems.push(`CHAT_CHANNEL_IDS or CHAT_DMS is set without ${keyName}`);
+  if (chatWanted && !credential) problems.push(`CHAT_CHANNEL_IDS or CHAT_DMS is set without ${keyName}`);
 
   if (problems.length > 0) throw new ConfigError(problems);
 
@@ -405,11 +431,12 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     announce,
     remind,
     chat:
-      chatWanted && apiKey
+      chatWanted && credential
         ? {
             provider: provider as ChatProvider,
-            apiKey,
-            models: provider === "openrouter" ? openRouterModels : provider === "anthropic" ? [anthropicModel] : [geminiModel],
+            apiKey: provider === "chatgpt" ? "" : credential,
+            ...(provider === "chatgpt" ? { authFile } : {}),
+            models: provider === "openrouter" ? openRouterModels : provider === "anthropic" ? [anthropicModel] : provider === "chatgpt" ? [credential] : [geminiModel],
             thinkingLevel: thinkingLevel as ThinkingLevel,
             channelIds: chatChannelIds,
             dms: dmSwitch === "true",

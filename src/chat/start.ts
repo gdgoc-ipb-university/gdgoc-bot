@@ -5,7 +5,7 @@ import type { MemoryTeachers } from "../commands/ingatan.ts";
 import type { CommunityFacts, MemoryChange } from "./facts.ts";
 import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
-import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, type ChatConfig, type SiteApiConfig } from "../config.ts";
+import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, usesTools, type ChatConfig, type SiteApiConfig } from "../config.ts";
 import { createGogoSync, type GogoSync } from "../site/gogo.ts";
 import { createSyncLoop, type SyncLoop } from "../site/sync.ts";
 import { SiteApiError } from "../site/api.ts";
@@ -14,8 +14,10 @@ import { channelPolicy } from "./policy.ts";
 import type { ActivityDay, ChannelReport } from "../site/gogo.ts";
 import { WIB, quotaDay } from "./limits.ts";
 import type { Guild } from "discord.js";
-import { createAnthropic, type AnthropicWatch } from "./anthropic.ts";
-import { createAnthropicAlerts } from "./alerts.ts";
+import { createAnthropic } from "./anthropic.ts";
+import { createChatAlerts, type ChatWatch } from "./alerts.ts";
+import { authPaths, createChatGptAuth } from "./chatgpt-auth.ts";
+import { createChatGpt } from "./chatgpt.ts";
 import { createIncidentPoster } from "../incident.ts";
 import { createGemini, type ChatModel } from "./gemini.ts";
 import { createOpenRouter } from "./openrouter.ts";
@@ -36,7 +38,7 @@ export interface StartChatOptions extends Omit<ChatOptions, "store" | "model" | 
   storeFile?: string;
   /** Replaced in tests; the configured provider's otherwise. */
   model?: ChatModel;
-  /** Where Anthropic failures a person must fix are posted (#86); unset, they're only logged. */
+  /** Where Anthropic's or the ChatGPT plan's failures a person must fix are posted (#86, #211); unset, they're only logged. */
   incidentWebhookUrl?: string;
   /** Replaced in tests. */
   fetch?: typeof fetch;
@@ -80,8 +82,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     return undefined;
   }
 
-  const alerting = config.provider === "anthropic";
-  const watch = alerting ? createAnthropicAlerts({ post: createIncidentPoster(options.incidentWebhookUrl, log, options.fetch), log }) : undefined;
+  const alerting = config.provider === "anthropic" || config.provider === "chatgpt" ? config.provider : undefined;
+  const watch = alerting ? createChatAlerts({ provider: alerting, post: createIncidentPoster(options.incidentWebhookUrl, log, options.fetch), log }) : undefined;
   if (alerting && !options.incidentWebhookUrl) log.info("the chat's incident alerts are off: INCIDENT_WEBHOOK_URL isn't set");
   const model = options.model ?? createChatModel(config, watch);
   const factChanged = createMemoryLog(client, config.memoryLogChannelId, log);
@@ -184,18 +186,18 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     reads: options.reads ?? false,
     dms: config.dms,
     dailyLimit: config.dailyLimit,
-    incidentAlerts: alerting && options.incidentWebhookUrl !== undefined,
-    communityMemory: config.provider === "anthropic",
-    digestDailyLimit: config.provider === "anthropic" && options.reads ? config.digestDailyLimit : 0,
+    incidentAlerts: alerting !== undefined && options.incidentWebhookUrl !== undefined,
+    communityMemory: usesTools(config.provider),
+    digestDailyLimit: usesTools(config.provider) && options.reads ? config.digestDailyLimit : 0,
     memoryLog: config.memoryLogChannelId !== undefined,
-    // Web search and page reading for members (#157): with Anthropic, CHAT_WEB on, and a Member role to tell them by.
-    web: config.provider === "anthropic" && config.web !== false && options.memberRoleId !== undefined,
+    // Web search and page reading for members (#157): with tools, CHAT_WEB on, and a Member role to tell them by.
+    web: usesTools(config.provider) && config.web !== false && options.memberRoleId !== undefined,
   });
 
   return {
     status: () => chat.status(),
-    notes: config.provider === "anthropic" || store.noteOwners().length > 0 ? chat.notes : undefined,
-    keepsNotes: config.provider === "anthropic",
+    notes: usesTools(config.provider) || store.noteOwners().length > 0 ? chat.notes : undefined,
+    keepsNotes: usesTools(config.provider),
     facts: chat.facts,
     teachers: store,
     memoryLog: factChanged,
@@ -333,10 +335,15 @@ export function activityDays(store: Pick<Store, "sync">, now: number, limitsToda
     .filter((day) => day.channels.length > 0 || day.day === today);
 }
 
-/** The configured provider's client: Anthropic's one model, OpenRouter's free models in order, or Gemini's one model. */
-export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" | "models" | "thinkingLevel">, watch?: AnthropicWatch): ChatModel {
+/** The configured provider's client: Anthropic's or ChatGPT's one model, OpenRouter's free models in order, or Gemini's one model. */
+export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" | "authFile" | "models" | "thinkingLevel">, watch?: ChatWatch): ChatModel {
   const { apiKey, models, thinkingLevel } = config;
   if (config.provider === "anthropic") return createAnthropic({ apiKey, model: models[0] ?? DEFAULT_ANTHROPIC_MODEL, thinkingLevel, watch });
+  if (config.provider === "chatgpt") {
+    // The model is required with ChatGPT (#211), so config always names one.
+    const auth = createChatGptAuth({ paths: authPaths({ CHATGPT_AUTH_FILE: config.authFile }) });
+    return createChatGpt({ auth, model: models[0] ?? "", thinkingLevel, watch });
+  }
   return config.provider === "openrouter"
     ? createOpenRouter({ apiKey, models, thinkingLevel })
     : createGemini({ apiKey, model: models[0] ?? DEFAULT_GEMINI_MODEL, thinkingLevel });
