@@ -6,15 +6,10 @@ import {
   BRIEF_MAX_TOKENS,
   DIGEST_MAX_TOKENS,
   FALLBACK_BETA,
-  MAX_CALLS,
-  MAX_ROUNDS,
-  MEMORY_EDITS_PER_ANSWER,
-  MEMORY_EDITS_PER_DIGEST,
   MEMORY_TOOL,
   NOTE_TOOL,
   THINKING_MAX_TOKENS,
   TOOLS,
-  TOOL_TIMEOUT_MS,
   WEB_PAGE_TOKENS,
   WEB_READS,
   WEB_SEARCHES,
@@ -30,6 +25,7 @@ import {
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
 import type { TurnActions } from "./tools.ts";
+import { MAX_CALLS, MAX_ROUNDS, MEMORY_EDITS_PER_ANSWER, MEMORY_EDITS_PER_DIGEST, TOOL_TIMEOUT_MS } from "./turn.ts";
 
 const KEY = "test-anthropic-key";
 const MODEL = "claude-haiku-5-5";
