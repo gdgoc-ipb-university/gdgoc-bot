@@ -15,6 +15,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 export const OPENAI_ISSUER = "https://auth.openai.com";
 export const TOKEN_URL = `${OPENAI_ISSUER}/api/accounts/oauth/token`;
+/** Where the revocation endpoint is named, as the sign-out docs ask. */
+export const DISCOVERY_URL = `${OPENAI_ISSUER}/.well-known/openid-configuration`;
 /** The `resource` of every authorization, exchange and refresh, and the API the tokens are for. */
 export const OPENAI_API = "https://api.openai.com/v1";
 /** The first registration's client id; never saved, never used to exchange a code. */
@@ -309,6 +311,65 @@ export function createChatGptAuth({ paths, fetch = globalThis.fetch, now = Date.
       return refresh((credentials) => credentials.access_token === stale);
     },
   };
+}
+
+/**
+ * Brings a credential file signed in on another computer to this host, with this host's id in
+ * place of the other's ([self-hosted VMs](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms)).
+ */
+export async function importCredentials(paths: AuthPaths, text: string, source: string): Promise<Credentials> {
+  const hostId = await readHostId(paths.hostIdFile);
+  if (!hostId) throw new ChatGptAuthError("missing", `this host has no id yet at ${paths.hostIdFile}: run host-id first`);
+  const imported = credentialsOf(parseJson(text), source);
+  if (!imported.access_token || !imported.refresh_token) throw new ChatGptAuthError("missing", `${source} is signed out: sign in again before copying it`);
+  const credentials = { ...imported, ext_agent_host_id: hostId };
+  await withLock(paths.lockFile, () => saveCredentials(paths.file, credentials));
+  return credentials;
+}
+
+/** Revocation's tries after a 5xx or a lost connection, as the sign-out docs ask. */
+const REVOKE_TRIES = 3;
+
+/**
+ * Signs out: revokes the refresh token at OpenAI's revocation endpoint, then clears the tokens
+ * and keeps the account, its client id and the host id for a later sign-in. Returns whether
+ * OpenAI confirmed the revocation; when not, the tokens are cleared anyway.
+ */
+export async function signOut(paths: AuthPaths, { fetch = globalThis.fetch, retryMs = 1_000 }: { fetch?: Fetch; retryMs?: number } = {}): Promise<boolean> {
+  return withLock(paths.lockFile, async () => {
+    const credentials = await readCredentials(paths.file);
+    if (!credentials) throw new ChatGptAuthError("missing", `there is no ChatGPT sign-in at ${paths.file}`);
+    const revoked = credentials.refresh_token ? await revoke(credentials.client_id, credentials.refresh_token, fetch, retryMs) : true;
+    const kept: Credentials = { ...credentials };
+    delete kept.access_token;
+    delete kept.refresh_token;
+    delete kept.id_token;
+    delete kept.expires_in;
+    await saveCredentials(paths.file, kept);
+    return revoked;
+  });
+}
+
+async function revoke(clientId: string, refreshToken: string, fetch: Fetch, retryMs: number): Promise<boolean> {
+  const request = async (url: string, init: RequestInit = {}) => fetch(url, { ...init, signal: AbortSignal.timeout(AUTH_TIMEOUT_MS) });
+  for (let attempt = 1; attempt <= REVOKE_TRIES; attempt++) {
+    try {
+      const discovery: unknown = await (await request(DISCOVERY_URL, { headers: { accept: "application/json" } })).json();
+      const endpoint = isRecord(discovery) && typeof discovery.revocation_endpoint === "string" ? discovery.revocation_endpoint : undefined;
+      if (!endpoint?.startsWith(`${OPENAI_ISSUER}/`)) return false;
+      const response = await request(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: refreshToken, token_type_hint: "refresh_token", client_id: clientId }).toString(),
+      });
+      if (response.ok) return true;
+      if (response.status < 500) return false;
+    } catch {
+      // A lost connection is tried again, like a 5xx.
+    }
+    if (attempt < REVOKE_TRIES) await sleep(retryMs * attempt);
+  }
+  return false;
 }
 
 function parseJson(text: string): unknown {

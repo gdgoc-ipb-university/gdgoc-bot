@@ -11,8 +11,10 @@ import {
   authPaths,
   createChatGptAuth,
   ensureHostId,
+  importCredentials,
   readCredentials,
   saveCredentials,
+  signOut,
   type AuthPaths,
   type Credentials,
 } from "./chatgpt-auth.ts";
@@ -101,6 +103,14 @@ describe("the credential file", () => {
     expect(await ensureHostId(paths.hostIdFile)).toEqual({ id: first.id, created: false });
     expect((await stat(paths.hostIdFile)).mode & 0o777).toBe(0o600);
   });
+
+  it("imports another computer's sign-in with this host's id", async () => {
+    expect((await rejection(importCredentials(paths, JSON.stringify(saved()), "copy.json"))).kind).toBe("missing");
+    const { id } = await ensureHostId(paths.hostIdFile);
+    await importCredentials(paths, JSON.stringify(saved()), "copy.json");
+    expect(await readCredentials(paths.file)).toEqual({ ...saved(), ext_agent_host_id: id });
+    expect(id).not.toBe(HOST);
+  });
 });
 
 describe("tokens at run time", () => {
@@ -158,5 +168,30 @@ describe("tokens at run time", () => {
     expect((await rejection(auth.token())).kind).toBe("plan");
     await saveCredentials(paths.file, saved({ access_token: undefined, refresh_token: undefined }));
     expect((await rejection(auth.token())).kind).toBe("missing");
+  });
+});
+
+describe("signing out", () => {
+  const DISCOVERY = "https://auth.openai.com/.well-known/openid-configuration";
+  const REVOKE = "https://auth.openai.com/api/accounts/oauth/revoke";
+
+  it("revokes the refresh token, retrying a 5xx, then clears the tokens and keeps the registration", async () => {
+    await saveCredentials(paths.file, saved());
+    const answers = [new Response("", { status: 503 }), new Response("", { status: 200 })];
+    const { fetch, calls } = fakeServer([], { [DISCOVERY]: () => Response.json({ revocation_endpoint: REVOKE }), [REVOKE]: () => answers.shift() as Response });
+    expect(await signOut(paths, { fetch, retryMs: 1 })).toBe(true);
+    const revokes = calls.filter((call) => call.url === REVOKE);
+    expect(revokes).toHaveLength(2);
+    expect(Object.fromEntries(revokes[0]?.form ?? [])).toEqual({ token: "refresh-1", token_type_hint: "refresh_token", client_id: CLIENT });
+    const left = await readCredentials(paths.file);
+    expect(left).toMatchObject({ client_id: CLIENT, subject: "user-1", ext_agent_host_id: HOST });
+    expect(JSON.stringify(left)).not.toMatch(/access-1|refresh-1|id-1/);
+  });
+
+  it("clears the tokens and says so when the revocation isn't confirmed", async () => {
+    await saveCredentials(paths.file, saved());
+    const { fetch } = fakeServer([], { [DISCOVERY]: () => Response.json({ revocation_endpoint: REVOKE }), [REVOKE]: () => new Response("", { status: 400 }) });
+    expect(await signOut(paths, { fetch, retryMs: 1 })).toBe(false);
+    expect(await readFile(paths.file, "utf8")).not.toContain("refresh-1");
   });
 });
