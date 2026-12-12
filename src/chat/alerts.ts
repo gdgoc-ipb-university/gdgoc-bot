@@ -1,64 +1,125 @@
 import { incidentTime, type IncidentPoster } from "../incident.ts";
 import type { Logger } from "../log.ts";
-import type { AnthropicWatch, Incident, IncidentKind } from "./anthropic.ts";
 
 /**
- * Tells the Core Team's incident channel when the chat's calls to Anthropic fail in a way a
- * person must fix (#86): the key, the billing, or a rate limit, overload or connection
- * problem that lasts. Each kind posts at most once per cooldown, and the next answer after a
- * post says the chat recovered, once. In memory: a restart forgets what was posted.
+ * Tells the Core Team's incident channel when the chat's calls to Anthropic (#86) or to the
+ * ChatGPT plan (#211) fail in a way a person must fix: the key or the sign-in, the billing or
+ * the plan, or a rate limit, overload or connection problem that lasts. Each kind posts at most
+ * once per cooldown, and the next answer after a post says the chat recovered, once. In memory:
+ * a restart forgets what was posted.
  *
- * A post carries fixed text, Anthropic's status and error type, and the time: never what a
- * member wrote, a name or the key.
+ * A post carries fixed text, the provider's status and error type or code, and the time: never
+ * what a member wrote, a name, the key or a token.
  */
+
+/**
+ * A failure someone has to look at: the key or the sign-in, Anthropic's billing, the ChatGPT
+ * plan's limit, plan usage not allowed for the account or workspace, a rate limit or overload
+ * that lasts, or the connection.
+ */
+export type IncidentKind = "key" | "billing" | "plan" | "eligibility" | "busy" | "connection";
+
+export interface Incident {
+  kind: IncidentKind;
+  /** The provider's HTTP status, if it answered. */
+  status: number | undefined;
+  /** Its error type or code, such as `authentication_error`; for a connection, `timeout` or `connection`. */
+  type: string | undefined;
+}
+
+/** Called without waiting; whatever it does, the member's reply goes out as before. */
+export interface ChatWatch {
+  failed(incident: Incident): void;
+  /** The provider answered, a refusal included. */
+  answered(): void;
+}
+
+/** The providers with alerts. */
+export type AlertProvider = "anthropic" | "chatgpt";
 
 /** How long one kind stays quiet after it posts. */
 export const ALERT_COOLDOWN_MS = 30 * 60_000;
-/** Rate limits, overload and timeouts post only after this many failed calls in a row, each already retried once by the SDK. */
+/** Rate limits, overload and timeouts post only after this many failed calls in a row, each already retried once. */
 export const ALERT_STREAK = 3;
 /** A failure this long after the one before starts the count again. */
 export const ALERT_STREAK_GAP_MS = 30 * 60_000;
 
 /** Kinds that one failure is enough for: nothing gets better until someone acts. */
-const AT_ONCE = new Set<IncidentKind>(["key", "billing"]);
+const AT_ONCE = new Set<IncidentKind>(["key", "billing", "plan", "eligibility"]);
 
-const TEXT: Record<IncidentKind, { what: string; check: string; after: string }> = {
-  key: {
-    what: "Anthropic rejected the API key.",
-    check: "`ANTHROPIC_API_KEY` in `~/credentials/gdgoc-bot/env` on the bot's host (docs/DEPLOY.md names it), and that the key is still active under API keys in the Anthropic Console. Until then Gogo answers members with a short apology.",
-    after: "the rejected key",
+interface Text {
+  what: string;
+  check: string;
+  after: string;
+}
+
+const NAMES: Record<AlertProvider, string> = { anthropic: "Anthropic", chatgpt: "ChatGPT" };
+
+const TEXT: Record<AlertProvider, Partial<Record<IncidentKind, Text>>> = {
+  anthropic: {
+    key: {
+      what: "Anthropic rejected the API key.",
+      check: "`ANTHROPIC_API_KEY` in `~/credentials/gdgoc-bot/env` on the bot's host (docs/DEPLOY.md names it), and that the key is still active under API keys in the Anthropic Console. Until then Gogo answers members with a short apology.",
+      after: "the rejected key",
+    },
+    billing: {
+      what: "Anthropic won't bill the chat's requests: the credits ran out or a spend limit was reached.",
+      check: "the credit balance under Billing and the spend limits under Limits in the Anthropic Console. Gogo rests until the next WIB day, then tries again.",
+      after: "the billing problem",
+    },
+    busy: {
+      what: `Anthropic keeps rate limiting the chat or is overloaded: ${ALERT_STREAK} or more failed calls in a row.`,
+      check: "status.anthropic.com, and the rate limits under Limits in the Anthropic Console. Meanwhile Gogo tells members it's resting or busy, and tries again by itself.",
+      after: "the rate limiting or overload",
+    },
+    connection: {
+      what: `Anthropic keeps timing out or can't be reached: ${ALERT_STREAK} or more failed calls in a row.`,
+      check: "the network of the bot's host (docs/DEPLOY.md names it) and status.anthropic.com. Meanwhile Gogo answers members with the busy reply or a short apology.",
+      after: "the timeouts or lost connections",
+    },
   },
-  billing: {
-    what: "Anthropic won't bill the chat's requests: the credits ran out or a spend limit was reached.",
-    check: "the credit balance under Billing and the spend limits under Limits in the Anthropic Console. Gogo rests until the next WIB day, then tries again.",
-    after: "the billing problem",
-  },
-  busy: {
-    what: `Anthropic keeps rate limiting the chat or is overloaded: ${ALERT_STREAK} or more failed calls in a row.`,
-    check: "status.anthropic.com, and the rate limits under Limits in the Anthropic Console. Meanwhile Gogo tells members it's resting or busy, and tries again by itself.",
-    after: "the rate limiting or overload",
-  },
-  connection: {
-    what: `Anthropic keeps timing out or can't be reached: ${ALERT_STREAK} or more failed calls in a row.`,
-    check: "the network of the bot's host (docs/DEPLOY.md names it) and status.anthropic.com. Meanwhile Gogo answers members with the busy reply or a short apology.",
-    after: "the timeouts or lost connections",
+  chatgpt: {
+    key: {
+      what: "OpenAI no longer accepts the chat's ChatGPT sign-in, or there is none.",
+      check: "`pnpm chatgpt-auth status` on the bot's host, then sign in again and import it as in docs/DEPLOY.md (\"Chat on the ChatGPT plan\"). Until then Gogo answers members with a short apology; `CHAT_PROVIDER=gemini` is the rollback.",
+      after: "the sign-in problem",
+    },
+    plan: {
+      what: "The ChatGPT plan's usage limit was reached (plan limit).",
+      check: "https://chatgpt.com/settings/usage. OpenAI gives no reset time: Gogo tells members it's resting and tries again every 15 minutes.",
+      after: "the plan limit",
+    },
+    eligibility: {
+      what: "ChatGPT plan use isn't enabled for the signed-in account or its workspace.",
+      check: "whether the workspace allows apps to use the ChatGPT plan, or sign in again with `--consent` (docs/DEPLOY.md). Until then Gogo answers members with a short apology; `CHAT_PROVIDER=gemini` is the rollback.",
+      after: "plan use not being enabled",
+    },
+    busy: {
+      what: `OpenAI keeps failing or rate limiting the chat: ${ALERT_STREAK} or more failed calls in a row.`,
+      check: "status.openai.com. Meanwhile Gogo tells members it's resting or busy, and tries again by itself.",
+      after: "the failures or rate limiting",
+    },
+    connection: {
+      what: `OpenAI keeps timing out or can't be reached: ${ALERT_STREAK} or more failed calls in a row.`,
+      check: "the network of the bot's host (docs/DEPLOY.md names it) and status.openai.com. Meanwhile Gogo answers members with the busy reply or a short apology.",
+      after: "the timeouts or lost connections",
+    },
   },
 };
 
-const TITLE = "**Gogo alert** · chat (Anthropic)";
-
-export interface AnthropicAlertsOptions {
+export interface ChatAlertsOptions {
+  provider: AlertProvider;
   post: IncidentPoster;
   log: Logger;
   now?: () => number;
 }
 
-export interface AnthropicAlerts extends AnthropicWatch {
+export interface ChatAlerts extends ChatWatch {
   /** Resolves once every post started so far has finished; for tests. */
   settled(): Promise<void>;
 }
 
-export function createAnthropicAlerts({ post, log, now = Date.now }: AnthropicAlertsOptions): AnthropicAlerts {
+export function createChatAlerts({ provider, post, log, now = Date.now }: ChatAlertsOptions): ChatAlerts {
   const postedAt = new Map<IncidentKind, number>();
   /** Kinds posted since the last answer, so the next answer says they've passed. */
   const open = new Set<IncidentKind>();
@@ -79,6 +140,8 @@ export function createAnthropicAlerts({ post, log, now = Date.now }: AnthropicAl
     failed(incident: Incident) {
       const at = now();
       const { kind } = incident;
+      const message = alertMessage(provider, incident, at);
+      if (!message) return;
       if (!AT_ONCE.has(kind)) {
         const streak = streaks.get(kind);
         const count = streak && at - streak.lastAt <= ALERT_STREAK_GAP_MS ? streak.count + 1 : 1;
@@ -89,7 +152,7 @@ export function createAnthropicAlerts({ post, log, now = Date.now }: AnthropicAl
       if (last !== undefined && at - last < ALERT_COOLDOWN_MS) return;
       postedAt.set(kind, at);
       open.add(kind);
-      send(alertMessage(incident, at), { kind, status: incident.status, type: incident.type });
+      send(message, { kind, status: incident.status, type: incident.type });
     },
 
     answered() {
@@ -97,7 +160,7 @@ export function createAnthropicAlerts({ post, log, now = Date.now }: AnthropicAl
       if (open.size === 0) return;
       const kinds = [...open];
       open.clear();
-      send(recoveredMessage(kinds, now()), { kind: "recovered", after: kinds });
+      send(recoveredMessage(provider, kinds, now()), { kind: "recovered", after: kinds });
     },
 
     async settled() {
@@ -106,12 +169,13 @@ export function createAnthropicAlerts({ post, log, now = Date.now }: AnthropicAl
   };
 }
 
-/** The Discord message for one kind. */
-export function alertMessage(incident: Incident, at: number): string {
-  const text = TEXT[incident.kind];
+/** The Discord message for one kind, or none for a kind the provider doesn't have. */
+export function alertMessage(provider: AlertProvider, incident: Incident, at: number): string | undefined {
+  const text = TEXT[provider][incident.kind];
+  if (!text) return undefined;
   const status = incident.status === undefined ? "no response" : String(incident.status);
   return [
-    TITLE,
+    `**Gogo alert** · chat (${NAMES[provider]})`,
     text.what,
     `Status: ${status}${incident.type ? ` ${incident.type}` : ""}`,
     `Time: ${incidentTime(at)}`,
@@ -119,7 +183,8 @@ export function alertMessage(incident: Incident, at: number): string {
   ].join("\n");
 }
 
-/** One line once Anthropic answers again. */
-export function recoveredMessage(kinds: readonly IncidentKind[], at: number): string {
-  return `${TITLE} · recovered: Anthropic answered again at ${incidentTime(at)}, after ${kinds.map((kind) => TEXT[kind].after).join(" and ")}.`;
+/** One line once the provider answers again. */
+export function recoveredMessage(provider: AlertProvider, kinds: readonly IncidentKind[], at: number): string {
+  const answered = provider === "chatgpt" ? "OpenAI" : NAMES[provider];
+  return `**Gogo alert** · chat (${NAMES[provider]}) · recovered: ${answered} answered again at ${incidentTime(at)}, after ${kinds.map((kind) => TEXT[provider][kind]?.after ?? kind).join(" and ")}.`;
 }

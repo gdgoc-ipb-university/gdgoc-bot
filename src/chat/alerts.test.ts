@@ -2,9 +2,9 @@ import Anthropic from "@anthropic-ai/sdk";
 import { describe, expect, it, vi } from "vitest";
 import { createIncidentPoster } from "../incident.ts";
 import { createLogger } from "../log.ts";
-import { ALERT_COOLDOWN_MS, ALERT_STREAK_GAP_MS, createAnthropicAlerts } from "./alerts.ts";
+import { ALERT_COOLDOWN_MS, ALERT_STREAK_GAP_MS, createChatAlerts, type Incident } from "./alerts.ts";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { createAnthropic, type AnthropicClient, type Incident } from "./anthropic.ts";
+import { createAnthropic, type AnthropicClient } from "./anthropic.ts";
 import { ModelError } from "./gemini.ts";
 
 const WEBHOOK = "https://discord.com/api/webhooks/123456789012345678/secret-webhook-token";
@@ -26,12 +26,12 @@ function setup(webhook: string | null = WEBHOOK) {
   });
   const lines: string[] = [];
   const log = createLogger({ level: "debug", write: (line) => void lines.push(line) });
-  const alerts = createAnthropicAlerts({ post: createIncidentPoster(webhook ?? undefined, log, fetcher), log, now: () => clock });
+  const alerts = createChatAlerts({ provider: "anthropic", post: createIncidentPoster(webhook ?? undefined, log, fetcher), log, now: () => clock });
   const posts = () => fetcher.mock.calls.map(([, init]) => (JSON.parse(init?.body as string) as { content: string }).content);
   return { alerts, fetcher, posts, lines, advance: (ms: number) => void (clock += ms) };
 }
 
-describe("createAnthropicAlerts", () => {
+describe("createChatAlerts", () => {
   it("posts a rejected key at once, in the site's format, with no mentions", async () => {
     const { alerts, fetcher, posts } = setup();
     alerts.failed(KEY_REJECTED);
@@ -132,13 +132,47 @@ describe("createAnthropicAlerts", () => {
   });
 });
 
+describe("the alerts on the ChatGPT plan (#211)", () => {
+  function chatgpt() {
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      void url;
+      void init;
+      return new Response(null, { status: 204 });
+    });
+    const log = createLogger({ level: "error", write: () => undefined });
+    const alerts = createChatAlerts({ provider: "chatgpt", post: createIncidentPoster(WEBHOOK, log, fetcher), log, now: () => START });
+    const posts = () => fetcher.mock.calls.map(([, init]) => (JSON.parse(init?.body as string) as { content: string }).content);
+    return { alerts, posts };
+  }
+
+  it("posts the plan limit and plan use not enabled at once, each in its own words, and the recovery as OpenAI's", async () => {
+    const { alerts, posts } = chatgpt();
+    alerts.failed({ kind: "plan", status: 429, type: "subscription_sharing_usage_limit_exceeded" });
+    alerts.failed({ kind: "eligibility", status: 403, type: "subscription_sharing_user_not_eligible" });
+    alerts.answered();
+    await alerts.settled();
+    const [plan, eligibility, recovered] = posts();
+    expect(plan?.split("\n").slice(0, 3)).toEqual(["**Gogo alert** · chat (ChatGPT)", "The ChatGPT plan's usage limit was reached (plan limit).", "Status: 429 subscription_sharing_usage_limit_exceeded"]);
+    expect(plan).toContain("https://chatgpt.com/settings/usage");
+    expect(eligibility).toContain("ChatGPT plan use isn't enabled for the signed-in account or its workspace.");
+    expect(recovered).toBe("**Gogo alert** · chat (ChatGPT) · recovered: OpenAI answered again at 22 Nov 2026, 23:10:05 WIB, after the plan limit and plan use not being enabled.");
+  });
+
+  it("posts nothing for a kind ChatGPT doesn't have", async () => {
+    const { alerts, posts } = chatgpt();
+    alerts.failed({ kind: "billing", status: 402, type: undefined });
+    await alerts.settled();
+    expect(posts()).toEqual([]);
+  });
+});
+
 describe("the alerts on the Anthropic model", () => {
   const request = { system: "Kamu Gogo.", turns: [{ role: "user" as const, text: "<pesan>\nKapan final Tech League?\n</pesan>" }] };
   const answer = { id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: "Hai!", citations: null }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 2 } } as unknown as BetaMessage;
 
   function model(results: (BetaMessage | Error)[], fetcher: typeof fetch) {
     const log = createLogger({ level: "error", write: () => undefined });
-    const alerts = createAnthropicAlerts({ post: createIncidentPoster(WEBHOOK, log, fetcher), log });
+    const alerts = createChatAlerts({ provider: "anthropic", post: createIncidentPoster(WEBHOOK, log, fetcher), log });
     const client: AnthropicClient = {
       beta: {
         messages: {

@@ -7,7 +7,6 @@ import type {
   BetaTextBlock,
   BetaTextBlockParam,
   BetaTool,
-  BetaToolResultBlockParam,
   BetaToolUnion,
   BetaToolUseBlock,
   BetaUsage,
@@ -16,9 +15,10 @@ import type {
   MessageCreateParamsNonStreaming as BetaMessageCreateParamsNonStreaming,
 } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { ThinkingLevel } from "../config.ts";
-import { memoryEditOf } from "./facts.ts";
-import { MAX_OUTPUT_TOKENS, ModelError, type AnswerOptions, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
-import { FINISH_TOOL, MEMORY_TOOL as MEMORY, NOTE_TOOL as NOTE, REACT_TOOL, READ_TOOL, SEARCH_TOOL, SEND_TOOL, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, searchInput, sendInput, siteInput, threadInput, type ToolResult, type ToolSpec } from "./tools.ts";
+import type { ChatWatch, Incident } from "./alerts.ts";
+import { MAX_OUTPUT_TOKENS, ModelError, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
+import { MEMORY_TOOL as MEMORY, NOTE_TOOL as NOTE, TOOL_SPECS, type ToolSpec } from "./tools.ts";
+import { MAX_ROUNDS, TURN_BUDGET_MS, newTurn, runRound } from "./turn.ts";
 
 /**
  * The chat's model on Anthropic's Messages API, Claude Sonnet by default (#86, #154), through
@@ -54,14 +54,6 @@ const toolOf = ({ name, description, input_schema }: ToolSpec): BetaTool => ({ n
 export const TOOLS: readonly BetaTool[] = TOOL_SPECS.map(toolOf);
 export const NOTE_TOOL = toolOf(NOTE);
 export const MEMORY_TOOL = toolOf(MEMORY);
-/** Changes to the community memory one answer may make (#118 review); calls past it are refused. */
-export const MEMORY_EDITS_PER_ANSWER = 2;
-/** And a digest, which reads a whole channel. */
-export const MEMORY_EDITS_PER_DIGEST = 3;
-/** A turn's bounds (#155): requests to the model, tool calls, and its time; each tool's waits end sooner. */
-export const MAX_ROUNDS = 6;
-export const MAX_CALLS = 8;
-export const TURN_BUDGET_MS = 90_000;
 /** Searches and page reads one request may make (#157); a turn makes at most `MAX_ROUNDS` requests. */
 export const WEB_SEARCHES = 3;
 export const WEB_READS = 3;
@@ -88,35 +80,6 @@ const CHAPTER_LOCATION = { type: "approximate", city: "Bogor", region: "West Jav
 export const WEB_SEARCH_TOOL: BetaWebSearchTool20260209 = { type: "web_search_20260209", name: "web_search", max_uses: WEB_SEARCHES, user_location: CHAPTER_LOCATION };
 export const WEB_FETCH_TOOL: BetaWebFetchTool20260318 = { type: "web_fetch_20260318", name: "web_fetch", max_uses: WEB_READS, max_content_tokens: WEB_PAGE_TOKENS };
 export const WEB_TOOLS: readonly BetaToolUnion[] = [WEB_SEARCH_TOOL, WEB_FETCH_TOOL];
-/** A message's or reaction's waits, the writer's typing and another turn holding the channel among them. */
-export const TOOL_TIMEOUT_MS = 60_000;
-/** Reads of the channel one turn may make (#156); a call past them is refused. */
-export const READS_PER_TURN = 2;
-/** How long one read, or starting a thread, waits for Discord. */
-export const READ_TIMEOUT_MS = 15_000;
-/** Reads of the site one turn may make (#158): Tech League's guide and three categories' guidebooks at most (#207). */
-export const SITE_READS_PER_TURN = 4;
-/** Searches of the community memory one turn may make (#159). */
-export const SEARCHES_PER_TURN = 3;
-/** What the model reads back from a tool it may not use on this message. */
-const CLOSED_TOOL = "Alat ini tidak tersedia di pesan ini.";
-/** What the model reads back after writing the note. */
-const NOTE_SAVED = "Catatan disimpan. Sekarang jawab pesannya sepenuhnya, termasuk pertanyaannya kalau ada; jangan hanya bilang sudah dicatat.";
-/** After the note or a memory change, where the model sends its own messages: its words only reach anyone through send_message (#155). */
-const THEN_SEND = " Kirim jawabanmu lewat send_message.";
-/** After `finish_turn` where nothing can be sent, as in a digest. */
-const FINISHED = "Giliran selesai.";
-/** A call past the turn's calls or time: not run, and the turn ends. */
-const SPENT = "Tidak dijalankan: giliran ini sudah sampai batasnya. Giliran selesai.";
-/**
- * `finish_turn` beside a message refused for something the model can fix, such as a link it may not
- * give (#157): the turn goes on, so the message can be sent again.
- */
-const NOT_FINISHED = "Belum selesai: ada pesan di respons ini yang tidak terkirim. Perbaiki seperti kata hasilnya dan kirim lagi, lalu panggil finish_turn.";
-/** A call after one that stopped the turn in the same response, superseded or out of time: not run. */
-const ENDED = "Tidak dijalankan: giliran sudah selesai.";
-/** A tool that threw: a bug, which the model only hears of. */
-const BROKEN = "Alat ini gagal dijalankan.";
 
 /** Only the part of the SDK the chat uses, so tests can stand in for it. */
 export interface AnthropicClient {
@@ -132,29 +95,11 @@ export interface AnthropicOptions {
    */
   thinkingLevel?: ThinkingLevel;
   /** Told of failures a person must fix and of every answer, for the incident alerts. */
-  watch?: AnthropicWatch;
+  watch?: ChatWatch;
   /** Replaced in tests. */
   client?: AnthropicClient;
   /** A turn's time, `TURN_BUDGET_MS`, twice that with the web tools; shorter in tests. */
   turnMs?: number;
-}
-
-/** A failure someone has to look at: the key, the billing, a rate limit or overload that lasts, or the connection. */
-export type IncidentKind = "key" | "billing" | "busy" | "connection";
-
-export interface Incident {
-  kind: IncidentKind;
-  /** Anthropic's HTTP status, if it answered. */
-  status: number | undefined;
-  /** Anthropic's error type, such as `authentication_error`; for a connection, `timeout` or `connection`. */
-  type: string | undefined;
-}
-
-/** Called without waiting; whatever it does, the member's reply goes out as before. */
-export interface AnthropicWatch {
-  failed(incident: Incident): void;
-  /** Anthropic answered, a refusal included. */
-  answered(): void;
 }
 
 /** Anthropic's stop reasons, as the chat reads Gemini's finish reasons. */
@@ -217,7 +162,7 @@ function fallbackOf(model: string): Partial<Pick<BetaMessageCreateParamsNonStrea
 export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, turnMs = TURN_BUDGET_MS }: AnthropicOptions): ChatModel {
   const sdk: AnthropicClient = client ?? new Anthropic({ apiKey, timeout: ANTHROPIC_TIMEOUT_MS, maxRetries: ANTHROPIC_MAX_RETRIES });
   // A watcher that throws is a bug in the alerts, never a reason to fail the reply.
-  const tell = (call: (watch: AnthropicWatch) => void) => {
+  const tell = (call: (watch: ChatWatch) => void) => {
     if (!watch) return;
     try {
       call(watch);
@@ -253,10 +198,9 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
       const limit = web ? WEB_TURN_FACTOR * turnMs : turnMs;
       const budget = AbortSignal.timeout(limit);
       const turn = brief ? options?.signal : options?.signal ? AbortSignal.any([options.signal, budget]) : budget;
-      const tools: TurnTools = { noteTool, memoryTool, digest, edits: 0, reads: 0, siteReads: 0, searches: 0, note: undefined, finished: false, late: false, acted: 0, delivered: 0, sent: 0 };
+      const tools = newTurn({ noteTool, memoryTool, digest });
       const responses: BetaMessage[] = [];
       const used: WebUse = { searches: [], reads: [], found: [], errors: [] };
-      let calls = 0;
       try {
         for (const transcript = [...messages]; ; ) {
           const request = { ...(turn ? { signal: turn } : {}), ...(web ? { timeout: WEB_TIMEOUT_MS } : {}) };
@@ -277,38 +221,11 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
           // Tools run only on a turn that stopped to call them: never on one cut short or refused.
           const uses = message.stop_reason === "tool_use" ? message.content.filter((block): block is BetaToolUseBlock => block.type === "tool_use") : [];
           if (uses.length === 0) break;
-          // Every call gets a result, in order, all of a round's in one message; past the turn's calls or time, a refusal that ends it.
-          // `finish_turn` ends the turn after its round, its other calls still run; a superseded turn, a wait that ran out or the
-          // limits stop it at once, the rest answered unrun.
-          const results: BetaToolResultBlockParam[] = [];
-          let ended = false;
-          let stopped = false;
-          let finishedAt: number | undefined;
-          let refused = false;
-          for (const use of uses) {
-            let result: ToolResult = stopped ? { content: ENDED, error: true } : { content: SPENT, error: true, end: true };
-            if (!stopped && !turn?.aborted && calls < MAX_CALLS) {
-              calls++;
-              result = await run(use, tools, options, turn);
-            }
-            results.push({ type: "tool_result", tool_use_id: use.id, content: result.content, ...(result.error ? { is_error: true } : {}) });
-            if (named(use.name) === FINISH_TOOL.name && result.end && !result.error) finishedAt = results.length - 1;
-            // Refused for what the model can fix: anything but a superseded turn or one out of time, which end it.
-            if (named(use.name) === SEND_TOOL.name && result.error && !result.end) refused = true;
-            if (result.end) {
-              ended = true;
-              stopped ||= named(use.name) !== FINISH_TOOL.name || result.error === true;
-            }
-          }
-          // A finish beside a refused message waits for it to be sent again (#157), within the turn's rounds and calls.
-          const finished = finishedAt !== undefined ? results[finishedAt] : undefined;
-          if (finished && refused && !stopped) {
-            results[finishedAt as number] = { ...finished, content: NOT_FINISHED, is_error: true };
-            ended = false;
-            tools.finished = false;
-          }
+          // Every call gets a result, in order, all of a round's in one message.
+          const { results, ended } = await runRound(uses, tools, options, turn);
           // The turn goes back as it came, thinking and any `fallback` block in place, and its results after it.
-          transcript.push({ role: "assistant", content: message.content }, { role: "user", content: results });
+          const content = results.map(({ id, content, error }) => ({ type: "tool_result" as const, tool_use_id: id, content, ...(error ? { is_error: true } : {}) }));
+          transcript.push({ role: "assistant", content: message.content }, { role: "user", content });
           // A digest has no one to answer: the facts are kept, and that's all.
           if (ended || digest || responses.length >= MAX_ROUNDS) break;
         }
@@ -329,8 +246,8 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
       const last = responses.at(-1) as BetaMessage;
       // With no message sent, the last words it wrote are the answer, from whichever round (#155): a model that writes its
       // answer beside the note, a reaction or finish_turn still answers. After a message, they're for no one.
-      const spoken = (calls > 0 || digest) && tools.sent === 0 ? [...responses].reverse().find((each) => textOf(each) && each.stop_reason !== "refusal") : undefined;
-      const answer = { ...read(last, calls > 0 || digest), ...(spoken && last.stop_reason !== "refusal" ? { text: textOf(spoken) } : {}) };
+      const spoken = (tools.calls > 0 || digest) && tools.sent === 0 ? [...responses].reverse().find((each) => textOf(each) && each.stop_reason !== "refusal") : undefined;
+      const answer = { ...read(last, tools.calls > 0 || digest), ...(spoken && last.stop_reason !== "refusal" ? { text: textOf(spoken) } : {}) };
       return {
         ...addUsage(answer, responses.slice(0, -1)),
         ...(tools.note !== undefined ? { note: tools.note } : {}),
@@ -340,118 +257,6 @@ export function createAnthropic({ apiKey, model, thinkingLevel, watch, client, t
       };
     },
   };
-}
-
-/** What a turn's tool calls may use and what they leave: the note, the memory's edits, whether it finished or ran late. */
-interface TurnTools {
-  noteTool?: boolean;
-  memoryTool?: boolean;
-  digest?: boolean;
-  edits: number;
-  /** Reads of the channel so far (#156). */
-  reads: number;
-  /** Reads of the site so far (#158). */
-  siteReads: number;
-  /** Searches of the community memory so far (#159). */
-  searches: number;
-  note: string | undefined;
-  finished: boolean;
-  late: boolean;
-  /** Messages and reactions the model asked for, those that went out, and the messages among them. */
-  acted: number;
-  delivered: number;
-  sent: number;
-}
-
-/** A tool call's name as the registry has it: one that differs only in case is the same tool. */
-function named(name: string): string {
-  return TOOL_SPECS.find((spec) => spec.name.toLowerCase() === name.toLowerCase())?.name ?? name;
-}
-
-/**
- * Runs one tool call and says what came of it; never throws. Sending and reacting go to the
- * turn's actions, with a signal that ends their waits at the turn's time or the tool's, whichever
- * comes first; the note and the memory as before (#100, #118).
- */
-async function run(use: BetaToolUseBlock, turn: TurnTools, options: AnswerOptions | undefined, signal: AbortSignal | undefined): Promise<ToolResult> {
-  const closed: ToolResult = { content: CLOSED_TOOL, error: true };
-  const actions = options?.actions;
-  /** An action's waits end at the turn's time or the tool's; one that ended its turn that way ran late, not superseded. */
-  const timed = async (act: (waits: AbortSignal) => Promise<ToolResult>): Promise<ToolResult> => {
-    const waits = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(TOOL_TIMEOUT_MS)]);
-    turn.acted++;
-    const result = await act(waits);
-    if (!result.error) turn.delivered++;
-    if (result.end && waits.aborted && !options?.signal?.aborted) turn.late = true;
-    return result;
-  };
-  try {
-    switch (named(use.name)) {
-      case SEND_TOOL.name: {
-        const input = sendInput(use.input);
-        if (typeof input === "string") return malformed(SEND_TOOL.name, input);
-        if (!actions) return closed;
-        const result = await timed((waits) => actions.send(input, waits));
-        if (!result.error) turn.sent++;
-        return result;
-      }
-      case REACT_TOOL.name: {
-        const input = reactInput(use.input);
-        if (typeof input === "string") return malformed(REACT_TOOL.name, input);
-        return actions ? await timed((waits) => actions.react(input, waits)) : closed;
-      }
-      case FINISH_TOOL.name:
-        turn.finished = true;
-        return actions?.finish() ?? { content: FINISHED, end: true };
-      case NOTE.name: {
-        if (!turn.noteTool) return closed;
-        const input: unknown = use.input;
-        if (!isRecord(input) || typeof input.note !== "string") return malformed(NOTE.name, "note harus teks");
-        turn.note = input.note;
-        return { content: NOTE_SAVED + (actions ? THEN_SEND : "") };
-      }
-      case MEMORY.name: {
-        const remember = options?.remember;
-        if (!turn.memoryTool || !remember) return closed;
-        const edit = memoryEditOf(use.input);
-        if (!edit) return malformed(MEMORY.name, "action harus save atau update");
-        const most = turn.digest ? MEMORY_EDITS_PER_DIGEST : MEMORY_EDITS_PER_ANSWER;
-        if (++turn.edits > most) return { content: `Tidak diubah: paling banyak ${most} perubahan ingatan sekaligus. Jangan bilang sudah diingat.`, error: true };
-        return { content: remember(edit) + (actions && !turn.digest ? THEN_SEND : "") };
-      }
-      case READ_TOOL.name: {
-        const input = readInput(use.input);
-        if (typeof input === "string") return malformed(READ_TOOL.name, input);
-        if (!actions?.read) return closed;
-        if (++turn.reads > READS_PER_TURN) return { content: `Tidak dibaca: paling banyak ${READS_PER_TURN} kali per giliran. Jawab dari yang sudah kamu baca.`, error: true };
-        return await actions.read(input, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(READ_TIMEOUT_MS)]));
-      }
-      case THREAD_TOOL.name: {
-        const input = threadInput(use.input);
-        if (typeof input === "string") return malformed(THREAD_TOOL.name, input);
-        if (!actions?.thread) return closed;
-        return await actions.thread(input, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(READ_TIMEOUT_MS)]));
-      }
-      case SITE_TOOL.name: {
-        const input = siteInput(use.input);
-        if (typeof input === "string") return malformed(SITE_TOOL.name, input);
-        if (!actions?.site) return closed;
-        if (++turn.siteReads > SITE_READS_PER_TURN) return { content: `Tidak dibaca: paling banyak ${SITE_READS_PER_TURN} kali per giliran. Jawab dari yang sudah kamu baca.`, error: true };
-        return await actions.site(input, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(READ_TIMEOUT_MS)]));
-      }
-      case SEARCH_TOOL.name: {
-        const input = searchInput(use.input);
-        if (typeof input === "string") return malformed(SEARCH_TOOL.name, input);
-        if (!actions?.search) return closed;
-        if (++turn.searches > SEARCHES_PER_TURN) return { content: `Tidak dicari: paling banyak ${SEARCHES_PER_TURN} kali per giliran. Jawab dari yang sudah kamu temukan.`, error: true };
-        return await actions.search(input, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(READ_TIMEOUT_MS)]));
-      }
-      default:
-        return { content: `Tidak ada alat ${use.name}. Alatmu: ${TOOL_SPECS.map((spec) => spec.name).join(", ")}.`, error: true };
-    }
-  } catch {
-    return { content: BROKEN, error: true };
-  }
 }
 
 /** The SDK's error as a kind. Most specific first: a timeout is a connection error, and both are API errors. */
