@@ -1,6 +1,6 @@
 # 0001. The bot lives in its own private repository
 
-- Status: Accepted
+- Status: Superseded by [0029](0029-the-repository-is-public.md)
 - Date: 2026-11-12
 - Links: E12 (#1), decided by Aldio (Web Tech); gdgoc-ipb-university/gdgoc-web#241 for the shared Discord application
 
