@@ -48,3 +48,4 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0025](0025-searching-the-community-memory.md) | Gogo searches the community memory by meaning on the site, and the prompt carries the 80 most used facts | 2026-12-04 |
 | [0026](0026-staff-teach-facts-in-chat.md) | Staff and the creator teach Gogo staff facts in a chat, official status included; a newer staff status beats the knowledge | 2026-12-05 |
 | [0027](0027-tech-league-guide-from-the-site.md) | Gogo reads Tech League's guide and each category's guidebook from the site | 2026-12-07 |
+| [0028](0028-chat-on-the-chatgpt-plan.md) | The chat can answer on a ChatGPT plan, through Sign in with ChatGPT | 2026-12-12 |
