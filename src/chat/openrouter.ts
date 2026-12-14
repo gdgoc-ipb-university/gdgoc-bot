@@ -1,4 +1,5 @@
-import type { ThinkingLevel } from "../config.ts";
+import { EXOSAI_MODEL, type ThinkingLevel } from "../config.ts";
+import { parseRetryAfter } from "../site/api.ts";
 import { MAX_OUTPUT_TOKENS, ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 
 /**
@@ -13,49 +14,73 @@ export const OPENROUTER_TIMEOUT_MS = 30_000;
 /** How the chapter shows on OpenRouter, for its app rankings. */
 export const OPENROUTER_APP = { referer: "https://www.gdgocipb.com", title: "Gogo · GDGoC IPB" };
 
-export interface OpenRouterOptions {
+interface CompletionOptions {
   apiKey: string;
-  /** Free models only, in the order to try them; config refuses anything else. */
-  models: readonly string[];
-  /** Sent as `reasoning.effort`, with the reasoning left out of the answer; with `auto`, or a model without effort levels, it picks its own. */
-  thinkingLevel?: ThinkingLevel;
   /** Replaced in tests. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   timeoutMs?: number;
   now?: () => number;
 }
 
+export interface OpenRouterOptions extends CompletionOptions {
+  /** Free models only, in the order to try them; config refuses anything else. */
+  models: readonly string[];
+  /** Sent as `reasoning.effort`, with the reasoning left out of the answer; with `auto`, or a model without effort levels, it picks its own. */
+  thinkingLevel?: ThinkingLevel;
+}
+
+type Provider = "openrouter" | "exosai";
+
 /** OpenRouter's finish reasons, as the chat reads Gemini's. */
 const FINISH: Record<string, string> = { stop: "STOP", length: "MAX_TOKENS", content_filter: "SAFETY", tool_calls: "TOOL_CALLS", error: "ERROR" };
 
-export function createOpenRouter({ apiKey, models, thinkingLevel, fetch = globalThis.fetch, timeoutMs = OPENROUTER_TIMEOUT_MS, now = Date.now }: OpenRouterOptions): ChatModel {
+export function createOpenRouter(options: OpenRouterOptions): ChatModel {
+  const { models, thinkingLevel } = options;
+  return completions(options, {
+    models,
+    ...(thinkingLevel && thinkingLevel !== "auto" ? { reasoning: { effort: thinkingLevel, exclude: true } } : {}),
+  });
+}
+
+/** ExosAI takes one free model, never a fallback list or reasoning controls (ADR 0030). */
+export function createExosAI(options: CompletionOptions): ChatModel {
+  return completions(options, { model: EXOSAI_MODEL });
+}
+
+function completions(
+  { apiKey, fetch = globalThis.fetch, timeoutMs = OPENROUTER_TIMEOUT_MS, now = Date.now }: CompletionOptions,
+  selection: { model: typeof EXOSAI_MODEL } | { models: readonly string[]; reasoning?: { effort: ThinkingLevel; exclude: true } },
+): ChatModel {
+  const provider = "model" in selection ? "exosai" : "openrouter";
+  const url = provider === "exosai" ? "https://api.exosai.tech/v1/chat/completions" : `${OPENROUTER_API}/chat/completions`;
+  const headers = {
+    Authorization: `Bearer ${apiKey}`,
+    "Content-Type": "application/json",
+    ...(provider === "openrouter" ? { "HTTP-Referer": OPENROUTER_APP.referer, "X-Title": OPENROUTER_APP.title } : {}),
+  };
   return {
     async answer({ system, turns }) {
       const signal = AbortSignal.timeout(timeoutMs);
-      const lost = (cause: unknown) =>
-        signal.aborted
-          ? new ModelError("timeout", `did not answer within ${timeoutMs} ms`, { provider: "openrouter", cause })
-          : new ModelError("network", "could not be reached", { provider: "openrouter", cause });
+      const lost = (cause: unknown) => {
+        // A fetch error can quote an invalid Authorization header.
+        const extra = { provider, cause: provider === "openrouter" ? cause : undefined };
+        return signal.aborted ? new ModelError("timeout", `did not answer within ${timeoutMs} ms`, extra) : new ModelError("network", "could not be reached", extra);
+      };
       const body = {
-        models,
+        ...selection,
         messages: [
           { role: "system", content: system },
           ...turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text })),
         ],
         max_tokens: MAX_OUTPUT_TOKENS,
-        ...(thinkingLevel && thinkingLevel !== "auto" ? { reasoning: { effort: thinkingLevel, exclude: true } } : {}),
       };
 
       let response: Response;
       try {
-        response = await fetch(`${OPENROUTER_API}/chat/completions`, {
+        response = await fetch(url, {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-            "HTTP-Referer": OPENROUTER_APP.referer,
-            "X-Title": OPENROUTER_APP.title,
-          },
+          headers,
+          ...(provider === "exosai" ? { redirect: "error" } : {}),
           body: JSON.stringify(body),
           signal,
         });
@@ -68,11 +93,11 @@ export function createOpenRouter({ apiKey, models, thinkingLevel, fetch = global
         json = await response.json();
       } catch (error) {
         if (signal.aborted) throw lost(error);
-        if (!response.ok) throw failure(response.status, undefined, response.headers, now());
-        throw new ModelError("invalid", "answered with something other than JSON", { provider: "openrouter", status: response.status });
+        if (!response.ok) throw failure(provider, response.status, undefined, response.headers, now());
+        throw new ModelError("invalid", "answered with something other than JSON", { provider, status: response.status });
       }
-      if (!response.ok) throw failure(response.status, json, response.headers, now());
-      return read(json, response.headers, now());
+      if (!response.ok) throw failure(provider, response.status, json, response.headers, now());
+      return read(provider, json, response.headers, now());
     },
   };
 }
@@ -87,13 +112,19 @@ const PER_MINUTE = 20;
  * whose `limit_source` is the provider's never is. The delay comes from `Retry-After`, or
  * from `X-RateLimit-Reset`, a time in ms.
  */
-function failure(status: number, json: unknown, headers: Headers, now: number): ModelError {
+function failure(provider: Provider, status: number, json: unknown, headers: Headers, now: number): ModelError {
   const error = isRecord(json) && isRecord(json.error) ? json.error : {};
   const message = typeof error.message === "string" ? error.message : "";
   const metadata = isRecord(error.metadata) ? error.metadata : {};
-  const extra = { provider: "openrouter", status };
+  const extra = { provider, status };
   const answered = `answered ${status}`;
 
+  // ExosAI can reject one prompt with 429. It isn't a reason to rest the entire chat.
+  if (provider === "exosai" && error.code === "content_policy_violation") return new ModelError("blocked", answered, extra);
+  if (status === 429 && provider === "exosai") {
+    const retryAfterMs = parseRetryAfter(headers.get("retry-after"), now);
+    return new ModelError("quota", answered, { ...extra, retryAfterMs, daily: error.code === "model_daily_quota_exceeded" });
+  }
   if (status === 429) {
     const seconds = Number(headers.get("retry-after"));
     const raw = Number(headers.get("x-ratelimit-reset"));
@@ -106,7 +137,7 @@ function failure(status: number, json: unknown, headers: Headers, now: number): 
   }
   // Credits run out below zero: free models stop too, until someone adds credits.
   if (status === 402) return new ModelError("quota", answered, { ...extra, daily: true });
-  if (status === 403 && (Array.isArray(metadata.reasons) || /moderat|flagged|guardrail/i.test(message))) return new ModelError("blocked", answered, extra);
+  if (provider === "openrouter" && status === 403 && (Array.isArray(metadata.reasons) || /moderat|flagged|guardrail/i.test(message))) return new ModelError("blocked", answered, extra);
   if (status === 401 || status === 403) return new ModelError("unauthorized", answered, extra);
   if (status === 408) return new ModelError("timeout", answered, extra);
   if (status >= 500) return new ModelError("unavailable", answered, extra);
@@ -114,21 +145,26 @@ function failure(status: number, json: unknown, headers: Headers, now: number): 
 }
 
 /** The first choice's text, its finish reason, the model that answered and the tokens; an error inside a 200 too. */
-function read(json: unknown, headers: Headers, now: number): ModelAnswer {
-  const extra = { provider: "openrouter", status: 200 };
+function read(provider: Provider, json: unknown, headers: Headers, now: number): ModelAnswer {
+  const extra = { provider, status: 200 };
   if (!isRecord(json)) throw new ModelError("invalid", "answered with something other than an object", extra);
   const errorCode = (value: unknown) => (isRecord(value) && typeof value.code === "number" ? value.code : undefined);
   const failed = errorCode(json.error);
-  if (failed !== undefined) throw failure(failed, json, headers, now);
+  if (failed !== undefined) throw failure(provider, failed, json, headers, now);
 
   const choice = Array.isArray(json.choices) && isRecord(json.choices[0]) ? json.choices[0] : undefined;
   if (!choice) throw new ModelError("invalid", "answered without a choice", extra);
   const choiceFailed = errorCode(choice.error);
-  if (choiceFailed !== undefined) throw failure(choiceFailed, { error: choice.error }, headers, now);
+  if (choiceFailed !== undefined) throw failure(provider, choiceFailed, { error: choice.error }, headers, now);
 
   const finish = typeof choice.finish_reason === "string" ? choice.finish_reason : undefined;
-  const finishReason = finish === undefined ? undefined : (FINISH[finish] ?? finish.toUpperCase());
-  const content = isRecord(choice.message) && typeof choice.message.content === "string" ? choice.message.content.trim() : "";
+  const finishReason = finish && Object.hasOwn(FINISH, finish) ? FINISH[finish] : provider === "openrouter" ? finish?.toUpperCase() : undefined;
+  let content = isRecord(choice.message) && typeof choice.message.content === "string" ? choice.message.content.trim() : "";
+  if (provider === "exosai") {
+    // Only final text, even when the model puts thoughts inline or runs out of tokens mid-thought.
+    content = content.replace(/^<think>[\s\S]*?<\/think>/i, "").trimStart();
+    if (/<\/?think\b/i.test(content)) throw new ModelError("invalid", "answered with unfinished reasoning", extra);
+  }
   if (!content) {
     if (finish === "content_filter") throw new ModelError("blocked", "blocked the answer", extra);
     throw new ModelError("invalid", `answered without text${finishReason ? `: ${finishReason}` : ""}`, extra);
@@ -145,7 +181,7 @@ function read(json: unknown, headers: Headers, now: number): ModelAnswer {
     promptTokens: count(usage.prompt_tokens),
     answerTokens: completion !== undefined && thoughts !== undefined ? completion - thoughts : completion,
     thoughtTokens: thoughts,
-    model: typeof json.model === "string" ? json.model : undefined,
+    model: provider === "exosai" ? EXOSAI_MODEL : typeof json.model === "string" ? json.model : undefined,
   };
 }
 

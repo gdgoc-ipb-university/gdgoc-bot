@@ -88,6 +88,7 @@ export const MAX_OUTPUT_TOKENS = 4_096;
 export type ModelErrorKind = "quota" | "unauthorized" | "blocked" | "unavailable" | "request" | "timeout" | "network" | "invalid";
 
 export class ModelError extends Error {
+  readonly provider: string;
   readonly kind: ModelErrorKind;
   readonly status: number | undefined;
   readonly retryAfterMs: number | undefined;
@@ -100,6 +101,7 @@ export class ModelError extends Error {
   ) {
     super(`${extra.provider ?? "gemini"} ${detail}`, { cause: extra.cause });
     this.name = "ModelError";
+    this.provider = extra.provider ?? "gemini";
     this.kind = kind;
     this.status = extra.status;
     this.retryAfterMs = extra.retryAfterMs;

@@ -1395,8 +1395,8 @@ describe("limits", () => {
     expect(answer).toHaveBeenCalledTimes(2);
   });
 
-  it("counts OpenRouter's free day from midnight UTC", async () => {
-    const { send, answer, now, advance } = setup({ config: { provider: "openrouter", dailyLimit: 1 } });
+  it.each(["openrouter", "exosai"] as const)("counts the %s cap from midnight UTC", async (provider) => {
+    const { send, answer, now, advance } = setup({ config: { provider, dailyLimit: 1 } });
     await send();
     expect(said(await send({ author: { id: "999999999999999991" } }))).toEqual([CHAT_TEXT.restingToday("Gogo")]);
     advance(nextQuotaDay(now(), "UTC") - now());
@@ -1404,9 +1404,9 @@ describe("limits", () => {
     expect(answer).toHaveBeenCalledTimes(2);
   });
 
-  it("stops at OpenRouter's daily cap and rests until midnight UTC, without asking again meanwhile", async () => {
-    const capped = new ModelError("quota", "answered 429", { provider: "openrouter", status: 429, daily: true });
-    const { send, answer, chat, now, advance } = setup({ config: { provider: "openrouter" }, answers: [capped, "Sudah bisa lagi."] });
+  it.each(["openrouter", "exosai"] as const)("rests after a daily %s quota error until midnight UTC, without asking again meanwhile", async (provider) => {
+    const capped = new ModelError("quota", "answered 429", { provider, status: 429, daily: true });
+    const { send, answer, chat, now, advance } = setup({ config: { provider }, answers: [capped, "Sudah bisa lagi."] });
     expect(said(await send())).toEqual([CHAT_TEXT.restingToday("Gogo")]);
     expect(chat.status().restingUntil).toBe(nextQuotaDay(now(), "UTC"));
     advance(60 * 60_000);
@@ -1414,6 +1414,14 @@ describe("limits", () => {
     expect(answer).toHaveBeenCalledOnce();
     advance(nextQuotaDay(now(), "UTC") - now());
     expect(said(await send({ author: { id: "999999999999999992" } }))).toEqual(["Sudah bisa lagi."]);
+  });
+
+  it("honours an ExosAI daily Retry-After beyond the bot's own UTC day", async () => {
+    const retryAfterMs = 24 * 60 * 60_000;
+    const capped = new ModelError("quota", "answered 429", { provider: "exosai", status: 429, daily: true, retryAfterMs });
+    const { send, chat, now } = setup({ config: { provider: "exosai" }, answers: [capped] });
+    await send();
+    expect(chat.status().restingUntil).toBe(now() + retryAfterMs);
   });
 
   it("rests as long as Google asks after a 429, without asking again meanwhile", async () => {

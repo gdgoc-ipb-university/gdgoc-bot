@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
-import { OPENROUTER_API, createOpenRouter, freeRequestsLeft, type OpenRouterOptions } from "./openrouter.ts";
+import { OPENROUTER_API, createExosAI, createOpenRouter, freeRequestsLeft, type OpenRouterOptions } from "./openrouter.ts";
 import type { ModelRequest } from "./prompt.ts";
 import { createChatModel } from "./start.ts";
 
@@ -158,6 +158,83 @@ describe("createOpenRouter", () => {
       const down = createOpenRouter({ apiKey: KEY, models: MODELS, fetch: () => Promise.reject(new Error("ECONNREFUSED")) });
       expect(await failure(down.answer(REQUEST))).toMatchObject({ kind: "network" });
     });
+  });
+});
+
+describe("ExosAI", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends only the pinned free model and text, and returns final content, never reasoning or arbitrary log fields", async () => {
+    const message = { role: "assistant", reasoning: "private", reasoning_content: "private", content: "<think>private\nthoughts</think>\nHai!" };
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => Response.json({ ...answer(null, { message }), model: "untrusted" }));
+    vi.stubGlobal("fetch", fetch);
+    const model = createChatModel({ provider: "exosai", apiKey: KEY, models: ["paid", ...MODELS], thinkingLevel: "high" });
+    const result = await model.answer({
+      ...REQUEST,
+      noteTool: true,
+      webTools: true,
+      turns: [...REQUEST.turns, { role: "user", text: "Halo!", images: [{ mediaType: "image/png", data: "private" }] }],
+    });
+    expect(fetch).toHaveBeenCalledOnce();
+    const [url, init] = fetch.mock.calls[0]!;
+    expect(url).toBe("https://api.exosai.tech/v1/chat/completions");
+    expect(init).toMatchObject({ method: "POST", redirect: "error" });
+    expect(init.headers).toEqual({ Authorization: `Bearer ${KEY}`, "Content-Type": "application/json" });
+    expect(JSON.parse(init.body as string)).toEqual({
+      model: "deepseek-v4.1-flash:free",
+      messages: [
+        { role: "system", content: REQUEST.system },
+        { role: "user", content: REQUEST.turns[0]?.text },
+        { role: "assistant", content: "Hai!" },
+        { role: "user", content: REQUEST.turns[2]?.text },
+        { role: "user", content: "Halo!" },
+      ],
+      max_tokens: MAX_OUTPUT_TOKENS,
+    });
+    expect(result).toEqual({ text: "Hai!", model: "deepseek-v4.1-flash:free", finishReason: "STOP", promptTokens: 2100, answerTokens: 40, thoughtTokens: 310 });
+  });
+
+  it.each([null, "", "<think>private", "<think>private</think>"])("rejects reasoning without an answer (%s)", async (content) => {
+    const body = answer(null, { message: { content, reasoning_content: "private" }, finish_reason: "private" });
+    const model = createExosAI({ apiKey: KEY, fetch: async () => Response.json(body) });
+    const result = model.answer(REQUEST);
+    await expect(result).rejects.toMatchObject({ kind: "invalid" });
+    await expect(result).rejects.toThrow(/^exosai (?!.*private)/);
+  });
+
+  it.each([
+    ["rate_limit_error", "12", false, 12_000],
+    ["rate_limit_error", new Date(NOW + 30_000).toUTCString(), false, 30_000],
+    ["model_daily_quota_exceeded", "3600", true, 3_600_000],
+  ] as const)("reads %s and Retry-After %s without OpenRouter's heuristics", async (code, delay, daily, retryAfterMs) => {
+    const headers = { "Retry-After": delay, "X-RateLimit-Limit": "50" };
+    const fetch = vi.fn(async () => Response.json({ error: { code, message: `daily ${KEY} Tech League` } }, { status: 429, headers }));
+    const model = createExosAI({ apiKey: KEY, fetch, now: () => NOW });
+    await expect(model.answer(REQUEST)).rejects.toMatchObject({ kind: "quota", status: 429, message: "exosai answered 429", retryAfterMs, daily });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it.each([400, 429])("blocks just this request for a %i content policy rejection, without retrying or exposing the reason", async (status) => {
+    const body = { error: { code: "content_policy_violation", message: `Tech League ${KEY}` } };
+    const fetch = vi.fn(async () => Response.json(body, { status, headers: { "Retry-After": "60" } }));
+    const model = createExosAI({ apiKey: KEY, fetch });
+    await expect(model.answer(REQUEST)).rejects.toMatchObject({ kind: "blocked", status, daily: false, retryAfterMs: undefined, message: `exosai answered ${status}` });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it("does not retain a fetch error quoting credentials and distinguishes a timeout", async () => {
+    const down = createExosAI({ apiKey: KEY, fetch: () => Promise.reject(new Error(`Bearer ${KEY} Tech League`)) });
+    await expect(down.answer(REQUEST)).rejects.toMatchObject({ kind: "network", message: "exosai could not be reached", cause: undefined });
+    const slow = createExosAI({
+      apiKey: KEY,
+      timeoutMs: 5,
+      fetch: (_, init) => {
+        const { promise, reject } = Promise.withResolvers<Response>();
+        init.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        return promise;
+      },
+    });
+    await expect(slow.answer(REQUEST)).rejects.toMatchObject({ kind: "timeout", message: "exosai did not answer within 5 ms" });
   });
 });
 

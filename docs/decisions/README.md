@@ -50,3 +50,4 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0027](0027-tech-league-guide-from-the-site.md) | Gogo reads Tech League's guide and each category's guidebook from the site | 2026-12-07 |
 | [0028](0028-chat-on-the-chatgpt-plan.md) | The chat can answer on a ChatGPT plan, through Sign in with ChatGPT | 2026-12-12 |
 | [0029](0029-the-repository-is-public.md) | The repository is public | 2026-12-12 |
+| [0030](0030-exosai-free-chat.md) | Gogo can answer direct questions on free DeepSeek V4.1 Flash through ExosAI | 2026-12-14 |
