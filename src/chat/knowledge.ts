@@ -7,7 +7,7 @@ const ROOT = new URL("../../", import.meta.url);
 const KNOWLEDGE_DIR = new URL("content/knowledge/", ROOT);
 
 /**
- * All of it goes into every request, so it stays short: about 5,000 tokens. Raised from 10,000
+ * Providers other than ExosAI get all of it, so it stays short: about 5,000 tokens. Raised from 10,000
  * for the website's how-to (#150), which covers every flow on the site; it sits in the cached
  * part of the instructions, read at a tenth of the price after the first request.
  */
@@ -92,13 +92,18 @@ export function parseKnowledge(markdown: string): KnowledgeSection[] {
 /** What marks a member-only section's title, for the model and for anyone reading the request. */
 export const MEMBERS_MARK = "(khusus member)";
 
+/** Filter before matching, so a guest can't even select a section by a members-only detail. */
+export function visibleText(section: KnowledgeSection, member: boolean): string {
+  return section.summary && !member ? section.summary : section.text;
+}
+
 /**
  * The knowledge as the model reads it: each section's title, source and text. For someone
  * without the Member role, a member-only section is its title, source and summary (#150).
  */
 export function formatKnowledge(knowledge: Knowledge, member: boolean): string {
   return knowledge.sections
-    .map(({ title, source, text, summary }) => `### ${summary ? `${title} ${MEMBERS_MARK}` : title}\nSumber: ${source}\n${summary && !member ? summary : text}`)
+    .map((section) => `### ${section.title}${section.summary ? ` ${MEMBERS_MARK}` : ""}\nSumber: ${section.source}\n${visibleText(section, member)}`)
     .join("\n\n");
 }
 

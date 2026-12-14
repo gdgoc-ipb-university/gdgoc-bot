@@ -119,6 +119,8 @@ function failure(provider: Provider, status: number, json: unknown, headers: Hea
   const extra = { provider, status };
   const answered = `answered ${status}`;
 
+  // ExosAI can reject one prompt with 429. It isn't a reason to rest the entire chat.
+  if (provider === "exosai" && error.code === "content_policy_violation") return new ModelError("blocked", answered, extra);
   if (status === 429 && provider === "exosai") {
     const retryAfterMs = parseRetryAfter(headers.get("retry-after"), now);
     return new ModelError("quota", answered, { ...extra, retryAfterMs, daily: error.code === "model_daily_quota_exceeded" });

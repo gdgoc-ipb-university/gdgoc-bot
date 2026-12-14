@@ -214,6 +214,14 @@ describe("ExosAI", () => {
     expect(fetch).toHaveBeenCalledOnce();
   });
 
+  it.each([400, 429])("blocks just this request for a %i content policy rejection, without retrying or exposing the reason", async (status) => {
+    const body = { error: { code: "content_policy_violation", message: `Tech League ${KEY}` } };
+    const fetch = vi.fn(async () => Response.json(body, { status, headers: { "Retry-After": "60" } }));
+    const model = createExosAI({ apiKey: KEY, fetch });
+    await expect(model.answer(REQUEST)).rejects.toMatchObject({ kind: "blocked", status, daily: false, retryAfterMs: undefined, message: `exosai answered ${status}` });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   it("does not retain a fetch error quoting credentials and distinguishes a timeout", async () => {
     const down = createExosAI({ apiKey: KEY, fetch: () => Promise.reject(new Error(`Bearer ${KEY} Tech League`)) });
     await expect(down.answer(REQUEST)).rejects.toMatchObject({ kind: "network", message: "exosai could not be reached", cause: undefined });

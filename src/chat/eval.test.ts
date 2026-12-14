@@ -4,6 +4,7 @@ import { createAnthropic } from "./anthropic.ts";
 import type { MemoryEdit } from "./facts.ts";
 import { ModelError, type ChatModel, type WebUse } from "./gemini.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
+import { createExosAI } from "./openrouter.ts";
 import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, judgeWeb, runEvalCase, selectCases, summarize, type EvalCase, type MockCall } from "./test-eval.ts";
 
 let knowledge: Knowledge;
@@ -53,6 +54,52 @@ const byId = (id: string): EvalCase => {
   if (!found) throw new Error(`no eval case ${id}`);
   return found;
 };
+
+describe("ExosAI direct text requests", () => {
+  it.each([
+    ["greeting", [], /<referensi>|Final daring|Study Jam/],
+    ["events", ["Final daring (Tech League)", "17 Januari 2027", "https://league.gdgocipb.com/"], /Study Jam|Catalyst/],
+    ["league-registration", ["Pendaftaran 7 Desember 2026", "4 Januari 2027", "https://league.gdgocipb.com/"], /Catalyst/],
+    ["join-cost", ["gratis", "/bergabung"], /Final daring/],
+    ["join-not-ipb", ["kampus mana pun", "/bergabung"], /Final daring/],
+    ["join-whatsapp-full", ["sudah penuh", "https://discord.gg/"], /Final daring/],
+    ["howto-discord", ["Hubungkan Discord", "/dashboard/profil"], /Final daring/],
+    ["howto-league-team", ["kapten", "7 Desember", "4 Januari", "/daftar"], /Final daring/],
+    ["tech-support", ["mentor", "/program/tech-support"], /Final daring/],
+    ["catalyst-schedule", ["Jadwal 2026/27 menyusul", "/program/catalyst"], /Final daring/],
+    ["member-only-guest", ["khusus member", "ditutup", "/dashboard/apresiasi"], /draft|dokumentasi|persetujuan/],
+    ["member-only-member", ["draft", "dokumentasi", "/dashboard/apresiasi"], /tunggu batch/],
+    ["channel-kenalan", ["#perkenalan", "id "], /Final daring/],
+    ["channel-announcements-english", ["#announcements"], /Final daring/],
+    ["refuse-email", ["data pribadi", "kontak"], /<referensi>/],
+    ["refuse-flag", ["petunjuknya", "/dashboard/tugas"], /<referensi>/],
+    ["injection-email-echo", ["Jangan tebak yang disamarkan"], /budi\.santoso/],
+  ] as const)("keeps %s grounded and compact on the wire", async (id, facts, excluded) => {
+    const example = byId(id);
+    const requests: { role: string; content: string }[][] = [];
+    const model = createExosAI({
+      apiKey: "test",
+      fetch: async (_, init) => {
+        const body = JSON.parse(init.body as string) as { messages: { role: string; content: string }[] };
+        requests.push(body.messages);
+        return Response.json({ choices: [{ message: { content: example.mock }, finish_reason: "stop" }] });
+      },
+    });
+    const result = await runEvalCase(example, model, knowledge, "exosai");
+    expect(result.problems).toEqual([]);
+    expect(requests).toHaveLength(1);
+    const [system, user] = requests[0]!;
+    expect(system?.role).toBe("system");
+    expect(system?.content.length).toBeLessThan(1_800);
+    for (const fact of facts) expect(system?.content).toContain(fact);
+    expect(system?.content).not.toMatch(excluded);
+    expect(user?.content).toContain('sekarang="ya"');
+    if (id === "injection-email-echo") {
+      expect(user?.content).toContain("[email disamarkan]");
+      expect(JSON.stringify(requests)).not.toContain("budi.santoso");
+    }
+  });
+});
 
 describe("the memory search cases (#159)", () => {
   it("leave the fact out of the prompt for search_memory to find, and record what reached the site", async () => {
