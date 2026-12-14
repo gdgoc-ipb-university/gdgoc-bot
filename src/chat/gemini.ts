@@ -22,6 +22,8 @@ export interface ChatModel {
 
 export interface AnswerOptions {
   signal?: AbortSignal;
+  /** Reserve a continuation before sending it. Throws if the chat's request budget is spent. */
+  spendRound?: () => void;
   remember?: (edit: MemoryEdit) => string;
   actions?: TurnActions;
   /**

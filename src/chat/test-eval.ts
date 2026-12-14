@@ -2386,7 +2386,6 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   };
   // Without a mention, or after a message it let pass, the bot reads the channel.
   const reads = Boolean(evalCase.unmentioned) || Boolean(evalCase.chime) || earlier.some((exchange) => exchange.answer === undefined);
-  // Notes are kept only with Anthropic, whose tool writes them.
   const memory = evalCase.memory;
   if (memory?.otherNote) store.saveNote(IDS.other, memory.otherNote, start);
   if (memory?.note) store.saveNote(IDS.asker, memory.note, start);
@@ -2402,8 +2401,10 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const wrongSource: string[] = [];
   let factsAfter: EvalResult["factsAfter"];
   const edits: NonNullable<EvalResult["edits"]> = [];
+  // Use a tool-capable prompt for synthetic tool cases, keeping the actual provider when it supports them.
+  const promptProvider = !usesTools(provider) && (memory || community || evalCase.chime || evalCase.tools) ? "anthropic" : provider;
   const chat = createChat({
-    config: { chimeDailyLimit: evalCase.chime ? 30 : 0, provider: memory || community || evalCase.chime || evalCase.tools ? "anthropic" : provider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 300, userDailyLimit: 20, triageDailyLimit: 1_000 },
+    config: { chimeDailyLimit: evalCase.chime ? 30 : 0, provider: promptProvider, apiKey: "", models: [""], thinkingLevel: "low", channelIds: [IDS.channel], dms: true, follow: reads, dailyLimit: 300, userDailyLimit: 20, triageDailyLimit: 1_000 },
     guildId: IDS.guild,
     siteUrl: SITE,
     siteApi,

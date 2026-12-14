@@ -184,6 +184,9 @@ export interface ChatOptions {
 
 type Where = "channel" | "thread" | "dm";
 
+/** A local continuation limit, not a provider quota error: don't put other people on cooldown. */
+class RoundLimit extends Error {}
+
 /** Where a turn posts once it started a thread on the message it answers (#156); unset, the message's own channel. */
 interface Place {
   thread?: { channel: AnyThreadChannel; name: string };
@@ -973,7 +976,7 @@ export function createChat(options: ChatOptions) {
     const name = message.client.user.displayName;
     const say = linesFor(question);
     const conversation = message.channelId;
-    // Only the asker's own note, and only with Anthropic, whose tool writes it (#100). In a
+    // Only the asker's own note, and only where the note tool is available (#100). In a
     // public channel without its DM lines; the tool only when their mode and message allow it.
     const notes = mayHaveNote(message);
     const kept = notes ? store.memberNote(message.author.id) : undefined;
@@ -1002,10 +1005,10 @@ export function createChat(options: ChatOptions) {
     // The creator's own messages are marked, so the model knows when they're in the conversation (#155).
     const byCreator = (id: string) => creatorId !== undefined && id === creatorId;
     const history = turns.map((turn) => ({ speaker: named(turn.speaker), question: turn.question, answer: turn.answer, ...(byCreator(turn.speaker) ? { creator: true } : {}) }));
-    // Short ids the model quote-replies and reacts by, with Anthropic, whose tools take them (#155): never Discord's.
+    // Short ids the model quote-replies and reacts by (#155): never Discord's.
     const targets = new Map<string, string>();
     const refOf = (id: string) => {
-      if (config.provider !== "anthropic") return {};
+      if (!usesTools(config.provider)) return {};
       const ref = `m${targets.size + 1}`;
       targets.set(ref, id);
       return { ref };
@@ -1147,8 +1150,20 @@ export function createChat(options: ChatOptions) {
       if (!delivery.acted()) giveBack?.();
       delivery.close();
     });
+    // The burst paid for the first request. Reserve each extra one before it goes out, even
+    // when the next response fails. A chime never spends the writer's personal allowance.
+    const spendRound = () => {
+      const at = now();
+      const personal = deciding !== "chime";
+      if (personal && !perPerson.allows(message.author.id, at)) throw new RoundLimit(say.enoughToday(name));
+      const spend = budget.spend(at);
+      if (!spend.ok) throw new RoundLimit(spend.reason === "daily" ? say.restingToday(name) : say.resting(name));
+      if (personal) perPerson.count(message.author.id, at);
+      limits.note(at);
+    };
     const answering = {
       signal,
+      ...(config.provider === "exosai" ? { spendRound } : {}),
       remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id, teacher, at: countedAt(message) }, burst),
       // Only a channel or a thread has messages to read (#156); in a DM the exchanges are all there already.
       actions:
@@ -1215,14 +1230,20 @@ export function createChat(options: ChatOptions) {
       });
     };
 
+    const limited = async (error: RoundLimit) => {
+      if (delivery.acted()) await commit(undefined, { stopped: true });
+      else if (!deciding && !burst.superseded) await reply(message, error.message);
+    };
     let result: ModelAnswer;
     try {
       result = await model.answer(request, answering);
       count(countedAt(message), spent(result));
       lastModel = result.model ?? config.models[0];
     } catch (error) {
+      if (error instanceof RoundLimit) return limited(error);
       // What went out before it failed stays said, and kept, with no failure line after it (#155).
       if (delivery.acted()) {
+        if (error instanceof ModelError && error.kind === "quota") budget.rest(error, now());
         if (error instanceof ModelError) log.warn("the model stopped after acting", { where, followed, kind: error.kind, error });
         else log.error("chat failed after acting", { where, followed, error });
         await commit(undefined, { stopped: true });
@@ -1250,19 +1271,24 @@ export function createChat(options: ChatOptions) {
       const last = request.turns.at(-1) ?? { role: "user" as const, text: "" };
       const again = { ...request, turns: [...request.turns.slice(0, -1), { ...last, text: `${last.text}\n(Pesan ini untukmu: balas dengan kata-kata, jangan diam dan jangan hanya emoji.)` }] };
       log.info("chat asked again for words", { where });
-      budget.note(startedAt);
       try {
+        if (answering.spendRound) answering.spendRound();
+        else budget.note(startedAt);
         const retried = await model.answer(again, answering);
         count(countedAt(message), spent(retried));
         result = { ...retried, requests: (retried.requests ?? 1) + (result.requests ?? 1) - 1 };
       } catch (error) {
         if (burst.superseded && !delivery.acted()) return;
+        if (error instanceof RoundLimit) return limited(error);
         if (!(error instanceof ModelError)) throw error;
+        if (error.kind === "quota") budget.rest(error, now());
         log.warn("the model did not answer", { where, kind: error.kind, status: error.status, error });
       }
     }
-    // A tool round is a request too.
-    for (let extra = (result.requests ?? 1) - 1; extra > 0; extra--) budget.note(startedAt);
+    // Providers without advance reservations report their extra requests with the answer.
+    if (!answering.spendRound) {
+      for (let extra = (result.requests ?? 1) - 1; extra > 0; extra--) budget.note(startedAt);
+    }
     const usage = { model: result.model, ms: now() - startedAt, promptTokens: result.promptTokens, thoughtTokens: result.thoughtTokens };
     // The model's own messages are the answer; text after them, or after finish_turn, is not for anyone (#155).
     const logged = delivery.delivered().messages.length > 0 || burst.superseded ? { finished: result.finished } : await speak(result, usage);
