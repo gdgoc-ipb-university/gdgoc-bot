@@ -99,6 +99,17 @@ describe("buildRequest", () => {
     expect(system).not.toMatch(/bantuan soal gambar|ucapkan selamat/);
   });
 
+  it("does not invite ExosAI to quote an earlier exchange with no targetable message", () => {
+    const request = buildRequest({
+      ...INPUT,
+      provider: "exosai",
+      history: [{ speaker: "Rina", question: "Kapan oprec?", answer: "Belum diumumkan." }],
+      context: [{ speaker: undefined, text: "Masih menunggu.", at: SERVER_TIME }],
+      ref: "m1",
+    });
+    expect(request.turns.at(-1)?.text).not.toContain("reply_to");
+  });
+
   it("limits ExosAI task refusals to explicit or known chapter work, not the word tugas", () => {
     const { system } = buildRequest({ ...INPUT, provider: "exosai", question: "Bantu tugas pemrograman dong" });
     expect(system).toContain('jelas disebut begitu atau cocok dengan tugas di data situs atau hasil read_site, bukan karena kata "tugas"');

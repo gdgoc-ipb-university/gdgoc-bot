@@ -131,6 +131,20 @@ describe("ExosAI tool and media evals", () => {
     expect(system).toMatch(/pertanyaan atau permintaan baru.*send_message/);
   });
 
+  it("directs ExosAI to quote the original question rather than the intervening message or the request", async () => {
+    const example = byId("tools-quote-reply");
+    const result = await runEvalCase(example, answering("", undefined, [], example.mockCalls), knowledge, "exosai");
+    expect(result.problems).toEqual([]);
+    const turn = result.request?.turns.at(-1)?.text;
+    expect(turn).toMatch(/<pesan id="m1" dari="Rina"[^>]*>\nada yang tau oprec Catalyst kapan\?/);
+    expect(turn).toMatch(/<pesan id="m2"[^>]*>.*mabar.*<pesan id="m3"[^>]*sekarang="ya">/s);
+    expect(turn).toMatch(/<\/pesan>\n\(Kalau menjawab pertanyaan terdahulu.*wajib balas dengan kutipan.*reply_to pada send_message dengan id pesan itu, bukan id pesan selingan atau permintaan sekarang="ya"/);
+    for (const replyTo of [undefined, "m2", "m3"]) {
+      const wrong = answering("", undefined, [], [{ send: { content: "Oprec Catalyst belum diumumkan.", replyTo } }, { finish: true }]);
+      expect((await runEvalCase(example, wrong, knowledge, "exosai")).problems).toContain("didn't quote-reply earlier message 0");
+    }
+  });
+
   it("describes Discord tools alongside images without offering web access on ExosAI", async () => {
     const result = await runEvalCase(byId("tools-list"), answering("Aku bisa baca gambar, kirim pesan, kasih reaksi emoji atau diam."), knowledge, "exosai");
     expect(result.problems).toEqual([]);

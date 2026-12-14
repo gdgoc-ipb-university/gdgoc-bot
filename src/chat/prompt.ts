@@ -235,6 +235,10 @@ export function buildRequest(input: PromptInput): ModelRequest {
   }
   const replied = input.repliedTo ? `${fence("dibalas", input.repliedTo, input.repliedFrom ? { dari: input.repliedFrom } : {})}\n` : "";
   waiting.push(replied + fence("pesan", input.question, { ...(input.ref ? { id: input.ref } : {}), dari: input.asker, ...made(input.askerIsCreator), sekarang: "ya" }));
+  // Put the target rule beside the messages it can quote, not on every compact request.
+  if (input.provider === "exosai" && input.context?.some((message) => message.ref)) {
+    waiting.push('(Kalau menjawab pertanyaan terdahulu, termasuk saat diminta menjawab pertanyaan orang lain, wajib balas dengan kutipan. Cocokkan penulis dan isi pertanyaan asli, lalu isi reply_to pada send_message dengan id pesan itu, bukan id pesan selingan atau permintaan sekarang="ya". Untuk jawaban biasa, kosongkan reply_to.)');
+  }
   // The last thing the model reads before it decides, so the tag isn't forgotten.
   // In otomatis, the last thing it reads before it answers, so a lasting fact isn't missed (#100).
   if (input.memory?.mode === "otomatis" && input.memory.tool) waiting.push("(Memori otomatis: kalau pesan ini menceritakan hal tentang dirinya yang bertahan lama, seperti proyek, track, atau timnya, panggil update_note dulu dengan catatan lengkap yang baru.)");
