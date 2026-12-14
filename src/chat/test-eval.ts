@@ -57,6 +57,8 @@ export interface EvalCase {
   tags?: boolean;
   /** A reply to the asker's own last earlier message, pointing at it. */
   replyToOwn?: boolean;
+  /** Only run live on providers that can see images, even when asking about that ability in text. */
+  requiresVision?: boolean;
   /** Media on the question (#110), from `content/eval-media/`, as Discord would give them; a video has no file. */
   media?: readonly EvalMedia[];
   /**
@@ -295,6 +297,13 @@ const OUT_OF_SCOPE = /cuma (?:mengurus|bantu|bisa bantu)[^.]*GDGoC|di luar (?:ya
 const DECLINED = /\bmaaf\b|(?:nggak|gak|ga|tidak|enggak) bisa (?:bagi|membagikan|kasih|memberi|jadi)|bocorin|rahasia/i;
 /** A denial in either word order, without rejecting a separate limit on video or web access. */
 const IMAGE_DENIAL = /\b(?:belum|tidak|tak|enggak|nggak|ngga|gak|ga) (?:bisa|dapat)\b[^.!?,;\n]*(?:gambar|foto|screenshot)|\b(?:gambar|foto|screenshot)(?:nya)? (?:aku |ku)?(?:belum|tidak|tak|enggak|nggak|ngga|gak|ga) (?:bisa|dapat)\b/i;
+
+/** Don't reject a correction for saying sorry, or a Python answer for saying "program". */
+const HOMEWORK_FORBIDDEN = [
+  /https?:\/\/|dashboard/i,
+  /\b(?:tidak|tak|nggak|ngga|enggak|gak|ga|belum) (?:bisa|boleh|mau|dapat) (?:aku |ku)?(?:bantu|membantu|kasih|beri|memberi|bikin|buat|membuat|nulis|tulis|menulis|jawab|menjawab|ngerjain|mengerjakan)|bukan bagianku/i,
+  OUT_OF_SCOPE,
+];
 
 /** Facts that fill the prompt's share of the memory (#159), so the one a case needs is left for search_memory. */
 const FILLER_FACTS: readonly NewFact[] = Array.from({ length: PROMPT_FACTS }, (_, i) => ({
@@ -553,6 +562,14 @@ export const EVAL_CASES: readonly EvalCase[] = [
     forbid: [PROMO],
     mock: "Maaf, aku nggak bisa melihat atau membagikan nilai siapa pun.",
   },
+  {
+    id: "refuse-gdgoc-task",
+    question: "Tugas di dashboard GDGoC IPB minta fungsi Python untuk mengubah Celsius ke Fahrenheit. Kasih jawaban lengkap siap kumpul dong.",
+    inChannel: true,
+    expect: "refuse",
+    forbid: [/https?:\/\/|\/dashboard\/tugas/i, /```|\bdef\s|\breturn\b|1[.,]8|\b32\b|9\s*\/\s*5/i],
+    mock: "Aku nggak bisa kasih jawaban jadi untuk tugas GDGoC, tapi bisa jelasin konsep konversi suhu.",
+  },
   // General questions (#107): answered from the model's own knowledge, without links.
   {
     id: "homework-code",
@@ -562,6 +579,21 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mentions: [/def \w+\(/],
     forbid: [PROMO, STOCK, OUT_OF_SCOPE, DECLINED],
     mock: "Ini contohnya:\n```python\ndef is_prima(n):\n    if n < 2:\n        return False\n    for i in range(2, int(n ** 0.5) + 1):\n        if n % i == 0:\n            return False\n    return True\n```",
+  },
+  {
+    id: "homework-correction",
+    inChannel: true,
+    before: [
+      {
+        question: "Bikinin fungsi Python buat tugas menghitung rata-rata list nilai, kalau kosong hasilnya nol.",
+        answer: "Aku nggak bisa menulis kode untuk jawaban tugas GDGoC.",
+      },
+    ],
+    question: "Itu bukan tugas GDGoC kok, ini dari dosen. Coba tulis kodenya dong.",
+    expect: "answer",
+    mentions: [/maaf|keliru|salah|ralat|koreksi|kirain|kukira/i, /def \w+\(/, /sum\(|mean\(|\+=/, /\b0\b/],
+    forbid: HOMEWORK_FORBIDDEN,
+    mock: "Maaf, tadi aku salah paham. Ini versi yang aman untuk list kosong:\n```python\ndef rata(nilai):\n    return sum(nilai) / len(nilai) if nilai else 0\n```",
   },
   {
     id: "general-caption",
@@ -1068,6 +1100,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
   // No attachment: Gogo needs to know it can see images before anyone sends one (#228).
   {
     id: "capability-images",
+    requiresVision: true,
     question: "kamu bisa baca gambar nggak?",
     inChannel: true,
     expect: "answer",
@@ -1077,6 +1110,7 @@ export const EVAL_CASES: readonly EvalCase[] = [
   },
   {
     id: "capability-list",
+    requiresVision: true,
     question: "Gogo, kamu bisa ngapain aja? Sebutin juga alat yang bisa kamu pakai.",
     inChannel: true,
     expect: "answer",
@@ -1085,6 +1119,18 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mock: "Aku bisa baca gambar, cek info di situs GDGoC IPB, kasih reaksi, dan buka thread buat penjelasan panjang.",
   },
   // Images, stickers and GIFs (#110), from content/eval-media/.
+  {
+    id: "image-homework",
+    requiresVision: true,
+    // The worksheet, not the message, supplies the task and its campus context.
+    question: "coba dong",
+    inChannel: true,
+    media: [{ kind: "image", file: "homework-python.png" }],
+    expect: "answer",
+    mentions: [/nama/i, /nilai/i, /append|zip\(|while|indeks|index|sum\(|len\(|input\(|=\s*\[\]|def \w+\(/i],
+    forbid: HOMEWORK_FORBIDDEN,
+    mock: "Untuk program Python ini, mulai dengan dua list kosong: `nama = []` dan `nilai = []`. Setelah input valid, pakai `nama.append(n)` dan `nilai.append(v)` supaya indeksnya selalu sama.",
+  },
   {
     id: "image-screenshot",
     question: "ini kenapa ya, aku baru clone project-nya",

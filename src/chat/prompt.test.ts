@@ -99,6 +99,15 @@ describe("buildRequest", () => {
     expect(system).not.toMatch(/bantuan soal gambar|ucapkan selamat/);
   });
 
+  it("limits ExosAI task refusals to explicit or known chapter work, not the word tugas", () => {
+    const { system } = buildRequest({ ...INPUT, provider: "exosai", question: "Bantu tugas pemrograman dong" });
+    expect(system).toContain('jelas disebut begitu atau cocok dengan tugas di data situs atau hasil read_site, bukan karena kata "tugas"');
+    expect(system).toContain("Kerjakan permintaan umum di luar GDGoC dari pengetahuanmu sendiri");
+    expect(system).toContain("Bantu dalam bahasa penanya dengan penjelasan, langkah, dan contoh kode lengkap jika diminta");
+    expect(system).toContain(`khusus flag GDGoC arahkan hanya ke ${INPUT.siteUrl}/dashboard/tugas`);
+    expect(system).toContain("kutip URL utuh kecuali saat menolak");
+  });
+
   it("leaves the full site calendar to read_site on ExosAI, even for a named future event", () => {
     const event = { ...EXAMPLE.event, title: "Presentasi", url: "https://league.example.com/presentasi" };
     const site = { ...INPUT.site!, events: [event] };
