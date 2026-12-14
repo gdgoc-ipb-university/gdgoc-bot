@@ -121,6 +121,10 @@ describe("buildRequest", () => {
     expect(system).toContain("beserta beberapa pesan terakhir di percakapan ini sebagai konteks");
     expect(system).not.toMatch(/Gemini|OpenRouter/);
     expect(buildRequest({ ...INPUT, provider: "openrouter" }).system).not.toMatch(/Gemini|Anthropic/);
+    const exosai = buildRequest({ ...INPUT, provider: "exosai", limits: { daily: 400, perPerson: 20 } }).system;
+    expect(exosai).toContain("lewat ExosAI ke DeepSeek");
+    expect(exosai).toContain("pukul 07.00 WIB");
+    expect(exosai).not.toMatch(/Gemini|OpenRouter|Anthropic|ChatGPT/);
   });
 
   it("asks for a lively, asik voice that fits the message, without templates, and a serious mode (#117)", () => {
@@ -378,7 +382,7 @@ describe("the model's own messages (#155)", () => {
     const tooled = buildRequest(anthropic);
     expect(cachedPart(tooled)).toContain("Cara mengirim:");
     for (const rule of ["send_message", "reply_to", "react", "finish_turn", "satu sampai tiga pesan pendek", '"semoga membantu"', "turn_superseded"]) expect(cachedPart(tooled)).toContain(rule);
-    for (const provider of ["gemini", "openrouter"] as const) expect(buildRequest({ ...INPUT, provider }).system).not.toContain("Cara mengirim:");
+    for (const provider of ["gemini", "openrouter", "exosai"] as const) expect(buildRequest({ ...INPUT, provider }).system).not.toContain("Cara mengirim:");
   });
 
   it("lists what it can do from the registry, only the tools this request offers, with no id or key", () => {
@@ -486,7 +490,7 @@ describe("web search for members (#157)", () => {
   });
 
   it("leaves the other providers as they were, member or not", () => {
-    for (const provider of ["gemini", "openrouter"] as const) {
+    for (const provider of ["gemini", "openrouter", "exosai"] as const) {
       const request = buildRequest({ ...INPUT, provider, member: true });
       expect(request).not.toHaveProperty("webTools");
       expect(request.system).not.toMatch(/web_search|Internet, untuk member|role Member, dan yang sedang/);
