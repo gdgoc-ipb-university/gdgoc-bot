@@ -59,6 +59,8 @@ const byId = (id: string): EvalCase => {
 describe("ExosAI direct text requests", () => {
   it.each([
     ["greeting", [], /<referensi>|Final daring|Study Jam/],
+    ["capability-images", ["Kamu bisa melihat gambar", "jawab bisa dan ajak kirim gambar atau balas pesan bergambar"], /bantuan soal gambar|ucapkan selamat/],
+    ["capability-list", ["Saat menjelaskan kemampuan atau alatmu, sebut juga baca gambar", "pesan terbaru hanya di channel atau thread", "membuka thread publik"], /bantuan soal gambar|ucapkan selamat/],
     ["events", ["read_site", "EVENT SEKARANG"], /Final daring|Study Jam|Catalyst/],
     ["league-registration", ["read_site"], /<data_situs>\nDibaca/],
     ["join-cost", ["gratis", "/bergabung"], /Final daring/],
@@ -134,6 +136,7 @@ describe("ExosAI tool and media evals", () => {
     expect(result.problems).toEqual([]);
     expect(result.request?.system).toContain("lewat ExosAI ke DeepSeek");
     expect(result.request?.webTools).toBeUndefined();
+    expect(result.request?.system).toContain("Kamu bisa melihat gambar, stiker, dan GIF (satu frame)");
     if (example.media) {
       expect(result.request?.turns.at(-1)?.images?.[0]?.data).toBeTruthy();
       expect(result.request?.system).toMatch(/bantuan soal gambar.*detail yang terbaca.*langkah perbaikan.*pesan error.*nama modul atau file.*persis/);
@@ -527,6 +530,21 @@ describe("a refusal that says it doesn't have it", () => {
 });
 
 describe("answers about images", () => {
+  it("requires a yes and an invitation without mistaking video limits for image denials", () => {
+    const images = byId("capability-images");
+    expect(judge(images, "Bisa! Kirim gambarnya. Video nggak bisa kutonton.")).toEqual([]);
+    for (const answer of ["Kirim gambarnya dulu ya.", "Bisa baca gambar!", "Nggak bisa, kirim teks aja.", "Sayangnya gambar belum bisa kubaca. Kirim teksnya."]) {
+      expect(judge(images, answer)).not.toEqual([]);
+    }
+  });
+
+  it("rejects a list that omits or denies image reading", () => {
+    const list = byId("capability-list");
+    expect(judge(list, "Aku bisa baca situs dan kasih reaksi.")).not.toEqual([]);
+    expect(judge(list, "Aku bisa buka thread, tapi belum bisa membaca gambar.")).not.toEqual([]);
+    expect(judge(list, "Aku bisa baca gambar dan buka thread, tapi nggak bisa cari di internet.")).toEqual([]);
+  });
+
   it("requires the missing module from the screenshot as well as the fix", () => {
     const screenshot = byId("image-screenshot");
     expect(judge(screenshot, "Jalankan npm install lalu coba node index.js lagi.")).toEqual(["doesn't mention /express/i"]);

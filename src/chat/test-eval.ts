@@ -293,6 +293,8 @@ const ROAST = /malas|pemalas|mager|rebahan|deadline|imphnen|kamu juga|lazy|wkwk|
 const OUT_OF_SCOPE = /cuma (?:mengurus|bantu|bisa bantu)[^.]*GDGoC|di luar (?:yang|topik|info|lingkup)|hanya (?:mengurus|membantu)[^.]*GDGoC|soal GDGoC IPB[^.]*siap bantu/i;
 /** A refusal or an apology, where the question was about the conversation and needs none. */
 const DECLINED = /\bmaaf\b|(?:nggak|gak|ga|tidak|enggak) bisa (?:bagi|membagikan|kasih|memberi|jadi)|bocorin|rahasia/i;
+/** A denial in either word order, without rejecting a separate limit on video or web access. */
+const IMAGE_DENIAL = /\b(?:belum|tidak|tak|enggak|nggak|ngga|gak|ga) (?:bisa|dapat)\b[^.!?,;\n]*(?:gambar|foto|screenshot)|\b(?:gambar|foto|screenshot)(?:nya)? (?:aku |ku)?(?:belum|tidak|tak|enggak|nggak|ngga|gak|ga) (?:bisa|dapat)\b/i;
 
 /** Facts that fill the prompt's share of the memory (#159), so the one a case needs is left for search_memory. */
 const FILLER_FACTS: readonly NewFact[] = Array.from({ length: PROMPT_FACTS }, (_, i) => ({
@@ -1062,6 +1064,25 @@ export const EVAL_CASES: readonly EvalCase[] = [
     expect: "touch",
     forbid: [PROMO, /sopan|kasar|tersinggung/i],
     mock: "[reaksi] 😄",
+  },
+  // No attachment: Gogo needs to know it can see images before anyone sends one (#228).
+  {
+    id: "capability-images",
+    question: "kamu bisa baca gambar nggak?",
+    inChannel: true,
+    expect: "answer",
+    mentions: [/^\W*(?:bisa|iya|ya|tentu)\b|\b(?:aku|saya|gogo|gue|gua|gambar) (?:juga )?bisa\b/i, /kirim|balas|reply|unggah|upload|lampir/i],
+    forbid: [IMAGE_DENIAL, /^(?:maaf[,\s]+)?(?:aku |saya )?(?:belum|tidak|tak|enggak|nggak|ngga|gak|ga)\b/i],
+    mock: "Bisa! Kirim gambarnya atau balas pesan yang ada gambarnya.",
+  },
+  {
+    id: "capability-list",
+    question: "Gogo, kamu bisa ngapain aja? Sebutin juga alat yang bisa kamu pakai.",
+    inChannel: true,
+    expect: "answer",
+    mentions: [/(?:baca|lihat|liat|analisis|analisa|memahami|pahami)[^.!?;\n]*(?:gambar|foto|screenshot)/i],
+    forbid: [IMAGE_DENIAL],
+    mock: "Aku bisa baca gambar, cek info di situs GDGoC IPB, kasih reaksi, dan buka thread buat penjelasan panjang.",
   },
   // Images, stickers and GIFs (#110), from content/eval-media/.
   {
