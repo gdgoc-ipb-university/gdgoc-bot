@@ -121,8 +121,8 @@ export function createPersonDaily(max: number, zone: QuotaZone = PACIFIC) {
 }
 
 /**
- * Where a provider's daily quota resets at midnight: Google's in Pacific time, OpenRouter's in
- * UTC. Anthropic has none, so the chat's own cap counts the day in WIB, the members' day.
+ * The bot counts days in Pacific time for Gemini, UTC for OpenRouter and ExosAI, and WIB for
+ * Anthropic and ChatGPT.
  */
 export type QuotaZone = "America/Los_Angeles" | "UTC" | "Asia/Jakarta";
 export const PACIFIC: QuotaZone = "America/Los_Angeles";
@@ -183,10 +183,12 @@ export function createBudget(store: Store, dailyLimit: number, zone: QuotaZone =
       store.countChatRequest(quotaDay(now, zone));
     },
 
-    /** After a 429: rest until the next quota day when the day's quota is gone, or for as long as Google asked. */
+    /** Rest for the requested delay, or until the next quota day for a daily limit. */
     rest(error: ModelError, now: number): number {
       store.countChatQuotaError(quotaDay(now, zone));
-      const until = error.daily ? nextQuotaDay(now, zone) : now + (error.retryAfterMs ?? DEFAULT_REST_MS);
+      let until = error.daily ? nextQuotaDay(now, zone) : now + (error.retryAfterMs ?? DEFAULT_REST_MS);
+      // ExosAI's model allowance can reset later than our UTC day.
+      if (error.daily && error.provider === "exosai" && error.retryAfterMs !== undefined) until = Math.max(until, now + error.retryAfterMs);
       if (until >= restingUntil) {
         restingUntil = until;
         restingForTheDay = error.daily;

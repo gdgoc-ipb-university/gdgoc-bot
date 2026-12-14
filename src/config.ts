@@ -85,13 +85,12 @@ export const DEFAULT_REMIND_BEFORE_HOURS = [24, 2];
  * listed channels, and in DMs when they're allowed.
  */
 export interface ChatConfig {
-  /** Who answers: Claude on Anthropic's API (#86), a ChatGPT plan (#211), OpenRouter's free models, or Gemini on AI Studio's free tier (#69). */
   provider: ChatProvider;
-  /** The provider's key: Anthropic's, OpenRouter's, or the Google AI Studio key sent as `x-goog-api-key`; empty with ChatGPT, which signs in. */
+  /** The selected provider's key; empty with ChatGPT, which signs in. */
   apiKey: string;
   /** `CHATGPT_AUTH_FILE` (#211), an absolute path; unset, `~/credentials/gdgoc-bot/chatgpt-auth.json`. Only with ChatGPT. */
   authFile?: string | undefined;
-  /** The models to ask, in order: OpenRouter's free models falling back one to the next, or Anthropic's or Gemini's one model. */
+  /** One model, except for OpenRouter's ordered list of free fallbacks. */
   models: readonly string[];
   /** How much the model thinks before it answers (docs/decisions/0006-chat-thinks-at-a-low-level.md). */
   thinkingLevel: ThinkingLevel;
@@ -132,13 +131,14 @@ export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 /** Under Gemini's 500 requests a day for Flash-Lite on the free tier (ADR 0005). */
 export const DEFAULT_CHAT_DAILY_LIMIT = 400;
 
-export const CHAT_PROVIDERS = ["gemini", "openrouter", "anthropic", "chatgpt"] as const;
+export const EXOSAI_MODEL = "deepseek-v4.1-flash:free";
+export const CHAT_PROVIDERS = ["gemini", "openrouter", "anthropic", "chatgpt", "exosai"] as const;
 export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
 /** The providers that send Gogo's tools (#155): its own messages, notes, the community memory, the web and images come with them. */
 export function usesTools(provider: ChatProvider | undefined): boolean {
   return provider === "anthropic" || provider === "chatgpt";
 }
-/** Gemini until the VM's environment file has an OpenRouter key; `CHAT_PROVIDER=openrouter` switches. */
+/** Another provider requires an explicit CHAT_PROVIDER, not just its key. */
 export const DEFAULT_CHAT_PROVIDER: ChatProvider = "gemini";
 /**
  * Free models whose free endpoint doesn't train on prompts, in the order to try them (ADR 0008):
@@ -334,6 +334,8 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (!CHAT_PROVIDERS.includes(provider as ChatProvider)) problems.push(`CHAT_PROVIDER is not one of ${CHAT_PROVIDERS.join(", ")}`);
   const geminiApiKey = optional("GEMINI_API_KEY");
   if (geminiApiKey && /\s/.test(geminiApiKey)) problems.push("GEMINI_API_KEY contains a space");
+  const exosaiApiKey = optional("EXOSAI_API_KEY");
+  if (provider === "exosai" && exosaiApiKey && /\s/.test(exosaiApiKey)) problems.push("EXOSAI_API_KEY contains a space");
   const openRouterApiKey = optional("OPENROUTER_API_KEY");
   if (openRouterApiKey && /\s/.test(openRouterApiKey)) problems.push("OPENROUTER_API_KEY contains a space");
   const listed = optional("OPENROUTER_MODELS");
@@ -355,7 +357,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (authFile && !isAbsolute(authFile)) problems.push("CHATGPT_AUTH_FILE is not an absolute path");
   // CHAT_THINKING_LEVEL names it for every provider (#154); GEMINI_THINKING_LEVEL, its older name, still counts when it is unset.
   const thinkingName = optional("CHAT_THINKING_LEVEL") !== undefined ? "CHAT_THINKING_LEVEL" : "GEMINI_THINKING_LEVEL";
-  const thinkingLevel = optional(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
+  const thinkingLevel = provider === "exosai" ? "auto" : optional(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
   if (!isThinkingLevel(thinkingLevel)) problems.push(`${thinkingName} is not one of ${THINKING_LEVELS.join(", ")}`);
   const chatChannelIds = idList("CHAT_CHANNEL_IDS");
   const dmSwitch = optional("CHAT_DMS")?.toLowerCase() ?? "false";
@@ -403,6 +405,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const chatWanted = chatChannelIds.length > 0 || dmSwitch === "true";
   // ChatGPT has no key: it signs in, and its model is what it can't answer without.
   const { key: credential, name: keyName } = {
+    exosai: { key: exosaiApiKey, name: "EXOSAI_API_KEY" },
     openrouter: { key: openRouterApiKey, name: "OPENROUTER_API_KEY" },
     anthropic: { key: anthropicApiKey, name: "ANTHROPIC_API_KEY" },
     chatgpt: { key: chatgptModel, name: "CHATGPT_MODEL" },
@@ -436,7 +439,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             provider: provider as ChatProvider,
             apiKey: provider === "chatgpt" ? "" : credential,
             ...(provider === "chatgpt" ? { authFile } : {}),
-            models: provider === "openrouter" ? openRouterModels : provider === "anthropic" ? [anthropicModel] : provider === "chatgpt" ? [credential] : [geminiModel],
+            models: provider === "openrouter" ? openRouterModels : provider === "exosai" ? [EXOSAI_MODEL] : provider === "anthropic" ? [anthropicModel] : provider === "chatgpt" ? [credential] : [geminiModel],
             thinkingLevel: thinkingLevel as ThinkingLevel,
             channelIds: chatChannelIds,
             dms: dmSwitch === "true",

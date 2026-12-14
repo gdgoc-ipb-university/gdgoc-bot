@@ -236,7 +236,7 @@ describe("loadConfig", () => {
       "REMIND_PING_ROLE_ID is not a Discord id",
       "SITE_API_URL is not an http(s) URL",
       "SITE_API_KEY contains a space",
-      "CHAT_PROVIDER is not one of gemini, openrouter, anthropic, chatgpt",
+      "CHAT_PROVIDER is not one of gemini, openrouter, anthropic, chatgpt, exosai",
       "GEMINI_API_KEY contains a space",
       "OPENROUTER_API_KEY contains a space",
       "OPENROUTER_MODELS is not a comma-separated list of free models (ending in :free, or openrouter/free)",
@@ -372,6 +372,23 @@ describe("loadConfig", () => {
         "CHATGPT_AUTH_FILE is not an absolute path",
       ]);
       expect(loadConfig({ ...valid, CHAT_PROVIDER: "chatgpt", CHATGPT_MODEL: "gpt-test" }).chat).toBeUndefined();
+    });
+
+    it("requires ExosAI's own key only for enabled chat and fixes the model and direct-call defaults", () => {
+      const env = { ...valid, CHAT_PROVIDER: "ExosAI", GEMINI_API_KEY: "gemini-key", OPENROUTER_API_KEY: "or-key" };
+      expect(loadConfig(env).chat).toBeUndefined();
+      expect(problemsOf({ ...env, CHAT_DMS: "true", EXOSAI_API_KEY: " " })).toEqual(["CHAT_CHANNEL_IDS or CHAT_DMS is set without EXOSAI_API_KEY"]);
+      expect(problemsOf({ ...env, CHAT_CHANNEL_IDS: channel, EXOSAI_API_KEY: "not valid" })).toEqual(["EXOSAI_API_KEY contains a space"]);
+      expect(loadConfig({ ...env, EXOSAI_API_KEY: "test-exosai", CHAT_CHANNEL_IDS: channel, EXOSAI_MODEL: "paid", CHAT_THINKING_LEVEL: "high" }).chat).toMatchObject({
+        provider: "exosai",
+        apiKey: "test-exosai",
+        models: ["deepseek-v4.1-flash:free"],
+        dailyLimit: 400,
+        userDailyLimit: 20,
+        triageDailyLimit: 0,
+        chimeDailyLimit: 0,
+        digestDailyLimit: 0,
+      });
     });
 
     it("answers through OpenRouter's free models, in order, under its free daily limit", () => {

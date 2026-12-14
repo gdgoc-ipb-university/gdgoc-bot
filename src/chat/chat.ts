@@ -229,8 +229,8 @@ export function createChat(options: ChatOptions) {
   const locks = createChannelLocks();
   /** When each channel, thread or DM last tagged the creator, so asking again and again can't (#155). In memory. */
   const creatorTagged = new Map<string, number>();
-  // Each provider's free day starts at its own midnight; the cap on Anthropic or ChatGPT, at the members'.
-  const zone: QuotaZone = config.provider === "openrouter" ? "UTC" : config.provider === "anthropic" || config.provider === "chatgpt" ? WIB : PACIFIC;
+  // The bot counts ExosAI and OpenRouter requests in UTC; Gemini uses Pacific time.
+  const zone: QuotaZone = config.provider === "gemini" ? PACIFIC : config.provider === "openrouter" || config.provider === "exosai" ? "UTC" : WIB;
   const budget = createBudget(store, config.dailyLimit, zone);
   const buffer = createBuffer();
   const follows = createFollowBudget(config.dailyLimit, limits, zone);
