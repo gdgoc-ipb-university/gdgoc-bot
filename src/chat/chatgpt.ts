@@ -4,7 +4,7 @@ import type { ChatGptAuth, Fetch } from "./chatgpt-auth.ts";
 import { CHATGPT_TIMEOUT_MS, ChatGptError, createResponse, type CompletedResponse, type OutputItem } from "./chatgpt-responses.ts";
 import { ModelError, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
 import { TOOL_SPECS } from "./tools.ts";
-import { MAX_ROUNDS, TURN_BUDGET_MS, newTurn, runRound } from "./turn.ts";
+import { MAX_ROUNDS, TURN_BUDGET_MS, argumentsOf, newTurn, runRound } from "./turn.ts";
 
 /**
  * The chat's model on a ChatGPT plan (#211, ADR 0028), through the Responses API as OpenAI's
@@ -150,16 +150,6 @@ export function createChatGpt({ auth, model, thinkingLevel, watch, fetch = globa
   };
 
   return { answer, searchesWeb: () => searches };
-}
-
-/** A call's arguments: its JSON object, with the nulls a model writes for fields it leaves out dropped. */
-function argumentsOf(text: unknown): unknown {
-  try {
-    const json: unknown = typeof text === "string" ? JSON.parse(text) : undefined;
-    return isRecord(json) ? Object.fromEntries(Object.entries(json).filter(([, value]) => value !== null)) : json;
-  } catch {
-    return undefined;
-  }
 }
 
 /** The assistant's text in a response's messages; a refusal is a blocked answer. */

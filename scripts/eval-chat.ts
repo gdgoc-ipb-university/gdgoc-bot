@@ -2,13 +2,13 @@
  * Runs the chat's eval set (src/chat/test-eval.ts) against the provider in CHAT_PROVIDER:
  * `pnpm eval:chat`, `pnpm eval:chat <case id>…` for some of it, or `pnpm eval:chat follow-`
  * for every case whose id starts so. `--model <id>` runs one model alone, to compare them.
- * ExosAI runs only direct text cases on its fixed free model. It needs EXOSAI_API_KEY.
+ * ExosAI runs on its fixed free model without hosted web search. It needs EXOSAI_API_KEY.
  * Otherwise use ANTHROPIC_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY, or with
  * ChatGPT the sign-in at CHATGPT_AUTH_FILE and CHATGPT_MODEL (#211), and reads the models and
  * CHAT_THINKING_LEVEL (or GEMINI_THINKING_LEVEL) as the bot does; a ChatGPT run spends the plan's usage. With Anthropic
  * it prints the tokens and what the run cost at the price of each model that answered. Each case goes through the whole chat, as a DM
  * or in a channel, with the site's data fixed; earlier exchanges of a follow-up have fixed
- * answers. About 45 requests, spaced 7 seconds apart. Exits 1 when a case fails.
+ * answers. Cases are spaced 7 seconds apart and may take several requests. Exits 1 when a case fails.
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { readKnowledge } from "../src/chat/knowledge.ts";
@@ -64,11 +64,8 @@ const configured =
 const models = args.model ? [args.model] : configured;
 if (provider === "openrouter" && !models.every(isFreeModel)) fail("Only free OpenRouter models: ending in :free, or openrouter/free.");
 if (provider === "exosai" && models[0] !== EXOSAI_MODEL) fail(`ExosAI only supports ${EXOSAI_MODEL}.`);
-if (provider === "exosai" && env("EVAL_SITE_SEARCH") === "live") fail("ExosAI does not use community memory. Unset EVAL_SITE_SEARCH.");
-// Tool and memory cases switch the prompt to Anthropic; don't send those or uninvited turns to ExosAI.
-const available = provider === "exosai"
-  ? EVAL_CASES.filter((c) => !c.unmentioned && !c.chime && !c.tools && !c.memory && !c.community && !c.media && !c.web)
-  : EVAL_CASES;
+// The web cases assume hosted search is available to members. general-current tests the no-web answer.
+const available = provider === "exosai" ? EVAL_CASES.filter((c) => !c.id.startsWith("web-")) : EVAL_CASES;
 let cases: readonly (typeof EVAL_CASES)[number][] = [];
 try {
   cases = selectCases(args.cases, available);
@@ -85,7 +82,7 @@ const live = searched ? { searchMemory: (query: string, limit?: number) => searc
 if (live.searchMemory) console.log(`Memory searches go to ${new URL(siteUrl!).host}.`);
 const asked = createChatModel({ provider, apiKey, authFile: env("CHATGPT_AUTH_FILE"), models, thinkingLevel: thinkingLevel as (typeof THINKING_LEVELS)[number] });
 // Counts the tokens of every answer and every triage apart, for what each costs.
-const tallies = () => ({ requests: 0, prompt: 0, cacheRead: 0, cacheWrite: 0, output: 0, microUsd: 0, ms: 0, times: [] as number[] });
+const tallies = () => ({ requests: 0, rounds: 0, prompt: 0, cacheRead: 0, cacheWrite: 0, output: 0, microUsd: 0, ms: 0, times: [] as number[] });
 const spent = { answers: tallies(), triage: tallies() };
 const model: typeof asked = {
   async answer(request, options) {
@@ -93,6 +90,7 @@ const model: typeof asked = {
     const answer = await asked.answer(request, options);
     const tally = request.brief ? spent.triage : spent.answers;
     tally.requests++;
+    tally.rounds += answer.requests ?? 1;
     tally.ms += Date.now() - startedAt;
     tally.times.push(Date.now() - startedAt);
     tally.prompt += answer.promptTokens ?? 0;
@@ -166,6 +164,7 @@ for (const [what, tally] of [
   ["triage requests", spent.triage],
 ] as const) {
   if (tally.requests === 0) continue;
+  if (tally.rounds > tally.requests) console.log(`${tally.rounds} provider requests including tool rounds.`);
   const per = (total: number) => Math.round(total / tally.requests);
   console.log(
     `${tally.requests} ${what}, on average ${per(tally.prompt)} prompt tokens (${per(tally.cacheRead)} read from the cache, ${tally.prompt ? Math.round((100 * tally.cacheRead) / tally.prompt) : 0}%), ${per(tally.output)} output tokens (thinking included), ${per(tally.ms)} ms; median ${percentile(tally.times, 0.5)} ms, p90 ${percentile(tally.times, 0.9)} ms.`,

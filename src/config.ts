@@ -134,8 +134,12 @@ export const DEFAULT_CHAT_DAILY_LIMIT = 400;
 export const EXOSAI_MODEL = "deepseek-v4.1-flash:free";
 export const CHAT_PROVIDERS = ["gemini", "openrouter", "anthropic", "chatgpt", "exosai"] as const;
 export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
-/** The providers that send Gogo's tools (#155): its own messages, notes, the community memory, the web and images come with them. */
+/** Gogo's own tools, notes, community memory and images. Hosted web search is separate. */
 export function usesTools(provider: ChatProvider | undefined): boolean {
+  return provider === "anthropic" || provider === "chatgpt" || provider === "exosai";
+}
+
+export function supportsWeb(provider: ChatProvider | undefined): boolean {
   return provider === "anthropic" || provider === "chatgpt";
 }
 /** Another provider requires an explicit CHAT_PROVIDER, not just its key. */
@@ -392,12 +396,14 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
     problems.push("CHAT_TRIAGE_DAILY_LIMIT is not a whole number from 0 to 10000");
   }
   const digestLimit = optional("CHAT_DIGEST_DAILY_LIMIT");
-  const digestDailyLimit = digestLimit !== undefined ? Number(digestLimit) : usesTools(provider as ChatProvider) ? DEFAULT_DIGEST_DAILY_LIMIT : 0;
+  // Free providers don't spend requests in the background by default.
+  const background = provider === "anthropic" || provider === "chatgpt";
+  const digestDailyLimit = digestLimit !== undefined ? Number(digestLimit) : background ? DEFAULT_DIGEST_DAILY_LIMIT : 0;
   if (!Number.isInteger(digestDailyLimit) || digestDailyLimit < 0 || digestDailyLimit > 1_000) {
     problems.push("CHAT_DIGEST_DAILY_LIMIT is not a whole number from 0 to 1000");
   }
   const chimeLimit = optional("CHAT_CHIME_DAILY_LIMIT");
-  const chimeDailyLimit = chimeLimit !== undefined ? Number(chimeLimit) : usesTools(provider as ChatProvider) ? DEFAULT_CHIME_DAILY_LIMIT : 0;
+  const chimeDailyLimit = chimeLimit !== undefined ? Number(chimeLimit) : background ? DEFAULT_CHIME_DAILY_LIMIT : 0;
   if (!Number.isInteger(chimeDailyLimit) || chimeDailyLimit < 0 || chimeDailyLimit > 1_000) {
     problems.push("CHAT_CHIME_DAILY_LIMIT is not a whole number from 0 to 1000");
   }

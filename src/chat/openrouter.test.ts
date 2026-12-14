@@ -3,6 +3,8 @@ import { MAX_OUTPUT_TOKENS, ModelError } from "./gemini.ts";
 import { OPENROUTER_API, createExosAI, createOpenRouter, freeRequestsLeft, type OpenRouterOptions } from "./openrouter.ts";
 import type { ModelRequest } from "./prompt.ts";
 import { createChatModel } from "./start.ts";
+import { TOOL_SPECS } from "./tools.ts";
+import { MAX_ROUNDS } from "./turn.ts";
 
 const KEY = "test-openrouter-key";
 const MODELS = ["google/gemma-4-31b-it:free", "openrouter/free"];
@@ -46,7 +48,7 @@ async function failure(promise: Promise<unknown>): Promise<ModelError> {
 describe("createOpenRouter", () => {
   it("posts the free models in order, the turns as chat messages and the reasoning effort", async () => {
     const { model, calls } = setup(200, answer("Final daring 17 Januari 2027."));
-    await model.answer(REQUEST);
+    await model.answer({ ...REQUEST, turns: REQUEST.turns.map((turn) => ({ ...turn, images: [{ mediaType: "image/png", data: "AA==" }] })) });
     const [{ url, init }] = calls as [(typeof calls)[number]];
     expect(url).toBe(`${OPENROUTER_API}/chat/completions`);
     expect(init.method).toBe("POST");
@@ -164,7 +166,10 @@ describe("createOpenRouter", () => {
 describe("ExosAI", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("sends only the pinned free model and text, and returns final content, never reasoning or arbitrary log fields", async () => {
+  const call = (id: string, name: string, args = {}) => ({ id, type: "function", function: { name, arguments: JSON.stringify(args) } });
+  const round = (...calls: unknown[]) => answer(null, { finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: calls } });
+
+  it("sends images before text, pinned model and only Gogo's functions, returning no reasoning or arbitrary fields", async () => {
     const message = { role: "assistant", reasoning: "private", reasoning_content: "private", content: "<think>private\nthoughts</think>\nHai!" };
     const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => Response.json({ ...answer(null, { message }), model: "untrusted" }));
     vi.stubGlobal("fetch", fetch);
@@ -173,7 +178,7 @@ describe("ExosAI", () => {
       ...REQUEST,
       noteTool: true,
       webTools: true,
-      turns: [...REQUEST.turns, { role: "user", text: "Halo!", images: [{ mediaType: "image/png", data: "private" }] }],
+      turns: [...REQUEST.turns, { role: "user", text: "Halo!", images: [{ mediaType: "image/png", data: "AA==" }, { mediaType: "image/webp", data: "AQ==" }] }],
     });
     expect(fetch).toHaveBeenCalledOnce();
     const [url, init] = fetch.mock.calls[0]!;
@@ -187,11 +192,75 @@ describe("ExosAI", () => {
         { role: "user", content: REQUEST.turns[0]?.text },
         { role: "assistant", content: "Hai!" },
         { role: "user", content: REQUEST.turns[2]?.text },
-        { role: "user", content: "Halo!" },
+        { role: "user", content: [
+          { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } },
+          { type: "image_url", image_url: { url: "data:image/webp;base64,AQ==" } },
+          { type: "text", text: "Halo!" },
+        ] },
       ],
+      tools: TOOL_SPECS.map(({ name, description, input_schema }) => ({ type: "function", function: { name, description, parameters: input_schema } })),
       max_tokens: MAX_OUTPUT_TOKENS,
     });
+    expect(model.searchesWeb?.()).toBe(false);
     expect(result).toEqual({ text: "Hai!", model: "deepseek-v4.1-flash:free", finishReason: "STOP", promptTokens: 2100, answerTokens: 40, thoughtTokens: 310 });
+  });
+
+  it("replays each assistant call and its reasoning only inside this turn, with ordered results and total usage", async () => {
+    const first = { role: "assistant", content: null, reasoning_content: "opaque-1", tool_calls: [call("a", "read_site", { topic: "events" }), call("b", "update_note", { note: "Web" })] };
+    const second = { role: "assistant", content: "", reasoning_content: "opaque-2", tool_calls: [call("c", "send_message", { content: "Hari Minggu.", reply_to: null })] };
+    const responses = [first, second].map((message) => answer(null, { finish_reason: "tool_calls", message }));
+    const bodies: { messages: unknown[] }[] = [];
+    const send = vi.fn(async () => ({ content: "sent" }));
+    const model = createExosAI({
+      apiKey: KEY,
+      fetch: async (_, init) => {
+        bodies.push(JSON.parse(init.body as string) as { messages: unknown[] });
+        return Response.json(responses.shift() ?? round(call("d", "finish_turn")));
+      },
+    });
+    const actions = { send, site: async () => ({ content: "Minggu" }), react: async () => ({ content: "ok" }), finish: () => ({ content: "done", end: true }) };
+    const result = await model.answer({ ...REQUEST, noteTool: true }, { actions });
+    expect(send).toHaveBeenCalledWith({ content: "Hari Minggu." }, expect.any(AbortSignal));
+    expect(bodies).toHaveLength(3);
+    expect(bodies[2]?.messages.slice(-5)).toEqual([
+      first,
+      { role: "tool", tool_call_id: "a", content: "Minggu" },
+      { role: "tool", tool_call_id: "b", content: expect.stringContaining("Catatan disimpan") as unknown },
+      second,
+      { role: "tool", tool_call_id: "c", content: "sent" },
+    ]);
+    expect(result).toMatchObject({ text: "", finished: true, note: "Web", requests: 3, promptTokens: 6300, answerTokens: 120, thoughtTokens: 930 });
+    expect(JSON.stringify(result)).not.toContain("opaque");
+    await model.answer(REQUEST);
+    expect(bodies[3]?.messages).toEqual(bodies[0]?.messages);
+  });
+
+  it("omits tools on triage and never executes a stray call", async () => {
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => Response.json(round(call("x", "finish_turn"))));
+    await expect(createExosAI({ apiKey: KEY, fetch }).answer({ ...REQUEST, brief: true })).rejects.toMatchObject({ kind: "invalid" });
+    expect(JSON.parse(fetch.mock.calls[0]![1].body as string)).not.toHaveProperty("tools");
+  });
+
+  it("continues without inventing reasoning when none was returned and accepts an empty stop after delivery", async () => {
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json(round(call("a", "send_message", { content: "Hai!" }))))
+      .mockResolvedValueOnce(Response.json(answer(null)));
+    const actions = { send: async () => ({ content: "sent" }), react: async () => ({ content: "ok" }), finish: () => ({ content: "done", end: true }) };
+    const result = await createExosAI({ apiKey: KEY, fetch }).answer(REQUEST, { actions });
+    expect(result).toMatchObject({ text: "", requests: 2, finishReason: "STOP" });
+    expect(fetch.mock.calls[1]![1].body).not.toContain("reasoning_content");
+  });
+
+  it("bounds repeated calls and charges every round to the same rolling minute, even across turns", async () => {
+    let now = NOW;
+    const fetch = vi.fn(async () => Response.json(round(call("a", "read_site", { topic: "events" }))));
+    const model = createExosAI({ apiKey: KEY, fetch, now: () => now });
+    for (let i = 0; i < Math.floor(50 / MAX_ROUNDS); i++) await expect(model.answer(REQUEST)).rejects.toMatchObject({ kind: "timeout" });
+    await expect(model.answer(REQUEST)).rejects.toMatchObject({ kind: "quota", daily: false, retryAfterMs: 60_000 });
+    expect(fetch).toHaveBeenCalledTimes(50);
+    now += 60_000;
+    await expect(model.answer(REQUEST)).rejects.toMatchObject({ kind: "timeout" });
+    expect(fetch).toHaveBeenCalledTimes(50 + MAX_ROUNDS);
   });
 
   it.each([null, "", "<think>private", "<think>private</think>"])("rejects reasoning without an answer (%s)", async (content) => {

@@ -274,13 +274,13 @@ describe("startBot with announcements", () => {
 describe("startBot with the chat", () => {
   const chatting: Config = { ...config, discordGuildId: "222222222222222222", chat: CHAT_CONFIG };
 
-  it("starts ExosAI without advertising thinking controls, web or community memory", async () => {
+  it("starts ExosAI with community memory but without thinking controls or web search", async () => {
     const chat = { ...CHAT_CONFIG, provider: "exosai" as const, models: ["deepseek-v4.1-flash:free"], apiKey: "test-exosai", triageDailyLimit: 0 };
     const { start, entries } = await setup({ config: { ...chatting, chat } });
     const bot = await start();
     await bot.stop();
     const startup = entries().find((entry) => entry.msg === "chat on");
-    expect(startup).toMatchObject({ provider: "exosai", models: chat.models, web: false, communityMemory: false, digestDailyLimit: 0 });
+    expect(startup).toMatchObject({ provider: "exosai", models: chat.models, web: false, communityMemory: true, digestDailyLimit: 0 });
     expect(startup).not.toHaveProperty("thinkingLevel");
     expect(JSON.stringify(entries())).not.toContain(chat.apiKey);
   });

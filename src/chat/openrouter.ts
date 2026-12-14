@@ -1,6 +1,8 @@
 import { EXOSAI_MODEL, type ThinkingLevel } from "../config.ts";
 import { parseRetryAfter } from "../site/api.ts";
 import { MAX_OUTPUT_TOKENS, ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
+import { TOOL_SPECS } from "./tools.ts";
+import { MAX_ROUNDS, TURN_BUDGET_MS, argumentsOf, newTurn, runRound } from "./turn.ts";
 
 /**
  * The chat's model on OpenRouter's free models (ADR 0008): `chat/completions` in the OpenAI
@@ -42,6 +44,9 @@ export function createOpenRouter(options: OpenRouterOptions): ChatModel {
   });
 }
 
+const EXOSAI_TOOLS = TOOL_SPECS.map(({ name, description, input_schema }) => ({ type: "function", function: { name, description, parameters: input_schema } }));
+const EXOSAI_RPM = 50;
+
 /** ExosAI takes one free model, never a fallback list or reasoning controls (ADR 0030). */
 export function createExosAI(options: CompletionOptions): ChatModel {
   return completions(options, { model: EXOSAI_MODEL });
@@ -58,48 +63,106 @@ function completions(
     "Content-Type": "application/json",
     ...(provider === "openrouter" ? { "HTTP-Referer": OPENROUTER_APP.referer, "X-Title": OPENROUTER_APP.title } : {}),
   };
+  // One client for the account, shared across all channels, triage, digests and tool rounds.
+  const recent: number[] = [];
   return {
-    async answer({ system, turns }) {
-      const signal = AbortSignal.timeout(timeoutMs);
-      const lost = (cause: unknown) => {
-        // A fetch error can quote an invalid Authorization header.
-        const extra = { provider, cause: provider === "openrouter" ? cause : undefined };
-        return signal.aborted ? new ModelError("timeout", `did not answer within ${timeoutMs} ms`, extra) : new ModelError("network", "could not be reached", extra);
-      };
-      const body = {
-        ...selection,
-        messages: [
-          { role: "system", content: system },
-          ...turns.map((turn) => ({ role: turn.role === "model" ? "assistant" : "user", content: turn.text })),
-        ],
-        max_tokens: MAX_OUTPUT_TOKENS,
-      };
-
-      let response: Response;
-      try {
-        response = await fetch(url, {
-          method: "POST",
-          headers,
-          ...(provider === "exosai" ? { redirect: "error" } : {}),
-          body: JSON.stringify(body),
-          signal,
-        });
-      } catch (error) {
-        throw lost(error);
+    searchesWeb: () => false,
+    async answer(request, options) {
+      const { system, turns, brief, digest } = request;
+      const tools = provider === "exosai" && !brief ? newTurn(request) : undefined;
+      const messages: unknown[] = [{ role: "system", content: system }];
+      for (const turn of turns) {
+        if (turn.role === "model") messages.push({ role: "assistant", content: turn.text });
+        else if (provider === "exosai" && turn.images?.length) {
+          const images = turn.images.map(({ mediaType, data }) => ({ type: "image_url", image_url: { url: `data:${mediaType};base64,${data}` } }));
+          messages.push({ role: "user", content: [...images, { type: "text", text: turn.text }] });
+        } else messages.push({ role: "user", content: turn.text });
       }
-
-      let json: unknown;
-      try {
-        json = await response.json();
-      } catch (error) {
-        if (signal.aborted) throw lost(error);
-        if (!response.ok) throw failure(provider, response.status, undefined, response.headers, now());
-        throw new ModelError("invalid", "answered with something other than JSON", { provider, status: response.status });
+      const body = { ...selection, messages, max_tokens: MAX_OUTPUT_TOKENS, ...(tools ? { tools: EXOSAI_TOOLS } : {}) };
+      const budget = tools ? AbortSignal.timeout(TURN_BUDGET_MS) : undefined;
+      const turn = budget && options?.signal ? AbortSignal.any([budget, options.signal]) : budget ?? options?.signal;
+      let total: ModelAnswer | undefined;
+      for (let round = 1; ; round++) {
+        if (turn?.aborted) throw new ModelError("timeout", "ran out of time for its turn", { provider });
+        if (provider === "exosai") {
+          const at = now();
+          while (recent.length && recent[0]! <= at - 60_000) recent.shift();
+          if (recent.length >= EXOSAI_RPM) throw new ModelError("quota", "reached the minute limit", { provider, retryAfterMs: recent[0]! + 60_000 - at });
+          if (round > 1) options?.spendRound?.();
+          recent.push(at);
+        }
+        const { answer, message } = await complete(body, turn, tools !== undefined, !!tools?.delivered);
+        if (!tools) return answer;
+        if (total) {
+          for (const field of ["promptTokens", "answerTokens", "thoughtTokens"] as const) {
+            const previous = total[field];
+            const current = answer[field];
+            answer[field] = previous === undefined || current === undefined ? undefined : previous + current;
+          }
+          if (!answer.text && !tools.sent) answer.text = total.text;
+          answer.requests = round;
+        }
+        total = answer;
+        const calls = message.tool_calls;
+        if (Array.isArray(calls) && calls.length) {
+          const parsed = calls.map((call: unknown) => {
+            if (!isRecord(call) || typeof call.id !== "string" || call.type !== "function" || !isRecord(call.function) || typeof call.function.name !== "string") {
+              throw new ModelError("invalid", "answered with a malformed tool call", { provider });
+            }
+            return { id: call.id, name: call.function.name, input: argumentsOf(call.function.arguments) };
+          });
+          const { results, ended } = await runRound(parsed, tools, options, turn);
+          if (tools.late && !tools.delivered) throw new ModelError("timeout", "ran out of time waiting to send", { provider });
+          if (!ended && round >= MAX_ROUNDS && !tools.delivered && !answer.text && tools.note === undefined) {
+            throw new ModelError("timeout", "ran out of tool rounds", { provider });
+          }
+          if (!ended && !digest && round < MAX_ROUNDS) {
+            // DeepSeek requires all reasoning back on continuations (ADR 0031). Never return it in ModelAnswer.
+            messages.push({ role: "assistant", content: message.content ?? null, reasoning_content: message.reasoning_content, tool_calls: calls });
+            for (const { id, content } of results) messages.push({ role: "tool", tool_call_id: id, content });
+            continue;
+          }
+        }
+        if (tools.finished) answer.finished = true;
+        if (tools.note !== undefined) answer.note = tools.note;
+        return answer;
       }
-      if (!response.ok) throw failure(provider, response.status, json, response.headers, now());
-      return read(provider, json, response.headers, now());
     },
   };
+
+  async function complete(body: unknown, turn: AbortSignal | undefined, tools: boolean, delivered: boolean) {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = turn ? AbortSignal.any([turn, timeout]) : timeout;
+    const lost = (cause: unknown) => {
+      // A fetch error can quote an invalid Authorization header.
+      const extra = { provider, cause: provider === "openrouter" ? cause : undefined };
+      return signal.aborted ? new ModelError("timeout", `did not answer within ${timeoutMs} ms`, extra) : new ModelError("network", "could not be reached", extra);
+    };
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: "POST",
+        headers,
+        ...(provider === "exosai" ? { redirect: "error" } : {}),
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (error) {
+      throw lost(error);
+    }
+
+    let json: unknown;
+    try {
+      json = await response.json();
+    } catch (error) {
+      if (signal.aborted) throw lost(error);
+      if (!response.ok) throw failure(provider, response.status, undefined, response.headers, now());
+      throw new ModelError("invalid", "answered with something other than JSON", { provider, status: response.status });
+    }
+    if (!response.ok) throw failure(provider, response.status, json, response.headers, now());
+    return read(provider, json, response.headers, now(), tools, delivered);
+  }
 }
 
 /** Free models allow 20 requests a minute; a limit above it is the day's, 50 or 1,000 (ADR 0008). */
@@ -145,7 +208,7 @@ function failure(provider: Provider, status: number, json: unknown, headers: Hea
 }
 
 /** The first choice's text, its finish reason, the model that answered and the tokens; an error inside a 200 too. */
-function read(provider: Provider, json: unknown, headers: Headers, now: number): ModelAnswer {
+function read(provider: Provider, json: unknown, headers: Headers, now: number, tools: boolean, delivered: boolean): { answer: ModelAnswer; message: Record<string, unknown> } {
   const extra = { provider, status: 200 };
   if (!isRecord(json)) throw new ModelError("invalid", "answered with something other than an object", extra);
   const errorCode = (value: unknown) => (isRecord(value) && typeof value.code === "number" ? value.code : undefined);
@@ -159,14 +222,15 @@ function read(provider: Provider, json: unknown, headers: Headers, now: number):
 
   const finish = typeof choice.finish_reason === "string" ? choice.finish_reason : undefined;
   const finishReason = finish && Object.hasOwn(FINISH, finish) ? FINISH[finish] : provider === "openrouter" ? finish?.toUpperCase() : undefined;
-  let content = isRecord(choice.message) && typeof choice.message.content === "string" ? choice.message.content.trim() : "";
+  const message = isRecord(choice.message) ? choice.message : {};
+  let content = typeof message.content === "string" ? message.content.trim() : "";
   if (provider === "exosai") {
     // Only final text, even when the model puts thoughts inline or runs out of tokens mid-thought.
     content = content.replace(/^<think>[\s\S]*?<\/think>/i, "").trimStart();
     if (/<\/?think\b/i.test(content)) throw new ModelError("invalid", "answered with unfinished reasoning", extra);
   }
-  if (!content) {
-    if (finish === "content_filter") throw new ModelError("blocked", "blocked the answer", extra);
+  if (finish === "content_filter" && (!content || tools)) throw new ModelError("blocked", "blocked the answer", extra);
+  if (!content && !(delivered && finish === "stop") && !(tools && Array.isArray(message.tool_calls) && message.tool_calls.length)) {
     throw new ModelError("invalid", `answered without text${finishReason ? `: ${finishReason}` : ""}`, extra);
   }
 
@@ -175,7 +239,7 @@ function read(provider: Provider, json: unknown, headers: Headers, now: number):
   const details = isRecord(usage.completion_tokens_details) ? usage.completion_tokens_details : {};
   const completion = count(usage.completion_tokens);
   const thoughts = count(details.reasoning_tokens);
-  return {
+  const answer = {
     text: content,
     finishReason,
     promptTokens: count(usage.prompt_tokens),
@@ -183,6 +247,7 @@ function read(provider: Provider, json: unknown, headers: Headers, now: number):
     thoughtTokens: thoughts,
     model: provider === "exosai" ? EXOSAI_MODEL : typeof json.model === "string" ? json.model : undefined,
   };
+  return { answer, message };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -89,17 +89,13 @@ describe("buildRequest", () => {
     }
   });
 
-  it("keeps a named event's program, dates and URL when other events and long notes compete for space", () => {
-    const event = { ...EXAMPLE.event, title: "Presentasi", note: "Catatan panjang ".repeat(200), url: "https://league.example.com/presentasi" };
-    const others = Array.from({ length: 12 }, (_, i) => ({ ...EXAMPLE.event, title: `Sesi ${i}` }));
-    const expired = { ...event, title: "Presentasi lama", endsAt: SERVER_TIME };
-    const site = { ...INPUT.site!, events: [...others, expired, event] };
-    const { system } = buildRequest({ ...INPUT, site, provider: "exosai", question: "Kapan presentasi Tech League?" });
-    expect(system.length).toBeLessThan(1_800);
-    expect(system).toContain("Presentasi (Tech League)");
-    expect(system).toContain("17 Januari 2027");
-    expect(system).toContain(event.url);
-    expect(system).not.toMatch(/Presentasi lama|Catatan panjang/);
+  it("leaves the full site calendar to read_site on ExosAI, even for a named future event", () => {
+    const event = { ...EXAMPLE.event, title: "Presentasi", url: "https://league.example.com/presentasi" };
+    const site = { ...INPUT.site!, events: [event] };
+    const { system } = buildRequest({ ...INPUT, site, now: event.startsAt - 1, provider: "exosai", question: "Kapan presentasi Tech League?" });
+    expect(system).toContain("baca dengan read_site");
+    expect(system).not.toContain(event.url);
+    expect(system).toContain("OPREC MEMBER");
   });
 
   it("keeps a message or a label from closing its fence", () => {
@@ -415,11 +411,14 @@ describe("the model's own messages (#155)", () => {
   const anthropic: PromptInput = { ...INPUT, provider: "anthropic" };
   const cachedPart = (request: ReturnType<typeof buildRequest>) => request.system.slice(0, request.stable);
 
-  it("teaches the tools to Anthropic only, in the cached instructions", () => {
+  it("teaches sending only to providers with tools", () => {
     const tooled = buildRequest(anthropic);
     expect(cachedPart(tooled)).toContain("Cara mengirim:");
     for (const rule of ["send_message", "reply_to", "react", "finish_turn", "satu sampai tiga pesan pendek", '"semoga membantu"', "turn_superseded"]) expect(cachedPart(tooled)).toContain(rule);
-    for (const provider of ["gemini", "openrouter", "exosai"] as const) expect(buildRequest({ ...INPUT, provider }).system).not.toContain("Cara mengirim:");
+    for (const provider of ["gemini", "openrouter"] as const) expect(buildRequest({ ...INPUT, provider }).system).not.toContain("send_message");
+    const exosai = buildRequest({ ...INPUT, provider: "exosai", decides: "chime" });
+    expect(exosai.turns.at(-1)?.text).toContain("send_message, react, atau finish_turn");
+    expect(exosai.system).not.toContain("Baris pertama");
   });
 
   it("lists what it can do from the registry, only the tools this request offers, with no id or key", () => {
@@ -531,11 +530,7 @@ describe("web search for members (#157)", () => {
       const request = buildRequest({ ...INPUT, provider, member: true });
       expect(request).not.toHaveProperty("webTools");
       expect(request.system).not.toMatch(/web_search|Internet, untuk member|role Member, dan yang sedang/);
-      if (provider === "exosai") expect(request.system).toContain("tanpa alat, web, gambar");
-      else {
-        expect(request.system).toContain("bilang bahwa kamu tidak bisa membuka internet dan infomu mungkin sudah tidak terbaru.");
-        expect(request.system).toContain("Kamu tidak bisa membuka internet, jadi info yang bisa berubah mungkin sudah tidak terbaru.");
-      }
+      expect(request.system).toContain("Kamu tidak bisa membuka internet, jadi info yang bisa berubah mungkin sudah tidak terbaru.");
     }
   });
 });

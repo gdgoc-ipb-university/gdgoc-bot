@@ -5,7 +5,7 @@ import type { MemoryTeachers } from "../commands/ingatan.ts";
 import type { CommunityFacts, MemoryChange } from "./facts.ts";
 import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
-import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, usesTools, type ChatConfig, type SiteApiConfig } from "../config.ts";
+import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, supportsWeb, usesTools, type ChatConfig, type SiteApiConfig } from "../config.ts";
 import { createGogoSync, type GogoSync } from "../site/gogo.ts";
 import { createSyncLoop, type SyncLoop } from "../site/sync.ts";
 import { SiteApiError } from "../site/api.ts";
@@ -49,7 +49,7 @@ export interface RunningChat {
   status(): ChatReport;
   /** Members' notes, for /memori (#100), while the chat keeps notes or the store still holds some. */
   notes: MemberNotes | undefined;
-  /** Whether the chat writes new notes: only with Anthropic, whose tool writes them. */
+  /** Whether the chat writes new notes with the note tool. */
   keepsNotes: boolean;
   /** The community facts, for staff's /ingatan (#118). */
   facts: CommunityFacts;
@@ -191,7 +191,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     digestDailyLimit: usesTools(config.provider) && options.reads ? config.digestDailyLimit : 0,
     memoryLog: config.memoryLogChannelId !== undefined,
     // Web search and page reading for members (#157): with tools, CHAT_WEB on, and a Member role to tell them by.
-    web: usesTools(config.provider) && config.web !== false && options.memberRoleId !== undefined,
+    web: supportsWeb(config.provider) && config.web !== false && options.memberRoleId !== undefined,
   });
 
   return {

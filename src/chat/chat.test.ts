@@ -12,6 +12,7 @@ import { channelPolicy } from "./policy.ts";
 import type { ChannelSetting } from "../site/sync.ts";
 import { WIB, nextQuotaDay, quotaDay } from "./limits.ts";
 import { BARE_MENTION } from "./prompt.ts";
+import { createExosAI } from "./openrouter.ts";
 import { WITHHELD } from "./reply.ts";
 import { CHAT_CONFIG, IDS, KNOWLEDGE, fakeMessage, fakeModel, type FakeAnswer, type FakeMessageOptions } from "./test-chat.ts";
 
@@ -1414,6 +1415,27 @@ describe("limits", () => {
     expect(answer).toHaveBeenCalledOnce();
     advance(nextQuotaDay(now(), "UTC") - now());
     expect(said(await send({ author: { id: "999999999999999992" } }))).toEqual(["Sudah bisa lagi."]);
+  });
+
+  it.each(["dailyLimit", "userDailyLimit"] as const)("stops before exceeding ExosAI's %s mid-turn without a quota incident", async (limit) => {
+    const { send, chat, answer } = setup({ config: { provider: "exosai", [limit]: 2 } });
+    const call = { id: "read", type: "function", function: { name: "read_site", arguments: '{"topic":"events"}' } };
+    const fetch = vi.fn(async () => Response.json({ choices: [{ message: { tool_calls: [call] }, finish_reason: "tool_calls" }] }));
+    answer.mockImplementation(createExosAI({ apiKey: "test", fetch }).answer);
+    expect(said(await send())).toEqual([limit === "dailyLimit" ? CHAT_TEXT.restingToday("Gogo") : CHAT_TEXT.enoughToday("Gogo")]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(chat.status()).toMatchObject({ requests: 2, quotaErrors: 0, restingUntil: undefined });
+  });
+
+  it.each(["stop", "rate_limit_error", "content_policy_violation"])("charges a second ExosAI round exactly once on %s", async (code) => {
+    const { send, chat, answer } = setup({ config: { provider: "exosai" } });
+    const call = { id: "read", type: "function", function: { name: "read_site", arguments: '{"topic":"events"}' } };
+    const fetch = vi.fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { tool_calls: [call] }, finish_reason: "tool_calls" }] }))
+      .mockResolvedValueOnce(code === "stop" ? Response.json({ choices: [{ message: { content: "Hari Minggu." }, finish_reason: code }] }) : Response.json({ error: { code } }, { status: 429 }));
+    answer.mockImplementation(createExosAI({ apiKey: "test", fetch }).answer);
+    expect(said(await send())).toEqual([code === "stop" ? "Hari Minggu." : code === "rate_limit_error" ? CHAT_TEXT.resting("Gogo") : CHAT_TEXT.blocked]);
+    expect(chat.status()).toMatchObject({ requests: 2, quotaErrors: code === "rate_limit_error" ? 1 : 0 });
   });
 
   it("honours an ExosAI daily Retry-After beyond the bot's own UTC day", async () => {
