@@ -7,6 +7,9 @@ export const ANSWER_LIMIT = 1_500;
 /** Sent instead of an answer that looks like it holds a flag or a Tech League code. */
 export const WITHHELD = "Maaf, yang itu nggak bisa aku bagikan.";
 
+/** Never publish half a program as if it were complete. */
+export const INCOMPLETE_CODE = "Kodenya belum muat utuh. Coba minta satu bagian dulu ya.";
+
 /**
  * Citation markup a model that has searched the web may write into its own words (#157), as
  * `<cite index="1-1">…</cite>`, sometimes with a parenthesis for the opening bracket: the words
@@ -106,8 +109,10 @@ export function cleanAnswer(answer: string, allowed: AllowedLinks, limit = ANSWE
   // The same shapes the question is masked for; `search` ignores the patterns' `g` state.
   if ([FLAG, INVITE_CODE, TEAM_CODE].some((secret) => answer.search(secret) !== -1)) return WITHHELD;
   // Code blocks keep their spacing and characters; only the text around them is tidied (#107).
-  const text = answer
-    .split(/(```[\s\S]*?(?:```|$))/)
+  const parts = answer.split(/(```[\s\S]*?(?:```|$))/);
+  const lastBlock = parts.at(-2);
+  if (lastBlock && (lastBlock.length < 6 || !lastBlock.endsWith("```"))) return INCOMPLETE_CODE;
+  const text = parts
     .map((part, index) => (index % 2 === 1 ? stripMentions(part, () => "", () => false).replace(/@(everyone|here)\b/gi, "$1") : tidy(part, allowed)))
     .join("")
     .replace(/\n{3,}/g, "\n\n")
@@ -141,12 +146,17 @@ function tidy(part: string, allowed: AllowedLinks): string {
     .replace(/\( +/g, "(");
 }
 
-/** Cuts at the last line or sentence end before the limit, so the answer doesn't stop mid-word, and closes a code block left open. */
+/** Drop surrounding prose before losing any code. Never manufacture an ending for a partial block. */
 function cut(text: string, limit: number): string {
-  const head = text.slice(0, limit - 5);
+  const start = text.indexOf("```");
+  if (start !== -1) {
+    const end = text.lastIndexOf("```") + 3;
+    if (end <= limit) return text.slice(0, end);
+    return end - start <= limit ? text.slice(start, end) : INCOMPLETE_CODE;
+  }
+  const head = text.slice(0, limit - 1);
   const end = Math.max(head.lastIndexOf("\n"), head.lastIndexOf(". "));
-  const kept = `${(end > limit / 2 ? head.slice(0, end + 1) : head).trimEnd()}…`;
-  return (kept.match(/```/g) ?? []).length % 2 === 1 ? `${kept}\n\`\`\`` : kept;
+  return `${(end > limit / 2 ? head.slice(0, end + 1) : head).trimEnd()}…`;
 }
 
 /**

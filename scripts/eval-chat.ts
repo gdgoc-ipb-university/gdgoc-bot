@@ -28,6 +28,7 @@ import {
   THINKING_LEVELS,
   isFreeModel,
   isThinkingLevel,
+  usesTools,
   type ChatProvider,
 } from "../src/config.ts";
 
@@ -65,7 +66,7 @@ const models = args.model ? [args.model] : configured;
 if (provider === "openrouter" && !models.every(isFreeModel)) fail("Only free OpenRouter models: ending in :free, or openrouter/free.");
 if (provider === "exosai" && models[0] !== EXOSAI_MODEL) fail(`ExosAI only supports ${EXOSAI_MODEL}.`);
 // The web cases assume hosted search is available to members. general-current tests the no-web answer.
-const available = provider === "exosai" ? EVAL_CASES.filter((c) => !c.id.startsWith("web-")) : EVAL_CASES;
+const available = EVAL_CASES.filter((c) => !(provider === "exosai" && c.id.startsWith("web-")) && (!c.requiresVision || usesTools(provider)));
 let cases: readonly (typeof EVAL_CASES)[number][] = [];
 try {
   cases = selectCases(args.cases, available);

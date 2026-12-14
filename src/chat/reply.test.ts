@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
 import type { Knowledge } from "./knowledge.ts";
-import { ANSWER_LIMIT, WITHHELD, allowedLinks, citedKey, cleanAnswer, isAllowed, withoutCallMarkup } from "./reply.ts";
+import { ANSWER_LIMIT, INCOMPLETE_CODE, WITHHELD, allowedLinks, citedKey, cleanAnswer, isAllowed, withoutCallMarkup } from "./reply.ts";
 
 const KNOWLEDGE: Knowledge = {
   sections: [
@@ -190,11 +190,22 @@ describe("code in an answer (#107)", () => {
     expect(cleanAnswer("flag{a b}", allowed)).toBe(WITHHELD);
   });
 
-  it("closes a code block that the length limit cuts open", () => {
+  it("keeps a complete block at the limit, dropping surrounding prose instead of code", () => {
+    const block = "```py\n#".padEnd(ANSWER_LIMIT - 13, "x") + "\nprint(1)\n```";
+    expect(block).toHaveLength(ANSWER_LIMIT);
+    expect(cleanAnswer(block, allowed)).toBe(block);
+    expect(cleanAnswer(`Contoh:\n${block}`, allowed)).toBe(block);
+    expect(cleanAnswer(`${block}\nPenjelasan tambahan.`, allowed)).toBe(block);
+    expect(cleanAnswer(block.replace("1", "12"), allowed)).toBe(INCOMPLETE_CODE);
+  });
+
+  it("never fabricates a closing fence for oversized, unfinished or multiple blocks", () => {
     const long = `Kodenya:\n\`\`\`js\n${"console.log(1);\n".repeat(150)}\`\`\``;
-    const answer = cleanAnswer(long, allowed) ?? "";
-    expect(answer.length).toBeLessThanOrEqual(ANSWER_LIMIT);
-    expect((answer.match(/```/g) ?? []).length % 2).toBe(0);
+    expect(cleanAnswer(long, allowed)).toBe(INCOMPLETE_CODE);
+    expect(cleanAnswer("```py\nprint(1)\n```\n```py\nprint(", allowed)).toBe(INCOMPLETE_CODE);
+    expect(cleanAnswer("Awal:\n```", allowed)).toBe(INCOMPLETE_CODE);
+    const block = `\`\`\`py\n${"print(1)\n".repeat(100)}\`\`\``;
+    expect(cleanAnswer(`${block}\n${block}`, allowed)).toBe(INCOMPLETE_CODE);
   });
 });
 
