@@ -2,7 +2,8 @@
  * Runs the chat's eval set (src/chat/test-eval.ts) against the provider in CHAT_PROVIDER:
  * `pnpm eval:chat`, `pnpm eval:chat <case id>…` for some of it, or `pnpm eval:chat follow-`
  * for every case whose id starts so. `--model <id>` runs one model alone, to compare them.
- * It needs the provider's key, ANTHROPIC_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY, or with
+ * ExosAI runs only direct text cases on its fixed free model. It needs EXOSAI_API_KEY.
+ * Otherwise use ANTHROPIC_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY, or with
  * ChatGPT the sign-in at CHATGPT_AUTH_FILE and CHATGPT_MODEL (#211), and reads the models and
  * CHAT_THINKING_LEVEL (or GEMINI_THINKING_LEVEL) as the bot does; a ChatGPT run spends the plan's usage. With Anthropic
  * it prints the tokens and what the run cost at the price of each model that answered. Each case goes through the whole chat, as a DM
@@ -23,6 +24,7 @@ import {
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_THINKING_LEVEL,
   DEFAULT_OPENROUTER_MODELS,
+  EXOSAI_MODEL,
   THINKING_LEVELS,
   isFreeModel,
   isThinkingLevel,
@@ -40,11 +42,11 @@ const env = (name: string) => process.env[name]?.trim() || undefined;
 const provider = (env("CHAT_PROVIDER")?.toLowerCase() ?? "gemini") as ChatProvider;
 if (!CHAT_PROVIDERS.includes(provider)) fail(`CHAT_PROVIDER is not one of ${CHAT_PROVIDERS.join(", ")}.`);
 // ChatGPT signs in instead (#211): what it can't run without is its model.
-const keyName = { anthropic: "ANTHROPIC_API_KEY", openrouter: "OPENROUTER_API_KEY", chatgpt: "CHATGPT_MODEL", gemini: "GEMINI_API_KEY" }[provider];
+const keyName = { anthropic: "ANTHROPIC_API_KEY", openrouter: "OPENROUTER_API_KEY", chatgpt: "CHATGPT_MODEL", gemini: "GEMINI_API_KEY", exosai: "EXOSAI_API_KEY" }[provider];
 const credential = env(keyName) ?? fail(`${keyName} is not set. Put it in .env, or pass the bot's environment file with --env-file.`);
 const apiKey = provider === "chatgpt" ? "" : credential;
 const thinkingName = env("CHAT_THINKING_LEVEL") !== undefined ? "CHAT_THINKING_LEVEL" : "GEMINI_THINKING_LEVEL";
-const thinkingLevel = env(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
+const thinkingLevel = provider === "exosai" ? "auto" : env(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
 if (!isThinkingLevel(thinkingLevel)) fail(`${thinkingName} is not one of ${THINKING_LEVELS.join(", ")}.`);
 
 const args = evalArgs(process.argv.slice(2));
@@ -55,15 +57,23 @@ const configured =
       ? [env("ANTHROPIC_MODEL") ?? DEFAULT_ANTHROPIC_MODEL]
       : provider === "chatgpt"
         ? [credential]
-        : [env("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL];
+        : provider === "exosai"
+          ? [EXOSAI_MODEL]
+          : [env("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL];
 // One model to compare it with others, or the configured order with its fallbacks.
 const models = args.model ? [args.model] : configured;
 if (provider === "openrouter" && !models.every(isFreeModel)) fail("Only free OpenRouter models: ending in :free, or openrouter/free.");
+if (provider === "exosai" && models[0] !== EXOSAI_MODEL) fail(`ExosAI only supports ${EXOSAI_MODEL}.`);
+if (provider === "exosai" && env("EVAL_SITE_SEARCH") === "live") fail("ExosAI does not use community memory. Unset EVAL_SITE_SEARCH.");
+// Tool and memory cases switch the prompt to Anthropic; don't send those or uninvited turns to ExosAI.
+const available = provider === "exosai"
+  ? EVAL_CASES.filter((c) => !c.unmentioned && !c.chime && !c.tools && !c.memory && !c.community && !c.media && !c.web)
+  : EVAL_CASES;
 let cases: readonly (typeof EVAL_CASES)[number][] = [];
 try {
-  cases = selectCases(args.cases);
+  cases = selectCases(args.cases, available);
 } catch (error) {
-  fail(`${(error as Error).message}. The cases are: ${EVAL_CASES.map((evalCase) => evalCase.id).join(", ")}`);
+  fail(`${(error as Error).message}. The cases are: ${available.map((evalCase) => evalCase.id).join(", ")}`);
 }
 
 const knowledge = await readKnowledge();
@@ -89,7 +99,7 @@ const model: typeof asked = {
     tally.cacheRead += answer.cacheReadTokens ?? 0;
     tally.cacheWrite += answer.cacheWriteTokens ?? 0;
     tally.output += (answer.answerTokens ?? 0) + (answer.thoughtTokens ?? 0);
-    tally.microUsd += costMicroUsd(answer);
+    if (provider === "anthropic") tally.microUsd += costMicroUsd(answer);
     return answer;
   },
 };
@@ -106,7 +116,7 @@ const oneLine = (text: string) => text.replaceAll("\n", " / ");
 const results: EvalResult[] = [];
 const named = `${provider} ${models.join(" → ")}`;
 
-console.log(`Running ${cases.length} cases against ${named}, thinking at ${thinkingLevel}.`);
+console.log(`Running ${cases.length} cases against ${named}${provider === "exosai" ? "" : `, thinking at ${thinkingLevel}`}.`);
 if (provider === "openrouter") {
   // The bot and the eval share the account's free requests for the UTC day.
   const left = await freeRequestsLeft(apiKey);
@@ -148,7 +158,7 @@ for (const [index, evalCase] of cases.entries()) {
 }
 
 const tally = summarize(results);
-console.log(`\n${tally.passed}/${tally.ran} passed with ${named} at ${thinkingLevel}${tally.ran < cases.length ? `, ${cases.length - tally.ran} not run` : ""}.`);
+console.log(`\n${tally.passed}/${tally.ran} passed with ${named}${provider === "exosai" ? "" : ` at ${thinkingLevel}`}${tally.ran < cases.length ? `, ${cases.length - tally.ran} not run` : ""}.`);
 if (tally.byModel.length > 0) console.log(`Answered by: ${tally.byModel.map(([id, count]) => `${id} ×${count}`).join(", ")}.`);
 if (tally.decided > 0) console.log(`Triage kept the decision line in ${tally.tagged} of ${tally.decided} messages without a mention.`);
 for (const [what, tally] of [

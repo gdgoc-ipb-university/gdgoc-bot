@@ -324,6 +324,8 @@ export function neutralize(text: string): string {
 
 /** Where the messages go, for the privacy lines: the provider in use, never another. */
 export const SENT_TO: Record<ChatProvider, string> = {
+  exosai:
+    "Pesan yang kamu jawab, beserta beberapa pesan terakhir di percakapan ini sebagai konteks, dikirim lewat ExosAI ke DeepSeek untuk dijawab, dengan nama tampilan Discord pengirimnya tapi tanpa username atau ID, dan email, nomor HP, serta angka panjang disamarkan dulu. Jangan kirim data pribadi.",
   gemini:
     "Pesan yang menyebut atau membalas kamu, dan DM ke kamu, dikirim ke Google Gemini untuk dijawab, dengan nama tampilan Discord pengirimnya tapi tanpa username atau ID, dan email, nomor HP, serta angka panjang disamarkan dulu. Di tier gratis Google boleh memakai dan meninjau pesan itu untuk meningkatkan produknya, jadi jangan kirim data pribadi.",
   openrouter:
@@ -339,6 +341,7 @@ const DAY_STARTS: Record<ChatProvider, string> = {
   anthropic: "tengah malam WIB",
   chatgpt: "tengah malam WIB",
   openrouter: "pukul 07.00 WIB",
+  exosai: "pukul 07.00 WIB",
   gemini: "tengah malam waktu Pasifik, pukul 14.00 atau 15.00 WIB",
 };
 

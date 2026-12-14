@@ -20,7 +20,7 @@ import { authPaths, createChatGptAuth } from "./chatgpt-auth.ts";
 import { createChatGpt } from "./chatgpt.ts";
 import { createIncidentPoster } from "../incident.ts";
 import { createGemini, type ChatModel } from "./gemini.ts";
-import { createOpenRouter } from "./openrouter.ts";
+import { createExosAI, createOpenRouter } from "./openrouter.ts";
 import { hasMemberSections, readKnowledge, type Knowledge } from "./knowledge.ts";
 import { publicChannels, readChannelNotes, type PublicChannel } from "./channels.ts";
 
@@ -181,7 +181,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   log.info("chat on", {
     provider: config.provider,
     models: config.models,
-    thinkingLevel: config.thinkingLevel,
+    ...(config.provider === "exosai" ? {} : { thinkingLevel: config.thinkingLevel }),
     channelIds: config.channelIds,
     reads: options.reads ?? false,
     dms: config.dms,
@@ -335,9 +335,10 @@ export function activityDays(store: Pick<Store, "sync">, now: number, limitsToda
     .filter((day) => day.channels.length > 0 || day.day === today);
 }
 
-/** The configured provider's client: Anthropic's or ChatGPT's one model, OpenRouter's free models in order, or Gemini's one model. */
+/** The configured provider's client, shared with the live eval. */
 export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" | "authFile" | "models" | "thinkingLevel">, watch?: ChatWatch): ChatModel {
   const { apiKey, models, thinkingLevel } = config;
+  if (config.provider === "exosai") return createExosAI({ apiKey });
   if (config.provider === "anthropic") return createAnthropic({ apiKey, model: models[0] ?? DEFAULT_ANTHROPIC_MODEL, thinkingLevel, watch });
   if (config.provider === "chatgpt") {
     // The model is required with ChatGPT (#211), so config always names one.
