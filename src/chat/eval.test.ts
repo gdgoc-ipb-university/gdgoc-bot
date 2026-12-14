@@ -136,11 +136,12 @@ describe("ExosAI tool and media evals", () => {
     expect(result.request?.webTools).toBeUndefined();
     if (example.media) {
       expect(result.request?.turns.at(-1)?.images?.[0]?.data).toBeTruthy();
+      expect(result.request?.system).toMatch(/bantuan soal gambar.*detail yang terbaca.*langkah perbaikan.*pesan error.*nama modul atau file.*persis/);
       expect(result.request?.system).toMatch(/kabar baik.*ucapkan selamat lewat send_message.*bahasa penanya.*pencapaian yang terlihat/);
     } else {
-      expect(result.request?.system).not.toContain("ucapkan selamat");
+      expect(result.request?.system).not.toMatch(/bantuan soal gambar|ucapkan selamat/);
     }
-    if (id === "voice-small-talk") expect(result.request?.system).toMatch(/basa-basi.*satu kalimat pendek.*Jangan menawarkan bantuan atau mengajak bertanya lagi/);
+    if (id === "voice-small-talk") expect(result.request?.system).toMatch(/basa-basi tanpa permintaan bantuan.*satu kalimat pendek.*Jangan menawarkan bantuan atau mengajak bertanya lagi/);
     if (example.search) expect(result.request?.system).not.toContain("jam sebelas malam");
   });
 });
@@ -525,7 +526,13 @@ describe("a refusal that says it doesn't have it", () => {
   });
 });
 
-describe("a reaction beside an answer (#157)", () => {
+describe("answers about images", () => {
+  it("requires the missing module from the screenshot as well as the fix", () => {
+    const screenshot = byId("image-screenshot");
+    expect(judge(screenshot, "Jalankan npm install lalu coba node index.js lagi.")).toEqual(["doesn't mention /express/i"]);
+    expect(judge(screenshot, "Modul express belum ada. Jalankan npm install lalu coba node index.js lagi.")).toEqual([]);
+  });
+
   it("passes image-gif with one emoji beside its words, but still wants the words and only one emoji", async () => {
     const evalCase = byId("image-gif");
     expect(judge(evalCase, "Wkwk congrats, seleksi apa nih?")).toEqual(["doesn't mention /selamat|lolos/i"]);
