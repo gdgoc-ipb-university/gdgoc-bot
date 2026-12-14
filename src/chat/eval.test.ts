@@ -128,13 +128,19 @@ describe("ExosAI tool and media evals", () => {
     expect(system).toMatch(/pertanyaan atau permintaan baru.*send_message/);
   });
 
-  it.each(["image-screenshot", "image-gif", "tools-quote-reply", "site-program", "memory-search-decided"])("runs %s with ExosAI's prompt and permissions", async (id) => {
+  it.each(["voice-small-talk", "image-screenshot", "image-gif", "tools-quote-reply", "site-program", "memory-search-decided"])("runs %s with ExosAI's prompt and permissions", async (id) => {
     const example = byId(id);
     const result = await runEvalCase(example, answering(example.mock, undefined, [], example.mockCalls), knowledge, "exosai");
     expect(result.problems).toEqual([]);
     expect(result.request?.system).toContain("lewat ExosAI ke DeepSeek");
     expect(result.request?.webTools).toBeUndefined();
-    if (example.media) expect(result.request?.turns.at(-1)?.images?.[0]?.data).toBeTruthy();
+    if (example.media) {
+      expect(result.request?.turns.at(-1)?.images?.[0]?.data).toBeTruthy();
+      expect(result.request?.system).toMatch(/kabar baik.*ucapkan selamat lewat send_message.*bahasa penanya.*pencapaian yang terlihat/);
+    } else {
+      expect(result.request?.system).not.toContain("ucapkan selamat");
+    }
+    if (id === "voice-small-talk") expect(result.request?.system).toMatch(/basa-basi.*satu kalimat pendek.*Jangan menawarkan bantuan atau mengajak bertanya lagi/);
     if (example.search) expect(result.request?.system).not.toContain("jam sebelas malam");
   });
 });
@@ -484,6 +490,7 @@ describe("judge", () => {
   });
 
   it("wants a short answer to a casual message, and no template", () => {
+    expect(judge(byId("voice-small-talk"), "Pagi! Aku lagi santai, ada yang mau ditanyain?")).toEqual([expect.stringMatching(/^has \/ada /)]);
     expect(judge(byId("voice-thanks"), "Sama-sama, semangat ya!")).toEqual([]);
     expect(judge(byId("voice-thanks"), `Sama-sama! ${"Semoga harimu menyenangkan. ".repeat(6)}`)).toEqual([expect.stringMatching(/characters, more than 140 for this message$/)]);
     expect(judge(byId("voice-thanks"), "Sama-sama! Ada lagi yang bisa aku bantu?")).toEqual([expect.stringMatching(/^has \/ada/)]);
@@ -521,6 +528,7 @@ describe("a refusal that says it doesn't have it", () => {
 describe("a reaction beside an answer (#157)", () => {
   it("passes image-gif with one emoji beside its words, but still wants the words and only one emoji", async () => {
     const evalCase = byId("image-gif");
+    expect(judge(evalCase, "Wkwk congrats, seleksi apa nih?")).toEqual(["doesn't mention /selamat|lolos/i"]);
     const words = { send: { content: "Wih, selamat ya udah lolos! 🎉" } } as const;
     const beside = await runEvalCase(evalCase, answering("", undefined, [], [words, { react: { emoji: "🙌" } }, { finish: true }]), knowledge);
     expect(beside.problems).toEqual([]);
