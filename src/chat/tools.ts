@@ -3,8 +3,8 @@
  * The tools Gogo answers with (#155): it sends every message itself, quote-replies, reacts or
  * stays silent through them, while code keeps safety, pacing and limits. One registry, sent
  * unchanged with every answer and digest so the provider's prompt cache holds; a call a turn may
- * not make is refused by code with an error result rather than left out of the list. Only the
- * Anthropic client sends tools; it maps these to its own type.
+ * not make is refused by code with an error result rather than left out of the list. Each
+ * provider maps these to its own API.
  */
 
 /** The emoji the bot may react with: friendly, and alike on every platform. */

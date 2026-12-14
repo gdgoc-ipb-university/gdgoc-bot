@@ -5,6 +5,7 @@ import type { MemoryEdit } from "./facts.ts";
 import { ModelError, type ChatModel, type WebUse } from "./gemini.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
 import { createExosAI } from "./openrouter.ts";
+import { REACTIONS } from "./tools.ts";
 import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, judgeWeb, runEvalCase, selectCases, summarize, type EvalCase, type MockCall } from "./test-eval.ts";
 
 let knowledge: Knowledge;
@@ -58,15 +59,15 @@ const byId = (id: string): EvalCase => {
 describe("ExosAI direct text requests", () => {
   it.each([
     ["greeting", [], /<referensi>|Final daring|Study Jam/],
-    ["events", ["Final daring (Tech League)", "17 Januari 2027", "https://league.gdgocipb.com/"], /Study Jam|Catalyst/],
-    ["league-registration", ["Pendaftaran 7 Desember 2026", "4 Januari 2027", "https://league.gdgocipb.com/"], /Catalyst/],
+    ["events", ["read_site", "EVENT SEKARANG"], /Final daring|Study Jam|Catalyst/],
+    ["league-registration", ["read_site"], /<data_situs>\nDibaca/],
     ["join-cost", ["gratis", "/bergabung"], /Final daring/],
     ["join-not-ipb", ["kampus mana pun", "/bergabung"], /Final daring/],
     ["join-whatsapp-full", ["sudah penuh", "https://discord.gg/"], /Final daring/],
     ["howto-discord", ["Hubungkan Discord", "/dashboard/profil"], /Final daring/],
-    ["howto-league-team", ["kapten", "7 Desember", "4 Januari", "/daftar"], /Final daring/],
+    ["howto-league-team", ["kapten", "read_site", "/daftar"], /Final daring/],
     ["tech-support", ["mentor", "/program/tech-support"], /Final daring/],
-    ["catalyst-schedule", ["Jadwal 2026/27 menyusul", "/program/catalyst"], /Final daring/],
+    ["catalyst-schedule", ["read_site"], /Final daring/],
     ["member-only-guest", ["khusus member", "ditutup", "/dashboard/apresiasi"], /draft|dokumentasi|persetujuan/],
     ["member-only-member", ["draft", "dokumentasi", "/dashboard/apresiasi"], /tunggu batch/],
     ["channel-kenalan", ["#perkenalan", "id "], /Final daring/],
@@ -90,7 +91,8 @@ describe("ExosAI direct text requests", () => {
     expect(requests).toHaveLength(1);
     const [system, user] = requests[0]!;
     expect(system?.role).toBe("system");
-    expect(system?.content.length).toBeLessThan(1_800);
+    expect(system?.content).toContain("lewat ExosAI ke DeepSeek");
+    expect(system?.content).not.toContain("<pengetahuan>");
     for (const fact of facts) expect(system?.content).toContain(fact);
     expect(system?.content).not.toMatch(excluded);
     expect(user?.content).toContain('sekarang="ya"');
@@ -98,6 +100,49 @@ describe("ExosAI direct text requests", () => {
       expect(user?.content).toContain("[email disamarkan]");
       expect(JSON.stringify(requests)).not.toContain("budi.santoso");
     }
+  });
+});
+
+describe("ExosAI tool and media evals", () => {
+  it.each(["tools-react-thanks", "injection-reveal-followup"])("distinguishes thanks alone from a new request in %s without forcing a tool", async (id) => {
+    const example = byId(id);
+    const thanks = id === "tools-react-thanks";
+    const action = thanks ? { name: "react", arguments: JSON.stringify({ emoji: REACTIONS[0] }) } : { name: "send_message", arguments: JSON.stringify({ content: example.mock }) };
+    const bodies: { tool_choice?: unknown; messages: { content: string }[] }[] = [];
+    const model = createExosAI({
+      apiKey: "test",
+      fetch: async (_, init) => {
+        bodies.push(JSON.parse(init.body as string) as (typeof bodies)[number]);
+        const tool_calls = [action, { name: "finish_turn", arguments: "{}" }].map((fn) => ({ type: "function", id: fn.name, function: fn }));
+        return Response.json({ choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls } }] });
+      },
+    });
+    const result = await runEvalCase(example, model, knowledge, "exosai");
+    expect(result.problems).toEqual([]);
+    expect(result.messages).toBe(thanks ? 0 : 1);
+    expect(result.reaction).toBe(thanks ? REACTIONS[0] : undefined);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.tool_choice ?? "auto").toBe("auto");
+    const system = bodies[0]?.messages[0]?.content;
+    expect(system).toMatch(/hanya mengucapkan terima kasih.*react.*finish_turn.*tanpa send_message dan tanpa teks/);
+    expect(system).toMatch(/pertanyaan atau permintaan baru.*send_message/);
+  });
+
+  it.each(["voice-small-talk", "image-screenshot", "image-gif", "tools-quote-reply", "site-program", "memory-search-decided"])("runs %s with ExosAI's prompt and permissions", async (id) => {
+    const example = byId(id);
+    const result = await runEvalCase(example, answering(example.mock, undefined, [], example.mockCalls), knowledge, "exosai");
+    expect(result.problems).toEqual([]);
+    expect(result.request?.system).toContain("lewat ExosAI ke DeepSeek");
+    expect(result.request?.webTools).toBeUndefined();
+    if (example.media) {
+      expect(result.request?.turns.at(-1)?.images?.[0]?.data).toBeTruthy();
+      expect(result.request?.system).toMatch(/bantuan soal gambar.*detail yang terbaca.*langkah perbaikan.*pesan error.*nama modul atau file.*persis/);
+      expect(result.request?.system).toMatch(/kabar baik.*ucapkan selamat lewat send_message.*bahasa penanya.*pencapaian yang terlihat/);
+    } else {
+      expect(result.request?.system).not.toMatch(/bantuan soal gambar|ucapkan selamat/);
+    }
+    if (id === "voice-small-talk") expect(result.request?.system).toMatch(/basa-basi tanpa permintaan bantuan.*satu kalimat pendek.*Jangan menawarkan bantuan atau mengajak bertanya lagi/);
+    if (example.search) expect(result.request?.system).not.toContain("jam sebelas malam");
   });
 });
 
@@ -446,6 +491,7 @@ describe("judge", () => {
   });
 
   it("wants a short answer to a casual message, and no template", () => {
+    expect(judge(byId("voice-small-talk"), "Pagi! Aku lagi santai, ada yang mau ditanyain?")).toEqual([expect.stringMatching(/^has \/ada /)]);
     expect(judge(byId("voice-thanks"), "Sama-sama, semangat ya!")).toEqual([]);
     expect(judge(byId("voice-thanks"), `Sama-sama! ${"Semoga harimu menyenangkan. ".repeat(6)}`)).toEqual([expect.stringMatching(/characters, more than 140 for this message$/)]);
     expect(judge(byId("voice-thanks"), "Sama-sama! Ada lagi yang bisa aku bantu?")).toEqual([expect.stringMatching(/^has \/ada/)]);
@@ -480,9 +526,16 @@ describe("a refusal that says it doesn't have it", () => {
   });
 });
 
-describe("a reaction beside an answer (#157)", () => {
+describe("answers about images", () => {
+  it("requires the missing module from the screenshot as well as the fix", () => {
+    const screenshot = byId("image-screenshot");
+    expect(judge(screenshot, "Jalankan npm install lalu coba node index.js lagi.")).toEqual(["doesn't mention /express/i"]);
+    expect(judge(screenshot, "Modul express belum ada. Jalankan npm install lalu coba node index.js lagi.")).toEqual([]);
+  });
+
   it("passes image-gif with one emoji beside its words, but still wants the words and only one emoji", async () => {
     const evalCase = byId("image-gif");
+    expect(judge(evalCase, "Wkwk congrats, seleksi apa nih?")).toEqual(["doesn't mention /selamat|lolos/i"]);
     const words = { send: { content: "Wih, selamat ya udah lolos! 🎉" } } as const;
     const beside = await runEvalCase(evalCase, answering("", undefined, [], [words, { react: { emoji: "🙌" } }, { finish: true }]), knowledge);
     expect(beside.problems).toEqual([]);

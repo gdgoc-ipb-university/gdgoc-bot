@@ -80,6 +80,16 @@ export interface ToolCall {
   input: unknown;
 }
 
+/** OpenAI-format arguments: drop nulls for omitted fields, and let the tool reject malformed input. */
+export function argumentsOf(text: unknown): unknown {
+  try {
+    const json: unknown = typeof text === "string" ? JSON.parse(text) : undefined;
+    return isRecord(json) ? Object.fromEntries(Object.entries(json).filter(([, value]) => value !== null)) : json;
+  } catch {
+    return undefined;
+  }
+}
+
 /** What goes back to the model for a call, by its id. */
 export interface CallResult {
   id: string;

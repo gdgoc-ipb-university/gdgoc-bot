@@ -1,6 +1,6 @@
 # 0030. Gogo can answer direct questions on free DeepSeek V4.1 Flash through ExosAI
 
-- Status: Accepted
+- Status: Accepted; amended by [0031](0031-exosai-images-and-tools.md)
 - Date: 2026-12-14
 - Links: #222, [Chat Completions](https://docs.exosai.tech/chat-completions), [rate limits](https://docs.exosai.tech/rate-limits)
 
