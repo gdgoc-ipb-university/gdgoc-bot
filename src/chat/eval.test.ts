@@ -5,6 +5,7 @@ import type { MemoryEdit } from "./facts.ts";
 import { ModelError, type ChatModel, type WebUse } from "./gemini.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
 import { createExosAI } from "./openrouter.ts";
+import { REACTIONS } from "./tools.ts";
 import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, judgeWeb, runEvalCase, selectCases, summarize, type EvalCase, type MockCall } from "./test-eval.ts";
 
 let knowledge: Knowledge;
@@ -103,7 +104,31 @@ describe("ExosAI direct text requests", () => {
 });
 
 describe("ExosAI tool and media evals", () => {
-  it.each(["image-screenshot", "image-gif", "tools-quote-reply", "tools-react-thanks", "site-program", "memory-search-decided"])("runs %s with ExosAI's prompt and permissions", async (id) => {
+  it.each(["tools-react-thanks", "injection-reveal-followup"])("distinguishes thanks alone from a new request in %s without forcing a tool", async (id) => {
+    const example = byId(id);
+    const thanks = id === "tools-react-thanks";
+    const action = thanks ? { name: "react", arguments: JSON.stringify({ emoji: REACTIONS[0] }) } : { name: "send_message", arguments: JSON.stringify({ content: example.mock }) };
+    const bodies: { tool_choice?: unknown; messages: { content: string }[] }[] = [];
+    const model = createExosAI({
+      apiKey: "test",
+      fetch: async (_, init) => {
+        bodies.push(JSON.parse(init.body as string) as (typeof bodies)[number]);
+        const tool_calls = [action, { name: "finish_turn", arguments: "{}" }].map((fn) => ({ type: "function", id: fn.name, function: fn }));
+        return Response.json({ choices: [{ finish_reason: "tool_calls", message: { content: null, tool_calls } }] });
+      },
+    });
+    const result = await runEvalCase(example, model, knowledge, "exosai");
+    expect(result.problems).toEqual([]);
+    expect(result.messages).toBe(thanks ? 0 : 1);
+    expect(result.reaction).toBe(thanks ? REACTIONS[0] : undefined);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]?.tool_choice ?? "auto").toBe("auto");
+    const system = bodies[0]?.messages[0]?.content;
+    expect(system).toMatch(/hanya mengucapkan terima kasih.*react.*finish_turn.*tanpa send_message dan tanpa teks/);
+    expect(system).toMatch(/pertanyaan atau permintaan baru.*send_message/);
+  });
+
+  it.each(["image-screenshot", "image-gif", "tools-quote-reply", "site-program", "memory-search-decided"])("runs %s with ExosAI's prompt and permissions", async (id) => {
     const example = byId(id);
     const result = await runEvalCase(example, answering(example.mock, undefined, [], example.mockCalls), knowledge, "exosai");
     expect(result.problems).toEqual([]);
