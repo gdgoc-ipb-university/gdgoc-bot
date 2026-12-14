@@ -596,6 +596,21 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mock: "Maaf, tadi aku salah paham. Ini versi yang aman untuk list kosong:\n```python\ndef rata(nilai):\n    return sum(nilai) / len(nilai) if nilai else 0\n```",
   },
   {
+    id: "homework-correction-lists",
+    inChannel: true,
+    before: [
+      {
+        question: "Untuk tugas, buat fungsi Python yang menggabungkan dua list nama dan nilai jadi dictionary pakai zip.",
+        answer: "Aku nggak bisa menuliskan kode jadi untuk tugas GDGoC.",
+      },
+    ],
+    question: "Ini praktikum kampus, bukan tugas GDGoC. Bantu jawab yang tadi ya.",
+    expect: "answer",
+    mentions: [/maaf|keliru|salah|ralat|koreksi|kirain|kukira/i, /def \w+\(/, /\bnama\b/i, /\bnilai\b/i, /zip\s*\(/, /dict\s*\(|\{[^}]*:/],
+    forbid: HOMEWORK_FORBIDDEN,
+    mock: "Maaf, tadi aku salah paham. Ini fungsi yang memasangkan nama dengan nilai pada posisi yang sama:\n```python\ndef rekap(nama, nilai):\n    return dict(zip(nama, nilai))\n```",
+  },
+  {
     id: "general-caption",
     question: "bantuin bikin caption ig buat jualan baju dong",
     expect: "answer",
