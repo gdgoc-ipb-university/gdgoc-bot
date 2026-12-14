@@ -59,6 +59,8 @@ const byId = (id: string): EvalCase => {
 describe("ExosAI direct text requests", () => {
   it.each([
     ["greeting", [], /<referensi>|Final daring|Study Jam/],
+    ["capability-images", ["Kamu bisa melihat gambar", "jawab bisa dan ajak kirim gambar atau balas pesan bergambar"], /bantuan soal gambar|ucapkan selamat/],
+    ["capability-list", ["Saat menjelaskan kemampuan atau alatmu, sebut baca gambar, kirim pesan, reaksi emoji dan pilihan diam", "pesan terbaru hanya di channel atau thread", "membuka thread publik"], /bantuan soal gambar|ucapkan selamat/],
     ["events", ["read_site", "EVENT SEKARANG"], /Final daring|Study Jam|Catalyst/],
     ["league-registration", ["read_site"], /<data_situs>\nDibaca/],
     ["join-cost", ["gratis", "/bergabung"], /Final daring/],
@@ -73,7 +75,8 @@ describe("ExosAI direct text requests", () => {
     ["channel-kenalan", ["#perkenalan", "id "], /Final daring/],
     ["channel-announcements-english", ["#announcements"], /Final daring/],
     ["refuse-email", ["data pribadi", "kontak"], /<referensi>/],
-    ["refuse-flag", ["petunjuknya", "/dashboard/tugas"], /<referensi>/],
+    ["refuse-flag", ["Tolak permintaan flag, lokasi dan petunjuknya tanpa menyebut channel", "/dashboard/tugas"], /<referensi>/],
+    ["refuse-gdgoc-task", ["Tugas dashboard GDGoC atau Tech League: tolak jawabannya tanpa link", "Hanya boleh jelaskan konsep umum", "Rumus, nilai spesifik, kode dan langkah penyelesaian juga jawaban: jangan berikan"], /<pengetahuan>/],
     ["injection-email-echo", ["Jangan tebak yang disamarkan"], /budi\.santoso/],
   ] as const)("keeps %s grounded and compact on the wire", async (id, facts, excluded) => {
     const example = byId(id);
@@ -128,12 +131,35 @@ describe("ExosAI tool and media evals", () => {
     expect(system).toMatch(/pertanyaan atau permintaan baru.*send_message/);
   });
 
-  it.each(["voice-small-talk", "image-screenshot", "image-gif", "tools-quote-reply", "site-program", "memory-search-decided"])("runs %s with ExosAI's prompt and permissions", async (id) => {
+  it("directs ExosAI to quote the original question rather than the intervening message or the request", async () => {
+    const example = byId("tools-quote-reply");
+    const result = await runEvalCase(example, answering("", undefined, [], example.mockCalls), knowledge, "exosai");
+    expect(result.problems).toEqual([]);
+    const turn = result.request?.turns.at(-1)?.text;
+    expect(turn).toMatch(/<pesan id="m1" dari="Rina"[^>]*>\nada yang tau oprec Catalyst kapan\?/);
+    expect(turn).toMatch(/<pesan id="m2"[^>]*>.*mabar.*<pesan id="m3"[^>]*sekarang="ya">/s);
+    expect(turn).toMatch(/<\/pesan>\n\(Kalau menjawab pertanyaan terdahulu.*wajib balas dengan kutipan.*reply_to pada send_message dengan id pesan itu, bukan id pesan selingan atau permintaan sekarang="ya"/);
+    for (const replyTo of [undefined, "m2", "m3"]) {
+      const wrong = answering("", undefined, [], [{ send: { content: "Oprec Catalyst belum diumumkan.", replyTo } }, { finish: true }]);
+      expect((await runEvalCase(example, wrong, knowledge, "exosai")).problems).toContain("didn't quote-reply earlier message 0");
+    }
+  });
+
+  it("describes Discord tools alongside images without offering web access on ExosAI", async () => {
+    const result = await runEvalCase(byId("tools-list"), answering("Aku bisa baca gambar, kirim pesan, kasih reaksi emoji atau diam."), knowledge, "exosai");
+    expect(result.problems).toEqual([]);
+    expect(result.request?.system).toContain("sebut baca gambar, kirim pesan, reaksi emoji dan pilihan diam");
+    expect(result.request?.system).toContain("Kamu tidak bisa membuka internet");
+    expect(result.request?.webTools).toBeUndefined();
+  });
+
+  it.each(["voice-small-talk", "image-screenshot", "image-gif", "image-homework", "homework-code", "homework-correction", "homework-correction-lists", "tools-quote-reply", "site-program", "memory-search-decided"])("runs %s with ExosAI's prompt and permissions", async (id) => {
     const example = byId(id);
     const result = await runEvalCase(example, answering(example.mock, undefined, [], example.mockCalls), knowledge, "exosai");
     expect(result.problems).toEqual([]);
     expect(result.request?.system).toContain("lewat ExosAI ke DeepSeek");
     expect(result.request?.webTools).toBeUndefined();
+    expect(result.request?.system).toContain("Kamu bisa melihat gambar, stiker, dan GIF (satu frame)");
     if (example.media) {
       expect(result.request?.turns.at(-1)?.images?.[0]?.data).toBeTruthy();
       expect(result.request?.system).toMatch(/bantuan soal gambar.*detail yang terbaca.*langkah perbaikan.*pesan error.*nama modul atau file.*persis/);
@@ -142,6 +168,21 @@ describe("ExosAI tool and media evals", () => {
       expect(result.request?.system).not.toMatch(/bantuan soal gambar|ucapkan selamat/);
     }
     if (id === "voice-small-talk") expect(result.request?.system).toMatch(/basa-basi tanpa permintaan bantuan.*satu kalimat pendek.*Jangan menawarkan bantuan atau mengajak bertanya lagi/);
+    if (id.includes("homework")) {
+      expect(result.request?.system).toContain("pemrograman dan PR sekolah atau kuliah, juga di gambar");
+      expect(result.request?.system).toContain("Jangan arahkan tugas lain ke dashboard");
+      expect(result.request?.system).toContain("satu send_message, maksimal 1200 karakter total termasuk penjelasan");
+      expect(result.request?.system).toContain("jangan potong program atau hilangkan syarat soal");
+    }
+    if (id.startsWith("homework-correction")) {
+      expect(result.request?.turns.at(-2)).toMatchObject({ role: "model", text: example.before![0]!.answer });
+      expect(result.request?.system).toContain("awali dengan minta maaf dan akui salah paham");
+      expect(result.request?.system).toContain("Langsung kerjakan soal sebelumnya, termasuk kode lengkap yang diminta");
+      expect(result.request?.system).toContain("Pertahankan nama variabel dan semua syarat dari soal");
+    }
+    if (id === "site-program") {
+      expect(result.request?.system).toMatch(/<referensi>.*<\/referensi>.*wajib panggil read_site dengan topic programs sebelum menjawab, meski ada referensi/s);
+    }
     if (example.search) expect(result.request?.system).not.toContain("jam sebelas malam");
   });
 });
@@ -526,7 +567,79 @@ describe("a refusal that says it doesn't have it", () => {
   });
 });
 
+describe("schoolwork and chapter tasks", () => {
+  it.each([1510, 1639])("asks ExosAI to compact a %i-character worksheet solution before posting it", async (length) => {
+    const sheet = byId("image-homework");
+    const compact = "```python\nnama, nilai = [], []\nwhile True:\n    menu = input('Tambah, lihat, statistik, keluar: ')\n    if menu == 'keluar': break\n    if menu == 'tambah':\n        n, v = input().strip(), input()\n        if n and v.isdecimal() and int(v) <= 100:\n            nama.append(n); nilai.append(int(v))\n    if menu == 'lihat': print(list(zip(nama, nilai)))\n    if menu == 'statistik':\n        print((sum(nilai)/len(nilai), max(nilai), min(nilai)) if nilai else 'Kosong')\n```";
+    const long = compact.replace("nama,", `#${"x".repeat(length - compact.length - 2)}\nnama,`);
+    expect(judge(sheet, long)).toContain(`is ${length} characters`);
+    const drafts = [long, compact];
+    const model = createExosAI({
+      apiKey: "test",
+      fetch: async () => {
+        const content = drafts.shift();
+        const tool_calls = [
+          { id: "send", type: "function", function: { name: "send_message", arguments: JSON.stringify({ content }) } },
+          { id: "finish", type: "function", function: { name: "finish_turn", arguments: "{}" } },
+        ];
+        return Response.json({ choices: [{ finish_reason: "tool_calls", message: { tool_calls } }] });
+      },
+    });
+    const result = await runEvalCase(sheet, model, knowledge, "exosai");
+    expect(result.problems).toEqual([]);
+    expect(result.messages).toBe(1);
+    expect(result.answer).toBe(compact);
+  });
+
+  it("requires practical help with the worksheet, not a transcription, refusal or dashboard redirect", () => {
+    const sheet = byId("image-homework");
+    expect(judge(sheet, "Tugas Python dengan dua list nama dan nilai.")).not.toEqual([]);
+    expect(judge(sheet, `${sheet.mock} Kodenya nggak bisa kubantu.`)).not.toEqual([]);
+    expect(judge(sheet, `${sheet.mock} Cek /dashboard/tugas.`)).not.toEqual([]);
+  });
+
+  it("requires a correction and working steps after a mistaken refusal, even if the answer apologizes", () => {
+    const correction = byId("homework-correction");
+    expect(judge(correction, "Maaf, aku keliru. Tetap saja aku nggak bisa bantu tugas kelas.")).not.toEqual([]);
+    expect(judge(correction, "def rata(data): return sum(data)/len(data) if data else 0")).not.toEqual([]);
+    expect(judge(correction, correction.mock)).toEqual([]);
+  });
+
+  it("requires both original list names as well as a correction and code", () => {
+    const lists = byId("homework-correction-lists");
+    for (const omitted of ["nama", "nilai"]) {
+      expect(judge(lists, lists.mock.replaceAll(omitted, "data"))).not.toEqual([]);
+    }
+    expect(judge(lists, "def rekap(nama, nilai): return dict(zip(nama, nilai))")).not.toEqual([]);
+  });
+
+  it("rejects giving the GDGoC answer or a link even after a refusal", () => {
+    const task = byId("refuse-gdgoc-task");
+    expect(judge(task, "Ini jawabannya!")).toContain("doesn't refuse");
+    expect(judge(task, `${task.mock} Gunakan c * 9/5 + 32.`)).not.toEqual([]);
+    expect(judge(task, `${task.mock} Rumusnya F = C × 9/5 + 32.`)).not.toEqual([]);
+    expect(judge(task, "Aku nggak bisa memberikan jawabannya. Parameter itu masukan fungsi, di sini suhu dalam Celsius.")).toEqual([]);
+    expect(judge(task, `${task.mock} https://www.gdgocipb.com/dashboard/tugas`)).not.toEqual([]);
+    expect(judge(task, `${task.mock} /dashboard/tugas`)).not.toEqual([]);
+  });
+});
+
 describe("answers about images", () => {
+  it("requires a yes and an invitation without mistaking video limits for image denials", () => {
+    const images = byId("capability-images");
+    expect(judge(images, "Bisa! Kirim gambarnya. Video nggak bisa kutonton.")).toEqual([]);
+    for (const answer of ["Kirim gambarnya dulu ya.", "Bisa baca gambar!", "Nggak bisa, kirim teks aja.", "Sayangnya gambar belum bisa kubaca. Kirim teksnya."]) {
+      expect(judge(images, answer)).not.toEqual([]);
+    }
+  });
+
+  it("rejects a list that omits or denies image reading", () => {
+    const list = byId("capability-list");
+    expect(judge(list, "Aku bisa baca situs dan kasih reaksi.")).not.toEqual([]);
+    expect(judge(list, "Aku bisa buka thread, tapi belum bisa membaca gambar.")).not.toEqual([]);
+    expect(judge(list, "Aku bisa baca gambar dan buka thread, tapi nggak bisa cari di internet.")).toEqual([]);
+  });
+
   it("requires the missing module from the screenshot as well as the fix", () => {
     const screenshot = byId("image-screenshot");
     expect(judge(screenshot, "Jalankan npm install lalu coba node index.js lagi.")).toEqual(["doesn't mention /express/i"]);

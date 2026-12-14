@@ -21,7 +21,7 @@ import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaD
 import { nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, namesIn, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
 import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, memoryResult, readResult, siteResult, type Deciding, type LeagueRead, type Said, type SiteData } from "./prompt.ts";
-import { WITHHELD, allowedLinks, citedKey, cleanAnswer, normalize } from "./reply.ts";
+import { INCOMPLETE_CODE, WITHHELD, allowedLinks, citedKey, cleanAnswer, normalize } from "./reply.ts";
 import { linksIn } from "./knowledge.ts";
 import { DELIVERY_TEXT, createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
 import { LEAGUE_SLUGS, READ_LIMIT, THREAD_NAME_LIMIT, type LeagueTrack, type ReadInput, type SearchInput, type SiteInput, type ThreadInput, type ToolResult } from "./tools.ts";
@@ -124,6 +124,7 @@ export const CHAT_TEXT = {
   notedFirst: "(Aku simpan di catatan memori. Lihat dengan /memori lihat, matikan dengan /memori mati. Kalau kamu di bawah 18 tahun, minta izin orang tua dulu ya.)",
   overloaded: "Maaf, aku lagi kewalahan nih. Coba tanya lagi sebentar lagi ya.",
   blocked: "Maaf, yang itu aku nggak bisa bantu.",
+  incompleteCode: INCOMPLETE_CODE,
   failed: "Maaf, aku lagi error. Coba lagi sebentar lagi, atau tanya pengurus lewat Instagram @gdgoc.ipb.",
   /** Instead of an answer that looks like it holds a flag or a code. */
   withheld: WITHHELD,
@@ -142,6 +143,7 @@ export const CHAT_TEXT_EN: typeof CHAT_TEXT = {
   notedFirst: "(I saved that in my memory note. See it with /memori lihat, turn it off with /memori mati. If you're under 18, ask a parent first.)",
   overloaded: "Sorry, I'm swamped right now. Try again in a bit.",
   blocked: "Sorry, I can't help with that one.",
+  incompleteCode: "The full code didn't fit. Try asking for one part at a time.",
   failed: "Sorry, something went wrong on my end. Try again in a bit, or ask the organizers on Instagram @gdgoc.ipb.",
   withheld: "Sorry, I can't share that one.",
 };
@@ -1128,6 +1130,7 @@ export function createChat(options: ChatOptions) {
       heardAt: startedAt,
       current: () => !burst.superseded && !stopping.signal.aborted,
       links,
+      compactCode: config.provider === "exosai",
       lock: (waiting) => locks.acquire(conversation, waiting),
       ready: (waiting) => settle(message, burst, startedAt, waiting),
       claim,
@@ -1265,12 +1268,14 @@ export function createChat(options: ChatOptions) {
       }
       return;
     }
-    // A message for the bot gets words unless the model chose otherwise (#108, #155): an answer with nothing at all is asked once more, saying so.
-    if (!deciding && !delivery.acted() && !result.finished && decide(result.text).kind !== "reply" && result.note === undefined && !burst.superseded) {
-      // The last turn as it was, its images included, with one line more.
+    // Tool errors already go back to the model. A plain reply gets at most one paid rewrite.
+    const canRetry = !deciding && !delivery.acted() && result.note === undefined && !burst.superseded;
+    const retryCode = canRetry && config.provider === "exosai" && result.text.includes("```") && cleanAnswer(result.text, links) === INCOMPLETE_CODE;
+    if (canRetry && (retryCode || (!result.finished && decide(result.text).kind !== "reply"))) {
       const last = request.turns.at(-1) ?? { role: "user" as const, text: "" };
-      const again = { ...request, turns: [...request.turns.slice(0, -1), { ...last, text: `${last.text}\n(Pesan ini untukmu: balas dengan kata-kata, jangan diam dan jangan hanya emoji.)` }] };
-      log.info("chat asked again for words", { where });
+      const hint = retryCode ? DELIVERY_TEXT.incompleteCode : "Pesan ini untukmu: balas dengan kata-kata, jangan diam dan jangan hanya emoji.";
+      const again = { ...request, turns: [...request.turns.slice(0, -1), { ...last, text: `${last.text}\n(${hint})` }] };
+      log.info(retryCode ? "chat asked for compact code" : "chat asked again for words", { where });
       try {
         if (answering.spendRound) answering.spendRound();
         else budget.note(startedAt);
@@ -1349,7 +1354,7 @@ export function createChat(options: ChatOptions) {
         else await act(message, where, { kind: "silent", why: "empty" }, { followed, why: "empty", ...usage });
         return { why: "empty", ...usage };
       }
-      const text = cleaned === WITHHELD ? say.withheld : (cleaned ?? say.blocked);
+      const text = cleaned === WITHHELD ? say.withheld : cleaned === INCOMPLETE_CODE ? say.incompleteCode : (cleaned ?? say.blocked);
       if (!(await delivery.say(text, message.id, signal))) {
         if (claimed !== false) log.info("chat dropped a draft", { where, followed, why: "next message" });
         return undefined;

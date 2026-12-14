@@ -1482,6 +1482,22 @@ describe("failures", () => {
     expect(entries().find((entry) => entry.msg === "the model did not answer")).toMatchObject({ kind });
   });
 
+  it("asks ExosAI once for a complete plain-text rewrite instead of posting part of the program", async () => {
+    const long = `\`\`\`py\n${"print(1)\n".repeat(180)}\`\`\``;
+    const compact = "```py\nfor _ in range(180): print(1)\n```";
+    const { send, chat, requests } = setup({ config: { provider: "exosai" }, answers: [long, compact] });
+    expect(said(await send())).toEqual([compact]);
+    expect(requests[1]?.turns.at(-1)?.text).toContain("satu program utuh");
+    expect(chat.status().requests).toBe(2);
+  });
+
+  it("stops after one failed plain-code rewrite and never sends a token-truncated block", async () => {
+    const partial = { text: "```python\nprint(", finishReason: "MAX_TOKENS" };
+    const { send, requests } = setup({ config: { provider: "exosai" }, answers: [partial, partial] });
+    expect(said(await send({ content: "Tolong tulis kode Python" }))).toEqual([CHAT_TEXT.incompleteCode]);
+    expect(requests).toHaveLength(2);
+  });
+
   it("marks an answer cut by the token limit", async () => {
     const { send } = setup({ answers: [{ text: "Final daring hari Minggu, 17", finishReason: "MAX_TOKENS" }] });
     expect(said(await send())).toEqual(["Final daring hari Minggu, 17…"]);
