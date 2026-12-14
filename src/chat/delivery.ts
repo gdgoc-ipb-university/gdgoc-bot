@@ -1,4 +1,4 @@
-import { WITHHELD, cleanAnswer, droppedLinks, type AllowedLinks } from "./reply.ts";
+import { ANSWER_LIMIT, INCOMPLETE_CODE, WITHHELD, cleanAnswer, droppedLinks, type AllowedLinks } from "./reply.ts";
 import { MESSAGE_LIMIT, type ReactInput, type SendInput, type ToolResult, type TurnActions } from "./tools.ts";
 
 /**
@@ -26,6 +26,8 @@ export const DELIVERY_TEXT = {
   superseded: "turn_superseded: pesan yang kamu tanggapi sudah digantikan pesan berikutnya, diubah, atau dihapus. Jangan kirim apa-apa lagi.",
   timedOut: "Tidak terkirim: waktu giliran ini habis.",
   tooLong: `Tidak terkirim: lebih dari 2.000 karakter. Pecah jadi beberapa pesan yang lebih pendek.`,
+  incompleteCode: "Tidak terkirim: kode terlalu panjang atau blok belum ditutup. Kirim ulang satu program utuh yang lebih ringkas dalam satu blok tertutup, maksimal 1200 karakter termasuk penjelasan.",
+  codeSent: "Tidak terkirim: kode sudah terkirim dan tambahan ini melebihi batas jawaban. Panggil finish_turn saja.",
   empty: "Tidak terkirim: tidak ada yang tersisa setelah mention, @everyone, @here, dan tautan yang tidak diberikan kepadamu dibuang. Tulis ulang tanpa itu.",
   withheld: "Tidak terkirim: pesan itu tampak memuat flag, kode tim, atau kode undangan, yang tidak boleh kamu bagikan. Tulis ulang tanpa itu.",
   uncited: (links: readonly string[]) =>
@@ -62,6 +64,8 @@ export interface DeliveryOptions {
   /** Whether the turn still stands: no newer message took over, and none of its messages was edited or deleted. */
   current: () => boolean;
   links: AllowedLinks;
+  /** Keep a code answer within the plain-answer budget, even when sent by tool. */
+  compactCode?: boolean;
   /** Takes the channel, so one turn posts there at a time; resolves to its release. */
   lock: (signal: AbortSignal) => Promise<() => void>;
   /** Waits, before the first message, until the writer has finished typing; false when the turn was superseded meanwhile. */
@@ -199,18 +203,26 @@ export function createDelivery(options: DeliveryOptions) {
   const actions: TurnActions = {
     async send({ content, replyTo: ref }: SendInput, signal: AbortSignal): Promise<ToolResult> {
       if (!current()) return superseded();
-      if (content.length > MESSAGE_LIMIT) return failed(DELIVERY_TEXT.tooLong);
+      if (content.length > MESSAGE_LIMIT) return failed(options.compactCode && content.includes("```") ? DELIVERY_TEXT.incompleteCode : DELIVERY_TEXT.tooLong);
       // After a search or a read, a link it may not give is refused rather than cut from the middle of a sentence (#157).
       const uncited = (links.cited?.size ?? 0) > 0 ? droppedLinks(stripMarkers(content), links) : [];
       if (uncited.length > 0) return failed(DELIVERY_TEXT.uncited(uncited));
       const cleaned = cleanAnswer(stripMarkers(content), creator ? { ...links, users: new Set([creator.id]) } : links, MESSAGE_LIMIT);
       if (cleaned === WITHHELD) return failed(DELIVERY_TEXT.withheld);
+      if (cleaned === INCOMPLETE_CODE) return failed(DELIVERY_TEXT.incompleteCode);
       if (!cleaned) return failed(DELIVERY_TEXT.empty);
       const replyTo = resolve(ref);
       if (ref !== undefined && replyTo === undefined) return failed(DELIVERY_TEXT.unknown(ref));
       // Keyed by what the model asked to send, so a repeat is the same action whether or not the first tagged.
       return once(`send:${replyTo ?? ""}:${cleaned}`, async () => {
         if (sends >= SENDS_PER_TURN) return failed(DELIVERY_TEXT.sendCap);
+        // Check after deduplication: a repeated call doesn't add another message or separator.
+        if (options.compactCode) {
+          const codeSent = messages.some((m) => m.text.includes("```"));
+          if ((codeSent || cleaned.includes("```")) && messages.reduce((n, m) => n + m.text.length + 2, cleaned.length) > ANSWER_LIMIT) {
+            return failed(codeSent ? DELIVERY_TEXT.codeSent : DELIVERY_TEXT.incompleteCode);
+          }
+        }
         sends++;
         if (!claim()) return superseded();
         return post(cleaned, replyTo, signal, true);

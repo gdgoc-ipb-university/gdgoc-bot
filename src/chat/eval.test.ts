@@ -157,6 +157,8 @@ describe("ExosAI tool and media evals", () => {
     if (id.includes("homework")) {
       expect(result.request?.system).toContain("pemrograman dan PR sekolah atau kuliah, juga di gambar");
       expect(result.request?.system).toContain("Jangan arahkan tugas lain ke dashboard");
+      expect(result.request?.system).toContain("satu send_message, maksimal 1200 karakter total termasuk penjelasan");
+      expect(result.request?.system).toContain("jangan potong program atau hilangkan syarat soal");
     }
     if (id.startsWith("homework-correction")) {
       expect(result.request?.turns.at(-2)).toMatchObject({ role: "model", text: example.before![0]!.answer });
@@ -552,6 +554,29 @@ describe("a refusal that says it doesn't have it", () => {
 });
 
 describe("schoolwork and chapter tasks", () => {
+  it.each([1510, 1639])("asks ExosAI to compact a %i-character worksheet solution before posting it", async (length) => {
+    const sheet = byId("image-homework");
+    const compact = "```python\nnama, nilai = [], []\nwhile True:\n    menu = input('Tambah, lihat, statistik, keluar: ')\n    if menu == 'keluar': break\n    if menu == 'tambah':\n        n, v = input().strip(), input()\n        if n and v.isdecimal() and int(v) <= 100:\n            nama.append(n); nilai.append(int(v))\n    if menu == 'lihat': print(list(zip(nama, nilai)))\n    if menu == 'statistik':\n        print((sum(nilai)/len(nilai), max(nilai), min(nilai)) if nilai else 'Kosong')\n```";
+    const long = compact.replace("nama,", `#${"x".repeat(length - compact.length - 2)}\nnama,`);
+    expect(judge(sheet, long)).toContain(`is ${length} characters`);
+    const drafts = [long, compact];
+    const model = createExosAI({
+      apiKey: "test",
+      fetch: async () => {
+        const content = drafts.shift();
+        const tool_calls = [
+          { id: "send", type: "function", function: { name: "send_message", arguments: JSON.stringify({ content }) } },
+          { id: "finish", type: "function", function: { name: "finish_turn", arguments: "{}" } },
+        ];
+        return Response.json({ choices: [{ finish_reason: "tool_calls", message: { tool_calls } }] });
+      },
+    });
+    const result = await runEvalCase(sheet, model, knowledge, "exosai");
+    expect(result.problems).toEqual([]);
+    expect(result.messages).toBe(1);
+    expect(result.answer).toBe(compact);
+  });
+
   it("requires practical help with the worksheet, not a transcription, refusal or dashboard redirect", () => {
     const sheet = byId("image-homework");
     expect(judge(sheet, "Tugas Python dengan dua list nama dan nilai.")).not.toEqual([]);
@@ -581,6 +606,7 @@ describe("schoolwork and chapter tasks", () => {
     expect(judge(task, `${task.mock} Rumusnya F = C × 9/5 + 32.`)).not.toEqual([]);
     expect(judge(task, "Aku nggak bisa memberikan jawabannya. Parameter itu masukan fungsi, di sini suhu dalam Celsius.")).toEqual([]);
     expect(judge(task, `${task.mock} https://www.gdgocipb.com/dashboard/tugas`)).not.toEqual([]);
+    expect(judge(task, `${task.mock} /dashboard/tugas`)).not.toEqual([]);
   });
 });
 

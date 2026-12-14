@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { DELIVERY_TEXT, READING_MS, REACTIONS_PER_TURN, SENDS_PER_TURN, TYPING_MS, createDelivery, sleep, stripMarkers, type DeliveryOptions, type Outlet } from "./delivery.ts";
 import { createChannelLocks } from "./locks.ts";
-import { allowedLinks, citedKey } from "./reply.ts";
+import { ANSWER_LIMIT, allowedLinks, citedKey } from "./reply.ts";
 import { KNOWLEDGE } from "./test-chat.ts";
 
 const LINKS = allowedLinks("https://www.example.com", KNOWLEDGE, undefined);
@@ -98,6 +98,26 @@ describe("createDelivery", () => {
     expect(await actions.send({ content: "x".repeat(2_001) }, open())).toEqual({ content: DELIVERY_TEXT.tooLong, error: true });
     expect(await actions.send({ content: "<@555555555555555555>" }, open())).toEqual({ content: DELIVERY_TEXT.empty, error: true });
     expect(sent).toEqual([]);
+  });
+
+  it("budgets code with the other messages and separators, but counts a repeated call only once", async () => {
+    const { actions, sent } = setup({ compactCode: true });
+    const intro = "Contoh:";
+    const content = "```py\n#".padEnd(ANSWER_LIMIT - intro.length - 2 - 4, "x") + "\n```";
+    await actions.send({ content: intro }, open());
+    expect(await actions.send({ content: content.replace("#", "#x") }, open())).toEqual({ error: true, content: DELIVERY_TEXT.incompleteCode });
+    const receipt = await actions.send({ content }, open());
+    expect(await actions.send({ content }, open())).toBe(receipt);
+    expect(await actions.send({ content: "Selesai." }, open())).toEqual({ error: true, content: DELIVERY_TEXT.codeSent });
+    expect(sent.map((m) => m.content)).toEqual([intro, content]);
+  });
+
+  it("keeps the Discord limit for ordinary sends but never posts a dangling code fence", async () => {
+    const { actions, sent } = setup();
+    const content = "```py\n#".padEnd(1996, "x") + "\n```";
+    expect(await actions.send({ content: "```py\nprint(" }, open())).toEqual({ error: true, content: DELIVERY_TEXT.incompleteCode });
+    await actions.send({ content }, open());
+    expect(sent.map((m) => m.content)).toEqual([content]);
   });
 
   it("after a search or a read, refuses a message with a link it didn't find rather than drop it mid-sentence (#157)", async () => {

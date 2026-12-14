@@ -104,7 +104,10 @@ describe("buildRequest", () => {
     expect(system).toContain('jelas disebut begitu atau cocok dengan tugas di data situs atau hasil read_site, bukan karena kata "tugas"');
     expect(system).toContain("Kerjakan permintaan umum di luar GDGoC dari pengetahuanmu sendiri");
     expect(system).toContain("Bantu dalam bahasa penanya dengan penjelasan, langkah, dan contoh kode lengkap jika diminta");
-    expect(system).toContain(`khusus flag GDGoC arahkan hanya ke ${INPUT.siteUrl}/dashboard/tugas`);
+    expect(system).toContain("Untuk tugas non-flag jangan sertakan URL, alamat halaman atau arahan ke dashboard");
+    expect(system).not.toContain(`${INPUT.siteUrl}/dashboard/tugas`);
+    const flag = buildRequest({ ...INPUT, provider: "exosai", question: "Flag di mana?" });
+    expect(flag.system).toContain(`Khusus flag GDGoC arahkan hanya ke ${INPUT.siteUrl}/dashboard/tugas`);
     expect(system).toContain("kutip URL utuh kecuali saat menolak");
   });
 

@@ -318,6 +318,7 @@ With Anthropic, ChatGPT or ExosAI, Gogo sends every message itself through tools
 ### What it posts
 
 - **Each message** notifies no one but, at most once a turn, the creator above (`allowedMentions` empty but for that id, and `@everyone` and `@here` written without the `@`), without link previews, of at most 1,500 characters for a plain-text answer and 2,000 for a message the model sends itself.
+- **Code answers:** ExosAI is asked for one complete program in 1,200 characters including explanation. A fenced code answer exceeding 1,500 characters across messages goes back for a shorter version. Plain answers keep whole blocks in preference to surrounding prose. Gogo never clips a fenced block and adds a closing fence to make it look finished.
 - **Channel mentions** (#128) only as `<#id>` for a channel in the public list below; any other channel mention, and every user or role mention, is removed, again until nothing changes, so a nested one can't rebuild itself.
 - **Links** only to pages on the site's hosts (`SITE_URL`'s and the knowledge's sources'), and exactly the other links in the knowledge and the site's data. Others are removed.
 - **Flags and codes.** An answer that looks like a flag or a Tech League code is replaced by a refusal as a whole; a message the model sends that looks like one isn't sent, and the model is told why.
