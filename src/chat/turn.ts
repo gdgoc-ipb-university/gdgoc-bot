@@ -27,7 +27,7 @@ export const SITE_READS_PER_TURN = 4;
 /** Searches of the community memory one turn may make (#159). */
 export const SEARCHES_PER_TURN = 3;
 /** What the model reads back from a tool it may not use on this message. */
-const CLOSED_TOOL = "Alat ini tidak tersedia di pesan ini.";
+export const CLOSED_TOOL = "Alat ini tidak tersedia di pesan ini.";
 /** What the model reads back after writing the note. */
 const NOTE_SAVED = "Catatan disimpan. Sekarang jawab pesannya sepenuhnya, termasuk pertanyaannya kalau ada; jangan hanya bilang sudah dicatat.";
 /** After the note or a memory change, where the model sends its own messages: its words only reach anyone through send_message (#155). */
@@ -40,9 +40,9 @@ const SPENT = "Tidak dijalankan: giliran ini sudah sampai batasnya. Giliran sele
  * `finish_turn` beside a message refused for something the model can fix, such as a link it may not
  * give (#157): the turn goes on, so the message can be sent again.
  */
-const NOT_FINISHED = "Belum selesai: ada pesan di respons ini yang tidak terkirim. Perbaiki seperti kata hasilnya dan kirim lagi, lalu panggil finish_turn.";
+export const NOT_FINISHED = "Belum selesai: ada pesan di respons ini yang tidak terkirim. Perbaiki seperti kata hasilnya dan kirim lagi, lalu panggil finish_turn.";
 /** A call after one that stopped the turn in the same response, superseded or out of time: not run. */
-const ENDED = "Tidak dijalankan: giliran sudah selesai.";
+export const ENDED = "Tidak dijalankan: giliran sudah selesai.";
 /** A tool that threw: a bug, which the model only hears of. */
 const BROKEN = "Alat ini gagal dijalankan.";
 
@@ -134,7 +134,7 @@ export async function runRound(calls: readonly ToolCall[], turn: TurnTools, opti
 }
 
 /** A tool call's name as the registry has it: one that differs only in case is the same tool. */
-function named(name: string): string {
+export function named(name: string): string {
   return TOOL_SPECS.find((spec) => spec.name.toLowerCase() === name.toLowerCase())?.name ?? name;
 }
 
