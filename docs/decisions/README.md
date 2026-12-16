@@ -52,3 +52,4 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0029](0029-the-repository-is-public.md) | The repository is public | 2026-12-12 |
 | [0030](0030-exosai-free-chat.md) | Gogo can answer direct questions on free DeepSeek V4.1 Flash through ExosAI; amended by [0031](0031-exosai-images-and-tools.md) | 2026-12-14 |
 | [0031](0031-exosai-images-and-tools.md) | Gogo reads images and uses its own tools on ExosAI | 2026-12-15 |
+| [0032](0032-model-call-through-hermes-on-the-ultra-plan.md) | Gogo's model call goes through Hermes on the Google AI Ultra plan, with ExosAI as the fallback | 2026-12-17 |
