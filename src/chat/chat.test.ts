@@ -217,6 +217,7 @@ describe("web search through Hermes (#269)", () => {
     expect(said(sent)).toEqual([`Python 3.15 rilis Oktober 2026: ${LINK}`]);
     expect(chat.results[0]?.content).toContain(`<hasil_web>\nPython 3.15 rilis Oktober 2026.\n\nSumber:\n- ${LINK}\n</hasil_web>`);
     expect(chat.chat.status().searches).toEqual({ made: 1, limit: 5 });
+    expect(chat.requests[0]?.system).toContain("Internet: kamu bisa mencari dengan web_search");
   });
 
   it("refuses a link the search didn't bring back, without telling the model to open it", async () => {
@@ -233,6 +234,7 @@ describe("web search through Hermes (#269)", () => {
     expect(other.results[0]).toEqual({ content: expect.stringContaining("/profil") as string, error: true });
     expect(other.chat.status().searches?.made).toBe(0);
     expect(other.entries().find((entry) => entry.msg === "chat refused a web search")).toMatchObject({ cap: "role" });
+    expect(other.requests[0]?.system).toContain("Jangan panggil web_search");
     const member = setup({ config: hermes(true), memberRoleId: MEMBER_ROLE, answers: [searched()] });
     await member.send({ memberRoles: [MEMBER_ROLE] });
     expect(member.chat.status().searches?.made).toBe(1);

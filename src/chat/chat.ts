@@ -1074,6 +1074,7 @@ export function createChat(options: ChatOptions) {
       english: isEnglish(question),
       images,
       drawing,
+      ...(searching ? { searching: searchAllowed ? "on" : "members" } : {}),
       repliedTo: repliedTo?.text,
       repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
       memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
