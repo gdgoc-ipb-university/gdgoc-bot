@@ -197,6 +197,55 @@ describe("images for members only (#247)", () => {
   });
 });
 
+describe("web search through Hermes (#269)", () => {
+  const MEMBER_ROLE = "123456789012345678";
+  const LINK = "https://www.python.org/downloads/release/python-3150/";
+  const hermes = (membersOnly = false) => ({
+    provider: "hermes" as const,
+    hermes: { url: "http://127.0.0.1:8642", bridgePort: 3111, bridgeSecret: "s".repeat(32), fallbackKey: "k", imageDailyLimit: 0 },
+    webSearch: { dailyLimit: 5, membersOnly },
+  });
+  const searched = (sources: readonly string[] = [LINK]): FakeAnswer => ({
+    text: "",
+    finished: true,
+    calls: [{ webSearch: { query: "rilis python 3.15", answer: "Python 3.15 rilis Oktober 2026.", sources } }, { send: { content: `Python 3.15 rilis Oktober 2026: ${LINK}` } }, { finish: true }],
+  });
+
+  it("searches for anyone by default, counts it, and lets a message cite what came back", async () => {
+    const chat = setup({ config: hermes(), memberRoleId: MEMBER_ROLE, answers: [searched()] });
+    const sent = await chat.send({ memberRoles: [] });
+    expect(said(sent)).toEqual([`Python 3.15 rilis Oktober 2026: ${LINK}`]);
+    expect(chat.results[0]?.content).toContain(`<hasil_web>\nPython 3.15 rilis Oktober 2026.\n\nSumber:\n- ${LINK}\n</hasil_web>`);
+    expect(chat.chat.status().searches).toEqual({ made: 1, limit: 5 });
+  });
+
+  it("refuses a link the search didn't bring back, without telling the model to open it", async () => {
+    const chat = setup({ config: hermes(), answers: [searched(["https://docs.python.org/3.15/"])] });
+    const sent = await chat.send({});
+    expect(said(sent)).toEqual([]);
+    expect(chat.results[1]).toEqual({ content: expect.stringMatching(/bukan alamat sumber dari hasil web_search di pesan ini/) as string, error: true });
+    expect(chat.results[1]?.content).not.toContain("web_fetch");
+  });
+
+  it("with CHAT_SEARCH_MEMBERS_ONLY, refuses whoever lacks the Member role without counting", async () => {
+    const other = setup({ config: hermes(true), memberRoleId: MEMBER_ROLE, answers: [searched()] });
+    await other.send({ memberRoles: ["999999999999999999"] });
+    expect(other.results[0]).toEqual({ content: expect.stringContaining("/profil") as string, error: true });
+    expect(other.chat.status().searches?.made).toBe(0);
+    expect(other.entries().find((entry) => entry.msg === "chat refused a web search")).toMatchObject({ cap: "role" });
+    const member = setup({ config: hermes(true), memberRoleId: MEMBER_ROLE, answers: [searched()] });
+    await member.send({ memberRoles: [MEMBER_ROLE] });
+    expect(member.chat.status().searches?.made).toBe(1);
+  });
+
+  it("offers no search with another provider, even with a limit set", async () => {
+    const chat = setup({ config: { provider: "exosai", webSearch: { dailyLimit: 5, membersOnly: false } } });
+    await chat.send({});
+    expect(chat.answer.mock.calls.at(-1)?.[1]?.actions?.web).toBeUndefined();
+    expect(chat.chat.status().searches).toBeUndefined();
+  });
+});
+
 describe("web search for members (#157)", () => {
   const MEMBER_ROLE = "123456789012345678";
   const LINK = "https://nodejs.org/en/blog/release/v26.13.1";

@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
-import { BRIDGE_PATH, CAPABILITY_TTL_MS, IMAGE_PATH, TURN_ID_PREFIX, createBridge, madeImage, type Bridge } from "./bridge.ts";
+import { BRIDGE_PATH, CAPABILITY_TTL_MS, IMAGE_PATH, SEARCH_PATH, TURN_ID_PREFIX, createBridge, foundWeb, madeImage, type Bridge } from "./bridge.ts";
 import type { AnswerOptions } from "./gemini.ts";
 import { IMAGE_TEXT, OUTCOME_TEXT } from "./images.ts";
 import type { ModelRequest } from "./prompt.ts";
-import type { GenerateImageInput, ImageActions, ImageGrant, ImageOutcome, MadeImage, ToolResult, TurnActions } from "./tools.ts";
+import { SEARCH_OUTCOME_TEXT, SEARCH_TEXT } from "./searches.ts";
+import type { FoundWeb, GenerateImageInput, ImageActions, ImageGrant, ImageOutcome, MadeImage, SearchInput, ToolResult, TurnActions, WebActions, WebGrant, WebOutcome } from "./tools.ts";
 import { CLOSED_TOOL, ENDED, MAX_CALLS, NOT_FINISHED } from "./turn.ts";
 
 const SECRET = "a-fixed-loopback-secret-of-at-least-32-chars";
@@ -362,5 +363,111 @@ describe("the Hermes bridge's images (#251)", () => {
     const big = { session_id: "gogo-turn-x", grant: "g", outcome: "image", image: "A".repeat(1_000_000), mime: "image/png" };
     expect(await post(big, { path: IMAGE_PATH, secret: "wrong-secret-of-at-least-32-characters" })).toEqual({ status: 401, json: { error: "unauthorized" } });
     expect((await post(big, { path: IMAGE_PATH, secret: null })).status).toBe(401);
+  });
+});
+
+describe("the Hermes bridge's web search (#269)", () => {
+  /** A turn that may search: what it reserved, how each settled, and what it handed the model. */
+  function searching(reserve?: (input: SearchInput) => WebGrant | ToolResult) {
+    const settled: WebOutcome[] = [];
+    const found: FoundWeb[] = [];
+    const web: WebActions = {
+      reserve: vi.fn(reserve ?? (({ query }: SearchInput): WebGrant => ({ query, settle: (outcome: WebOutcome) => void settled.push(outcome) }))),
+      found: vi.fn((result: FoundWeb) => {
+        found.push(result);
+        return { content: `<hasil_web>${result.answer}</hasil_web>` };
+      }),
+    };
+    return { options: { actions: { ...actions(), web } } satisfies AnswerOptions, web, settled, found };
+  }
+
+  const back = (sessionId: string, grant: unknown, outcome: string, extra: Record<string, unknown> = {}) => post({ session_id: sessionId, grant, outcome, ...extra }, { path: SEARCH_PATH });
+  const grantOf = async (sessionId: string, query = "rilis python 3.15") => ((await call(sessionId, "web_search", { query })).json as { grant: { id: string; query: string } }).grant;
+
+  it("opens web_search only to a turn that may search", async () => {
+    const opened = await start();
+    expect(opened.open({ request: REQUEST, options: { actions: actions() } }).capability.tools.has("web_search")).toBe(false);
+    expect(opened.open({ request: REQUEST, options: searching().options }).capability.tools.has("web_search")).toBe(true);
+  });
+
+  it("grants the approved query, then hands the model the answer it brings back, once", async () => {
+    const opened = await start();
+    const { options, web, settled, found } = searching();
+    const turn = opened.open({ request: REQUEST, options });
+    const asked = await call(turn.id, "web_search", { query: "  rilis   python 3.15 " });
+    expect(asked.json).toEqual({ content: "Sedang mencari.", error: false, grant: { id: expect.stringMatching(/^[0-9a-f]{32}$/) as unknown, query: "rilis python 3.15" } });
+    expect(web.reserve).toHaveBeenCalledWith({ query: "rilis python 3.15" });
+    // Searching is acting: Hermes doesn't fall back to ExosAI meanwhile.
+    expect(turn.tools.acted).toBe(1);
+    expect(turn.making()).toBe(true);
+    const { grant } = asked.json as { grant: { id: string } };
+    expect((await back(turn.id, "f".repeat(32), "answer", { answer: "x" })).json.error).toBe("unknown_grant");
+    const sources = ["https://www.python.org/downloads/", "https://www.python.org/downloads/", "javascript:alert(1)", 7, "ftp://files.example/a"];
+    expect((await back(turn.id, grant.id, "answer", { answer: "  Python 3.15 rilis Oktober. ", sources })).json).toEqual({ content: "<hasil_web>Python 3.15 rilis Oktober.</hasil_web>", error: false });
+    expect(settled).toEqual(["answer"]);
+    expect(found).toEqual([{ answer: "Python 3.15 rilis Oktober.", sources: ["https://www.python.org/downloads/"] }]);
+    expect(turn.making()).toBe(false);
+    expect((await back(turn.id, grant.id, "answer", { answer: "again" })).json.error).toBe("unknown_grant");
+    expect(found).toHaveLength(1);
+  });
+
+  it("allows two searches a turn, each within the turn's calls", async () => {
+    const opened = await start();
+    const { options, web } = searching();
+    const turn = opened.open({ request: REQUEST, options });
+    await grantOf(turn.id);
+    await grantOf(turn.id, "harga gpu");
+    expect((await call(turn.id, "web_search", { query: "satu lagi" })).json).toEqual({ content: SEARCH_TEXT.perTurn, error: true });
+    expect(web.reserve).toHaveBeenCalledTimes(2);
+    expect(turn.tools.calls).toBe(3);
+  });
+
+  it("tells the model plainly when nothing came back", async () => {
+    const opened = await start();
+    for (const [outcome, content] of [
+      ["failed", SEARCH_OUTCOME_TEXT.failed],
+      ["signin", SEARCH_OUTCOME_TEXT.signin],
+      ["not_sent", SEARCH_OUTCOME_TEXT.not_sent],
+    ] as const) {
+      const { options, settled, found } = searching();
+      const turn = opened.open({ request: REQUEST, options });
+      const grant = await grantOf(turn.id);
+      expect((await back(turn.id, grant.id, outcome)).json).toEqual({ content, error: true });
+      expect(settled).toEqual([outcome]);
+      expect(found).toEqual([]);
+    }
+    // An answer it can't read still reached OpenAI.
+    const { options, settled } = searching();
+    const turn = opened.open({ request: REQUEST, options });
+    const grant = await grantOf(turn.id);
+    expect((await back(turn.id, grant.id, "answer", { answer: "   " })).json).toEqual({ content: SEARCH_TEXT.failed, error: true });
+    expect(settled).toEqual(["answer"]);
+    expect(foundWeb("x".repeat(3_000), [])?.answer).toHaveLength(2_000);
+  });
+
+  it("refuses malformed input and the chat's refusals without granting anything", async () => {
+    const opened = await start();
+    const { options, web } = searching(() => ({ content: SEARCH_TEXT.server, error: true }));
+    const turn = opened.open({ request: REQUEST, options });
+    expect((await call(turn.id, "web_search", { query: "" })).json.content).toMatch(/^Input web_search tidak valid: query harus teks/);
+    expect((await call(turn.id, "web_search", { query: "x".repeat(301) })).json.content).toMatch(/query paling panjang 300 karakter/);
+    expect(web.reserve).not.toHaveBeenCalled();
+    expect((await call(turn.id, "web_search", { query: "harga gpu" })).json).toEqual({ content: SEARCH_TEXT.server, error: true });
+    expect(turn.tools.acted).toBe(0);
+    expect(turn.making()).toBe(false);
+  });
+
+  it("settles a search that comes back after its turn expired, and tells the model nothing", async () => {
+    const opened = await start();
+    const { options, settled, found } = searching();
+    const turn = opened.open({ request: REQUEST, options });
+    const grant = await grantOf(turn.id);
+    clock += CAPABILITY_TTL_MS;
+    expect((await back(turn.id, grant.id, "answer", { answer: "Telat." })).json.error).toBe("expired_turn");
+    expect(settled).toEqual(["answer"]);
+    expect(found).toEqual([]);
+    clock -= CAPABILITY_TTL_MS;
+    expect((await post({ session_id: turn.id, grant: grant.id, outcome: "maybe" }, { path: SEARCH_PATH })).status).toBe(400);
+    expect((await post({ session_id: turn.id, grant: grant.id, outcome: "answer" }, { path: SEARCH_PATH, secret: null })).status).toBe(401);
   });
 });

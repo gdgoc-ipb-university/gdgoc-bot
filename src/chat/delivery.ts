@@ -30,8 +30,11 @@ export const DELIVERY_TEXT = {
   codeSent: "Tidak terkirim: kode sudah terkirim dan tambahan ini melebihi batas jawaban. Panggil finish_turn saja.",
   empty: "Tidak terkirim: tidak ada yang tersisa setelah mention, @everyone, @here, dan tautan yang tidak diberikan kepadamu dibuang. Tulis ulang tanpa itu.",
   withheld: "Tidak terkirim: pesan itu tampak memuat flag, kode tim, atau kode undangan, yang tidak boleh kamu bagikan. Tulis ulang tanpa itu.",
-  uncited: (links: readonly string[]) =>
-    `Tidak terkirim: ${links.join(", ")} bukan alamat hasil web_search atau halaman yang kamu buka dengan web_fetch di pesan ini, jadi tidak boleh ditulis. Tulis ulang tanpa tautan itu, atau buka dulu halamannya dengan web_fetch.`,
+  /** Only Anthropic's model can open a page with web_fetch (#157); ChatGPT's and Hermes's search (#269) can't. */
+  uncited: (links: readonly string[], fetches: boolean) =>
+    fetches
+      ? `Tidak terkirim: ${links.join(", ")} bukan alamat hasil web_search atau halaman yang kamu buka dengan web_fetch di pesan ini, jadi tidak boleh ditulis. Tulis ulang tanpa tautan itu, atau buka dulu halamannya dengan web_fetch.`
+      : `Tidak terkirim: ${links.join(", ")} bukan alamat sumber dari hasil web_search di pesan ini, jadi tidak boleh ditulis. Tulis ulang tanpa tautan itu.`,
   unknown: (ref: string) => `Tidak ada pesan dengan id ${ref} di percakapan ini. Panggil lagi dengan id dari id="…" sebuah pesan, atau tanpa id.`,
   sendCap: `Tidak terkirim: paling banyak ${SENDS_PER_TURN} pesan per giliran. Akhiri dengan finish_turn.`,
   reactCap: `Tidak dipasang: paling banyak ${REACTIONS_PER_TURN} reaksi per giliran.`,
@@ -73,6 +76,8 @@ export interface DeliveryOptions {
   links: AllowedLinks;
   /** Keep a code answer within the plain-answer budget, even when sent by tool. */
   compactCode?: boolean;
+  /** The model can open a page with web_fetch, so a refused link may be opened first (#157). */
+  fetches?: boolean;
   /** Takes the channel, so one turn posts there at a time; resolves to its release. */
   lock: (signal: AbortSignal) => Promise<() => void>;
   /** Waits, before the first message, until the writer has finished typing; false when the turn was superseded meanwhile. */
@@ -219,7 +224,7 @@ export function createDelivery(options: DeliveryOptions) {
       if (content.length > MESSAGE_LIMIT) return failed(options.compactCode && content.includes("```") ? DELIVERY_TEXT.incompleteCode : DELIVERY_TEXT.tooLong);
       // After a search or a read, a link it may not give is refused rather than cut from the middle of a sentence (#157).
       const uncited = (links.cited?.size ?? 0) > 0 ? droppedLinks(stripMarkers(content), links) : [];
-      if (uncited.length > 0) return failed(DELIVERY_TEXT.uncited(uncited));
+      if (uncited.length > 0) return failed(DELIVERY_TEXT.uncited(uncited, options.fetches === true));
       const cleaned = cleanAnswer(stripMarkers(content), creator ? { ...links, users: new Set([creator.id]) } : links, MESSAGE_LIMIT);
       if (cleaned === WITHHELD) return failed(DELIVERY_TEXT.withheld);
       if (cleaned === INCOMPLETE_CODE) return failed(DELIVERY_TEXT.incompleteCode);

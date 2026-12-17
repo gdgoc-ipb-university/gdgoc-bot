@@ -5,7 +5,8 @@ import type { MemoryEdit } from "./facts.ts";
 import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer, type WebUse } from "./gemini.ts";
 import type { Knowledge } from "./knowledge.ts";
 import type { ModelRequest } from "./prompt.ts";
-import type { ReactInput, ReadInput, SearchInput, SendInput, SiteInput, ThreadInput, ToolResult } from "./tools.ts";
+import { SEARCH_OUTCOME_TEXT } from "./searches.ts";
+import type { ReactInput, ReadInput, SearchInput, SendInput, SiteInput, ThreadInput, ToolResult, WebOutcome } from "./tools.ts";
 
 /** Made-up ids for the chat's tests. */
 export const IDS = {
@@ -208,7 +209,14 @@ export function fakeMessage(options: FakeMessageOptions = {}) {
 }
 
 /** A tool call the fake model makes through the turn's actions, as the Anthropic loop does (#155). */
-export type FakeCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { thread: ThreadInput } | { site: SiteInput } | { search: SearchInput } | { finish: true };
+export type FakeCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { thread: ThreadInput } | { site: SiteInput } | { search: SearchInput } | { webSearch: FakeWebSearch } | { finish: true };
+
+/** `web_search` as the Hermes bridge runs it (#269): the grant, then what `gogo-search` brought back. */
+export interface FakeWebSearch extends SearchInput {
+  outcome?: WebOutcome;
+  answer?: string;
+  sources?: readonly string[];
+}
 
 export type FakeAnswer =
   | string
@@ -259,6 +267,14 @@ export function fakeModel(answers: FakeAnswer[] = ["Final daring Tech League 17 
         if ("thread" in call) return (await actions?.thread?.(call.thread, signal)) ?? closed;
         if ("site" in call) return (await actions?.site?.(call.site, signal)) ?? closed;
         if ("search" in call) return (await actions?.search?.(call.search, signal)) ?? closed;
+        if ("webSearch" in call) {
+          const { query, outcome = "answer", answer = "", sources = [] } = call.webSearch;
+          const grant = actions?.web?.reserve({ query });
+          if (!grant) return closed;
+          if ("content" in grant) return grant;
+          grant.settle(outcome);
+          return outcome === "answer" ? actions?.web?.found({ answer, sources }) : { content: SEARCH_OUTCOME_TEXT[outcome], error: true };
+        }
         return actions?.finish();
       };
       const result = await calling();

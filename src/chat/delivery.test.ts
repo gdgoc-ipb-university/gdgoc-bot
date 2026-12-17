@@ -128,15 +128,25 @@ describe("createDelivery", () => {
   it("after a search or a read, refuses a message with a link it didn't find rather than drop it mid-sentence (#157)", async () => {
     const page = "https://www.python.org/downloads/";
     const cited = new Set<string>();
-    const { actions, sent } = setup({ links: { ...LINKS, cited } });
+    const { actions, sent } = setup({ links: { ...LINKS, cited }, fetches: true });
     // Before the web brought anything back, a link nobody gave is dropped as always.
     expect(await actions.send({ content: "Lihat https://evil.example/x ya" }, open())).toEqual({ content: DELIVERY_TEXT.sent });
     cited.add(citedKey(page));
     const release = "https://www.python.org/downloads/release/python-3152/";
-    expect(await actions.send({ content: `Rilisnya di ${release} dan daftarnya di ${page}` }, open())).toEqual({ content: DELIVERY_TEXT.uncited([release]), error: true });
+    expect(await actions.send({ content: `Rilisnya di ${release} dan daftarnya di ${page}` }, open())).toEqual({ content: DELIVERY_TEXT.uncited([release], true), error: true });
+    expect(DELIVERY_TEXT.uncited([release], true)).toContain("buka dulu halamannya dengan web_fetch");
     // Links the site gave, the pages found, and links in code stay fine.
     expect(await actions.send({ content: `Daftarnya di ${page}, info GDGoC di https://www.example.com/program\n\`\`\`\ncurl ${release}\n\`\`\`` }, open())).toEqual({ content: DELIVERY_TEXT.sent });
     expect(sent.map((each) => each.content)).toEqual(["Lihat ya", `Daftarnya di ${page}, info GDGoC di https://www.example.com/program\n\`\`\`\ncurl ${release}\n\`\`\``]);
+  });
+
+  it("without web_fetch, as with Hermes's search, doesn't tell the model to open the page (#269)", async () => {
+    const page = "https://www.python.org/downloads/";
+    const { actions } = setup({ links: { ...LINKS, cited: new Set([citedKey(page)]) } });
+    const release = "https://www.python.org/downloads/release/python-3152/";
+    const refused = await actions.send({ content: `Rilisnya di ${release}` }, open());
+    expect(refused).toEqual({ content: DELIVERY_TEXT.uncited([release], false), error: true });
+    expect(refused.content).not.toContain("web_fetch");
   });
 
   it("sends at most four messages and puts at most four reactions in a turn", async () => {
