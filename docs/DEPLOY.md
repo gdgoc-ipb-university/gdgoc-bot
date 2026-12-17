@@ -338,7 +338,7 @@ Switching images on, after the release that has them. Run each `<hermes>` comman
 
 What the log says:
 - `chat made an image` with `outcome`: `image` when it was posted; `refused` when OpenAI's safety system refused it; `failed` when it timed out or failed upstream; `signin` (with `hermes has no usable codex sign-in for images`) when Hermes has no usable Codex sign-in; `not_sent` when nothing went out. Only `signin` and `not_sent` don't count against the caps.
-- `chat refused an image` with `cap`: `member` or `server`, when a cap was reached.
+- `chat refused an image` with `cap`: `member` or `server` when a cap was reached, `role` when the asker doesn't have the Member role. Images need `MEMBER_ROLE_ID`: while it's unset, nobody gets one.
 
 **Signing in to Codex again**, after `signin`: as above, `<hermes> auth add openai-codex`. It uses a device code and needs no port or tunnel. Open the address it prints on any device signed in to the seat, and enter the code within 15 minutes. Signing in to the same account twice revokes the older token, so first remove the old credential with `<hermes> auth list openai-codex` and `<hermes> auth remove openai-codex <id>`.
 

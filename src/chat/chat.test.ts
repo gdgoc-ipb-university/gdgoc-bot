@@ -143,6 +143,60 @@ describe("member-only knowledge (#150)", () => {
   });
 });
 
+describe("images for members only (#247)", () => {
+  const MEMBER_ROLE = "123456789012345678";
+  const hermes = { provider: "hermes" as const, hermes: { url: "http://127.0.0.1:8642", bridgePort: 3111, bridgeSecret: "s".repeat(32), fallbackKey: "k", imageDailyLimit: 5 } };
+  const WANTED = { prompt: "An orange cat reading a book", aspect: "square" as const, useImage: false };
+  /** What `generate_image` reserves on the last turn, as the Hermes bridge would ask, and the rule the model was given. */
+  async function ask(chat: ReturnType<typeof setup>) {
+    const [request, options] = chat.answer.mock.calls.at(-1) ?? [];
+    const image = options?.actions?.image;
+    if (!image) throw new Error("no image actions on the turn");
+    const reserved = await image.reserve(WANTED);
+    const system = request?.system ?? "";
+    return { reserved, rule: system.includes("Kamu bisa membuat gambar") ? "member" : system.includes("khusus anggota GDGoC IPB") ? "others" : "none" };
+  }
+
+  it("grants a member in a channel an image, and counts it", async () => {
+    const chat = setup({ config: hermes, memberRoleId: MEMBER_ROLE });
+    await chat.send({ memberRoles: [MEMBER_ROLE] });
+    const { reserved, rule } = await ask(chat);
+    expect(rule).toBe("member");
+    expect(reserved).toMatchObject({ prompt: WANTED.prompt });
+    expect(chat.chat.status().images?.made).toBe(1);
+  });
+
+  it("refuses anyone else politely, pointing to /profil, without counting", async () => {
+    const chat = setup({ config: hermes, memberRoleId: MEMBER_ROLE });
+    await chat.send({ memberRoles: ["999999999999999999"] });
+    const { reserved, rule } = await ask(chat);
+    expect(rule).toBe("others");
+    expect(reserved).toEqual({ content: expect.stringContaining("/profil") as string, error: true });
+    expect(chat.chat.status().images?.made).toBe(0);
+    expect(chat.entries().find((entry) => entry.msg === "chat refused an image")).toMatchObject({ cap: "role" });
+  });
+
+  it("grants nobody an image while MEMBER_ROLE_ID is unset", async () => {
+    const chat = setup({ config: hermes });
+    await chat.send({ memberRoles: [MEMBER_ROLE] });
+    const { reserved, rule } = await ask(chat);
+    expect(rule).toBe("others");
+    expect(reserved).toMatchObject({ error: true });
+    expect(chat.chat.status().images?.made).toBe(0);
+  });
+
+  it("reads a DM writer's role from the server", async () => {
+    const member = setup({ config: { ...hermes, dms: true }, memberRoleId: MEMBER_ROLE });
+    await member.send({ dm: true, mention: false, serverRoles: [MEMBER_ROLE] });
+    expect((await ask(member)).reserved).toMatchObject({ prompt: WANTED.prompt });
+    const other = setup({ config: { ...hermes, dms: true }, memberRoleId: MEMBER_ROLE });
+    const fake = await other.send({ dm: true, mention: false, serverRoles: [] });
+    expect(fake.fetchServerMember).toHaveBeenCalledWith({ user: IDS.author, force: true });
+    expect((await ask(other)).reserved).toMatchObject({ error: true });
+    expect(other.chat.status().images?.made).toBe(0);
+  });
+});
+
 describe("web search for members (#157)", () => {
   const MEMBER_ROLE = "123456789012345678";
   const LINK = "https://nodejs.org/en/blog/release/v26.13.1";

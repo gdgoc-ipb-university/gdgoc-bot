@@ -28,6 +28,7 @@ Gogo makes images with `gpt-image-2` through production Hermes, signed in to the
   - The bot checks the turn and the caps. If they allow it, it answers with a single-use grant for the prompt it approved.
   - Hermes makes the image and sends it back over loopback.
   - The bot posts it in the turn's channel with the same checks as a message, then lets go of it. Nothing is written to disk on either side, and the image never goes into a tool result, so it never reaches Hermes's `state.db` or Google.
+- **Members only.** Only an asker with the site-managed Member role (`MEMBER_ROLE_ID`), which GDGoC IPB's university students get, may have an image. The role is read from the server, also for a DM, and nobody has it while `MEMBER_ROLE_ID` is unset. Anyone else is told briefly that images are for GDGoC IPB members and pointed to `/profil`. Nothing is counted and nothing goes to OpenAI. Aldio decided this on 17 December 2026 because of OpenAI's Services Agreement 3.3(c): the workspace owner won't allow minors without parental consent, and high-school Tech League participants are on the server (#247).
 - **Caps.**
   - At most 10 images per member per WIB day.
   - A daily total for the whole server, `CHAT_IMAGE_DAILY_LIMIT`.

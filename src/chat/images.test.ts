@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openStore } from "../store/store.ts";
 import { createLogger } from "../log.ts";
 import { IMAGES_PER_MEMBER, IMAGE_TEXT, createImageActions, createImageCaps } from "./images.ts";
@@ -58,12 +58,21 @@ describe("createImageActions (#251)", () => {
   const log = createLogger({ level: "error", write: () => undefined });
   const REFERENCE = "data:image/png;base64,iVBORw0KGgo=";
 
-  function setup(dailyLimit = 5, reference: () => Promise<string | undefined> = async () => REFERENCE) {
+  function setup(dailyLimit = 5, reference: () => Promise<string | undefined> = async () => REFERENCE, member = true) {
     const store = openStore(":memory:");
     const caps = createImageCaps(store, dailyLimit);
-    const actions = createImageActions({ caps, asker: "member-1", reference, post: async () => ({ content: "Terkirim." }), log, now: () => LATE });
+    const actions = createImageActions({ caps, asker: "member-1", member, reference, post: async () => ({ content: "Terkirim." }), log, now: () => LATE });
     return { store, caps, actions };
   }
+
+  it("refuses anyone without the Member role before counting or reading their image (#247)", async () => {
+    const reference = vi.fn(async () => REFERENCE);
+    const { caps, actions, store } = setup(5, reference, false);
+    expect(await actions.reserve({ prompt: "a cat", aspect: "square", useImage: true })).toEqual({ content: IMAGE_TEXT.notMember, error: true });
+    expect(caps.status(LATE).made).toBe(0);
+    expect(reference).not.toHaveBeenCalled();
+    store.close();
+  });
 
   it("reserves an image for the asker with the prompt, and the asker's own image for an edit", async () => {
     const { caps, actions, store } = setup();
