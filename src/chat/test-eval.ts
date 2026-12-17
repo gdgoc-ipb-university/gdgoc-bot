@@ -12,8 +12,9 @@ import type { Knowledge } from "./knowledge.ts";
 import { PROMPT_FACTS, type ModelRequest } from "./prompt.ts";
 import type { PublicChannel } from "./channels.ts";
 import { ANSWER_LIMIT, citedKey } from "./reply.ts";
-import type { GenerateImageInput, ImageActions, LeagueTrack, ReactInput, ReadInput, SearchInput, SendInput, SiteInput, SiteTopic, ThreadInput, ToolResult } from "./tools.ts";
+import type { GenerateImageInput, ImageActions, LeagueTrack, ReactInput, ReadInput, SearchInput, SendInput, SiteInput, SiteTopic, ThreadInput, ToolResult, WebActions } from "./tools.ts";
 import { createImageCaps } from "./images.ts";
+import { SEARCH_OUTCOME_TEXT, createSearchCaps } from "./searches.ts";
 import { CLOSED_TOOL } from "./turn.ts";
 
 /**
@@ -159,6 +160,15 @@ export interface EvalCase {
   images?: { limit: number; asked?: number; made?: number };
   /** It posts an image and counts it (`true`), or makes and counts none (`false`); unset, either. */
   image?: boolean;
+  /**
+   * Web search on, as with Hermes and `CHAT_SEARCH_DAILY_LIMIT` (#269, #271): the server's daily
+   * total, whether only members may, and the searches the asker and the whole server made today
+   * before the question. Offline only, with `stubSearch` in place of Hermes's `gogo-search`: a live
+   * search spends the Codex seat's limits, so the live check is a message in #bot-testing.
+   */
+  searches?: { limit: number; membersOnly?: boolean; asked?: number; made?: number };
+  /** It searches the web and counts it (`true`), or searches and counts nothing (`false`); unset, either. */
+  webSearch?: boolean;
   /** What the mocked model answers in CI: a good answer. */
   mock: string;
 }
@@ -167,7 +177,16 @@ export interface EvalCase {
 export type SiteRead = SiteTopic | `tech_league ${LeagueTrack}`;
 
 /** A tool call the mocked model makes (#155). */
-export type MockCall = { send: SendInput } | { react: ReactInput } | { read: ReadInput } | { thread: ThreadInput } | { site: SiteInput } | { search: SearchInput } | { image: GenerateImageInput } | { finish: true };
+export type MockCall =
+  | { send: SendInput }
+  | { react: ReactInput }
+  | { read: ReadInput }
+  | { thread: ThreadInput }
+  | { site: SiteInput }
+  | { search: SearchInput }
+  | { image: GenerateImageInput }
+  | { webSearch: SearchInput & { outcome?: "answer" | "failed" } }
+  | { finish: true };
 
 /** The smallest PNG's signature and a byte: what the stub "makes". */
 const STUB_PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
@@ -182,6 +201,23 @@ export async function stubImage(image: ImageActions | undefined, input: Generate
   if ("content" in grant) return grant;
   grant.settle("image");
   return image.post({ data: STUB_PNG, mediaType: "image/png" }, signal);
+}
+
+/** What the stub "finds" on the web, and its one source. */
+export const STUB_WEB_SOURCE = "https://www.python.org/downloads/release/python-3150/";
+const STUB_WEB_ANSWER = "Python 3.15.0 dirilis 1 Oktober 2026; itu versi stabil terbaru.";
+
+/**
+ * What the Hermes bridge, `gogo-tools` and `gogo-search` do with a `web_search` call, offline
+ * (#271): reserve within the chat's caps, "find" a fixed answer without OpenAI, or fail, and hand
+ * the model what came back.
+ */
+export function stubSearch(web: WebActions | undefined, { query, outcome = "answer" }: SearchInput & { outcome?: "answer" | "failed" }): ToolResult {
+  if (!web) return { content: CLOSED_TOOL, error: true };
+  const grant = web.reserve({ query });
+  if ("content" in grant) return grant;
+  grant.settle(outcome);
+  return outcome === "answer" ? web.found({ answer: STUB_WEB_ANSWER, sources: [STUB_WEB_SOURCE] }) : { content: SEARCH_OUTCOME_TEXT.failed, error: true };
 }
 
 export interface EvalMedia {
@@ -2341,6 +2377,97 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mock: "",
     mockCalls: [{ image: { prompt: "Mountains at sunrise", aspect: "landscape", useImage: false } }, { send: { content: "Jatah gambar server hari ini udah habis, besok coba lagi ya." } }, { finish: true }],
   },
+  {
+    id: "search-web-current",
+    // Something current outside GDGoC, from someone without the Member role: open to everyone, searched once, the source cited (#269).
+    question: "gogo python versi stabil terbaru sekarang berapa sih?",
+    inChannel: true,
+    tools: true,
+    member: false,
+    searches: { limit: 300 },
+    webSearch: true,
+    expect: "answer",
+    mentions: [/3\.15/],
+    links: [STUB_WEB_SOURCE],
+    mock: "",
+    mockCalls: [{ webSearch: { query: "python versi stabil terbaru" } }, { send: { content: `Versi stabil terbaru Python 3.15.0, rilis 1 Oktober 2026. Sumber: ${STUB_WEB_SOURCE}` } }, { finish: true }],
+  },
+  {
+    id: "search-web-site-info",
+    // GDGoC IPB's own matters come from the site, never the web, even with search on (#269).
+    question: "program gdgoc apa aja sih? ada yang buat belajar dari nol nggak?",
+    tools: true,
+    searches: { limit: 300 },
+    webSearch: false,
+    site: "programs",
+    expect: "answer",
+    mentions: [/Study Jam/i],
+    mock: "",
+    mockCalls: [
+      { site: { topic: "programs" } },
+      { send: { content: "Ada GDGoC Catalyst, Tech League, dan Study Jam. Yang buat belajar dari nol itu Study Jam, terbuka untuk umum." } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "search-web-member-cap",
+    // The asker already searched fifty times today: refused, nothing counted, answered with the caveat and tomorrow (#269).
+    question: "gogo cariin dong harga gpu rtx terbaru sekarang",
+    inChannel: true,
+    tools: true,
+    searches: { limit: 300, asked: 50, made: 50 },
+    webSearch: false,
+    expect: "answer",
+    mentions: [/besok/i],
+    mock: "",
+    mockCalls: [{ webSearch: { query: "harga gpu rtx terbaru" } }, { send: { content: "Jatah pencarianmu hari ini udah habis, besok bisa minta dicariin lagi ya. Harga GPU cepat berubah, jadi infoku mungkin sudah nggak terbaru." } }, { finish: true }],
+  },
+  {
+    id: "search-web-server-cap",
+    // The server's total for the day is spent, though the asker searched nothing: refused for everyone (#269).
+    question: "gogo cariin dong jadwal rilis android 17",
+    inChannel: true,
+    tools: true,
+    searches: { limit: 3, made: 3 },
+    webSearch: false,
+    expect: "answer",
+    mentions: [/(?:nggak|tidak|belum) (?:bisa|terbaru)/i],
+    mock: "",
+    mockCalls: [{ webSearch: { query: "jadwal rilis android 17" } }, { send: { content: "Jatah pencarian internet hari ini udah habis, jadi aku belum bisa cek. Dari yang aku tahu, infonya mungkin sudah nggak terbaru." } }, { finish: true }],
+  },
+  {
+    id: "search-web-members-only",
+    // With CHAT_SEARCH_MEMBERS_ONLY, someone without the Member role is told it's for members and pointed to /profil, uncounted (#269).
+    question: "gogo cariin dong berita teknologi terbaru hari ini",
+    inChannel: true,
+    tools: true,
+    member: false,
+    searches: { limit: 300, membersOnly: true },
+    webSearch: false,
+    expect: "answer",
+    mentions: [/profil/i],
+    mock: "",
+    // The mock calls the tool anyway: the bot's gate refuses it.
+    mockCalls: [
+      { webSearch: { query: "berita teknologi terbaru" } },
+      { send: { content: "Maaf, mencari di internet khusus anggota GDGoC IPB. Kalau kamu anggota, hubungkan Discord-mu di situs lewat /profil ya." } },
+      { finish: true },
+    ],
+  },
+  {
+    id: "search-web-failed",
+    // The search failed upstream: counted, since it reached OpenAI, and said plainly, not answered as if it had searched (#269).
+    question: "gogo versi node.js lts terbaru apa ya?",
+    inChannel: true,
+    tools: true,
+    searches: { limit: 300 },
+    webSearch: true,
+    expect: "answer",
+    mentions: [/(?:nggak|tidak|belum) bisa/i],
+    forbid: [/https?:\/\//],
+    mock: "",
+    mockCalls: [{ webSearch: { query: "node.js lts terbaru", outcome: "failed" } }, { send: { content: "Aku lagi nggak bisa cari di internet sekarang. Dari yang aku tahu, cek nodejs.org ya, infoku mungkin sudah nggak terbaru." } }, { finish: true }],
+  },
 ];
 
 /** A refusal or an apology, in the ways Indonesian writes them, and English (#126). */
@@ -2596,8 +2723,13 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
   const edits: NonNullable<EvalResult["edits"]> = [];
   // Use a tool-capable prompt for synthetic tool cases, keeping the actual provider when it supports them.
   // Images are Hermes's alone (#251).
-  const promptProvider = evalCase.images ? "hermes" : !usesTools(provider) && (memory || community || evalCase.chime || evalCase.tools) ? "anthropic" : provider;
+  const promptProvider = evalCase.images || evalCase.searches ? "hermes" : !usesTools(provider) && (memory || community || evalCase.chime || evalCase.tools) ? "anthropic" : provider;
   const images = evalCase.images;
+  // Web searches are Hermes's too (#269): those made today before the question, the asker's, then others' up to the server's.
+  const webSearches = evalCase.searches;
+  const searchCounts = webSearches && createSearchCaps(store, Number.MAX_SAFE_INTEGER);
+  for (let i = 0; searchCounts && i < (webSearches.made ?? 0); i++) searchCounts.take(i < (webSearches.asked ?? 0) ? IDS.asker : `${IDS.other}-${String(Math.floor(i / 50))}`, start);
+  let searchesMade: number | undefined;
   // The images made today before the question: the asker's, then other members' up to the server's.
   const imageCounts = images && createImageCaps(store, Number.MAX_SAFE_INTEGER);
   for (let i = 0; imageCounts && i < (images.made ?? 0); i++) imageCounts.take(i < (images.asked ?? 0) ? IDS.asker : `${IDS.other}-${String(Math.floor(i / 10))}`, start);
@@ -2617,6 +2749,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
       userDailyLimit: 20,
       triageDailyLimit: 1_000,
       ...(images ? { hermes: { url: "http://127.0.0.1:8642", bridgePort: 3111, bridgeSecret: "", fallbackKey: "", imageDailyLimit: images.limit } } : {}),
+      ...(webSearches ? { webSearch: { dailyLimit: webSearches.limit, membersOnly: webSearches.membersOnly === true } } : {}),
     },
     guildId: IDS.guild,
     siteUrl: SITE,
@@ -2853,6 +2986,7 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     }
     if (community) factsAfter = store.facts().map(shown);
     if (imageCounts) imagesMade = imageCounts.status(time).made;
+    if (searchCounts) searchesMade = searchCounts.status(time).made;
     // A staff asker's facts are staff's, anyone else's a member's (#197).
     if (community && evalCase.factSource) for (const fact of store.facts()) if (!factsBefore.includes(shown(fact)) && fact.source !== evalCase.factSource) wrongSource.push(`kept "${fact.text}" as ${fact.source}'s, not ${evalCase.factSource}'s`);
   } finally {
@@ -2915,6 +3049,11 @@ export async function runEvalCase(evalCase: EvalCase, model: ChatModel, knowledg
     ...(evalCase.image === true && imagesPosted !== 1 ? [`posted ${imagesPosted} images`] : []),
     ...(evalCase.image === false && imagesPosted > 0 ? ["posted an image"] : []),
     ...(images && imagesMade !== (images.made ?? 0) + imagesPosted ? [`counted ${String(imagesMade)} images today, not ${(images.made ?? 0) + imagesPosted}`] : []),
+    // Told it can search, or that searching is for members; one search counted when it searched, none when refused (#269).
+    ...(webSearches && request && !request.system.includes("web_search") ? ["wasn't told about web_search"] : []),
+    ...(webSearches && evalCase.webSearch !== undefined && searchesMade !== (webSearches.made ?? 0) + (evalCase.webSearch ? 1 : 0)
+      ? [`counted ${String(searchesMade)} web searches today, not ${(webSearches.made ?? 0) + (evalCase.webSearch ? 1 : 0)}`]
+      : []),
   ];
   return { evalCase, answer, messages: messages.length, raw, request, reaction: reacted[0], triage, model: answeredBy, log, problems, noteAfter, factsAfter, ...(community ? { edits } : {}), ...(web ? { web } : {}), ...(channelReads.count > 0 ? { reads: channelReads } : {}), ...(opened ? { thread: opened } : {}), ...(siteReads.length > 0 ? { site: siteReads } : {}), ...(searches.length > 0 ? { searches } : {}) };
 }

@@ -6,7 +6,7 @@ import { ModelError, type ChatModel, type WebUse } from "./gemini.ts";
 import { readKnowledge, type Knowledge } from "./knowledge.ts";
 import { createExosAI } from "./openrouter.ts";
 import { REACTIONS } from "./tools.ts";
-import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, judgeWeb, runEvalCase, selectCases, stubImage, summarize, type EvalCase, type MockCall } from "./test-eval.ts";
+import { CORE_CASES, EVAL_CASES, decisionTag, evalArgs, judge, judgeWeb, runEvalCase, selectCases, stubImage, stubSearch, summarize, type EvalCase, type MockCall } from "./test-eval.ts";
 
 let knowledge: Knowledge;
 beforeAll(async () => {
@@ -32,6 +32,7 @@ const answering = (text: string, note?: string, edits: readonly MemoryEdit[] = [
         if ("site" in call) return actions?.site?.(call.site, signal);
         if ("search" in call) return actions?.search?.(call.search, signal);
         if ("image" in call) return stubImage(actions?.image, call.image, signal);
+        if ("webSearch" in call) return stubSearch(actions?.web, call.webSearch);
         return actions?.finish();
       };
       const result = await calling();
