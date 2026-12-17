@@ -98,6 +98,8 @@ const hermes =
         bridgePort: Number(env("HERMES_BRIDGE_PORT") ?? DEFAULT_HERMES_BRIDGE_PORT),
         bridgeSecret: env("HERMES_BRIDGE_SECRET") ?? fail("HERMES_BRIDGE_SECRET is not set."),
         fallbackKey: env("EXOSAI_API_KEY") ?? fail("EXOSAI_API_KEY is not set: ExosAI answers when Hermes can't."),
+        // The live eval makes no images: they wait for the Codex sign-in (#252).
+        imageDailyLimit: 0,
       }
     : undefined;
 const log = createLogger({ level: "warn" });
