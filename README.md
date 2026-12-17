@@ -75,6 +75,8 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `HERMES_BRIDGE_SECRET` | With `hermes` | A random secret of at least 32 characters, the same as `GOGO_BRIDGE_SECRET` in the Hermes profile's environment: the `gogo-tools` plugin sends it with every tool call ([`hermes/gogo-tools`](hermes/gogo-tools/README.md)). |
 | `HERMES_BRIDGE_PORT` | No | Where the bot listens on `127.0.0.1` for the plugin's tool calls. Defaults to `3111`, the plugin's default; not `HEALTH_PORT`. |
 | `CHAT_IMAGE_DAILY_LIMIT` | No | With `hermes`, images the whole server may have made per WIB day through GPT Image on the Codex plan, from 0 to 1,000 ([ADR 0033](docs/decisions/0033-image-generation-through-hermes-on-the-codex-plan.md)). Each member may also have at most 10 a day. Both counts are kept in the store's `chat_marks`, so a restart forgets neither, and `/status` shows today's. 0, the default, keeps image generation off. Setting it with another provider is a configuration error. |
+| `CHAT_SEARCH_DAILY_LIMIT` | No | With `hermes`, web searches the whole server may make per WIB day through `gpt-6-luna` on the Codex plan, from 0 to 1,000 ([ADR 0034](docs/decisions/0034-web-search-through-hermes-on-the-codex-plan.md)); 300 in production (#272). Each person may also make at most 50 a day. Both counts are kept in the store's `chat_marks`, and `/status` shows today's. 0, the default, keeps web search off. With another provider it is ignored, with a warning in the log, so a rollback to ExosAI needs only `CHAT_PROVIDER`. |
+| `CHAT_SEARCH_MEMBERS_ONLY` | No | `true` lets only people with the Member role (`MEMBER_ROLE_ID`) have Gogo search the web; nobody while that is unset. Defaults to `false`: everyone may. |
 | `OPENROUTER_API_KEY` | With `openrouter` | A key on the chapter's OpenRouter account. It lives only in the VM's environment file; locally, use your own. |
 | `OPENROUTER_MODELS` | No | Comma-separated OpenRouter models, in the order to try them: each request falls back to the next. Free models only, ending in `:free`, or `openrouter/free`; anything else stops the bot at start, since a fallback to a paid model is billed. Defaults to `baidu/ernie-5.5-flash-preview:free,google/gemma-4-31b-it:free,google/gemma-4-26b-a4b-it:free`, free endpoints that don't train on prompts, ERNIE first since Google's free pool often turns Gemma away ([ADR 0008](docs/decisions/0008-chat-on-openrouter-free-models.md)). |
 | `GEMINI_API_KEY` | With `gemini` | A Google AI Studio key on the chapter's account, on the free tier ([ADR 0005](docs/decisions/0005-chat-on-gemini-free-tier.md)). It lives only in the VM's environment file; locally, use your own. |
@@ -158,7 +160,7 @@ Every staff action is logged: who did what, and where. The bot's log has it as i
 `/status` answers only the caller with how the bot is doing, read at that moment ([`src/commands/status.ts`](src/commands/status.ts)):
 
 - **Bot.** How long it has been running, and the gateway ping.
-- **Chat.** The provider; today's requests against `CHAT_DAILY_LIMIT`, in the provider's quota day; quota errors today; whether it is resting, and until when; and the model that answered last since the start; with Hermes, whether Hermes or ExosAI gave that answer, and why ExosAI did; with images on, today's images against `CHAT_IMAGE_DAILY_LIMIT`. With Gemini or OpenRouter the chat runs on free models; with Anthropic each request is paid, and `CHAT_DAILY_LIMIT` caps the day's spend. The bill is on Anthropic's console, not here.
+- **Chat.** The provider; today's requests against `CHAT_DAILY_LIMIT`, in the provider's quota day; quota errors today; whether it is resting, and until when; and the model that answered last since the start; with Hermes, whether Hermes or ExosAI gave that answer, and why ExosAI did; with images on, today's images against `CHAT_IMAGE_DAILY_LIMIT`; with web search on, today's searches against `CHAT_SEARCH_DAILY_LIMIT`. With Gemini or OpenRouter the chat runs on free models; with Anthropic each request is paid, and `CHAT_DAILY_LIMIT` caps the day's spend. The bill is on Anthropic's console, not here.
 - **Announcements and reminders.** Whether each is on, and what is [paused](#jeda), since when and by whom.
 - **Errors.** The last five error events since the start, the newest first: the time, the log event and the error's class. They're kept in memory only, and never hold a message, a value or a URL; the bot's log has the details.
 
@@ -262,6 +264,15 @@ With Hermes and `CHAT_IMAGE_DAILY_LIMIT` above 0, Gogo can also make a picture w
 - **Posters.** GPT Image makes up details such as dates, team sizes or a Register button. When the image is a poster, flyer or announcement, Gogo says it's an illustration, not official information, and points to the site or the staff's announcements for dates and details.
 - **When it doesn't happen.** Never when the bot joins in unasked, on a turn ExosAI answers, or on another provider.
 - **What is logged.** The outcome only, never the prompt.
+
+With Hermes and `CHAT_SEARCH_DAILY_LIMIT` above 0, Gogo can also search the web, with `gpt-6-luna` and OpenAI's web search through the same Codex sign-in ([ADR 0034](docs/decisions/0034-web-search-through-hermes-on-the-codex-plan.md)):
+
+- **How it works.** The model calls `web_search` with a query. The bot checks the turn and the caps and answers with a single-use grant for that query. The [`gogo-search`](hermes/gogo-search/README.md) plugin makes one Responses call in Hermes, and `gogo-tools` brings the short answer and its sources back to `/hermes/search`. The bot hands them to the model as data, and lets its messages cite those sources and no other link.
+- **Who.** Everyone, by default. With `CHAT_SEARCH_MEMBERS_ONLY=true`, only members with the Member role; anyone else is told searching is for members, and nothing is counted or sent.
+- **Limits.** Two searches per turn, 50 per person and `CHAT_SEARCH_DAILY_LIMIT` for the server per WIB day. A search counts once its request has gone to OpenAI.
+- **What it sends.** Only the query the model writes about the topic. A query with the name of someone in the conversation is refused; the prompt also keeps ids, personal data and other people's words out. GDGoC IPB matters stay with the site.
+- **When it doesn't happen.** Never when the bot joins in unasked, on a turn ExosAI answers, or on another provider: there the limit is ignored, with a warning at startup.
+- **What is logged.** The outcome and the number of sources, never the query or the answer.
 
 ### Knowledge
 

@@ -4,8 +4,33 @@ import type { AddressInfo } from "node:net";
 import type { Logger } from "../log.ts";
 import type { AnswerOptions } from "./gemini.ts";
 import { IMAGE_TEXT, OUTCOME_TEXT } from "./images.ts";
+import { SEARCHES_PER_TURN } from "./limits.ts";
 import type { ModelRequest } from "./prompt.ts";
-import { FINISH_TOOL, IMAGE_OUTCOMES, IMAGE_TOOL, MEMORY_TOOL, NOTE_TOOL, REACT_TOOL, READ_TOOL, SEARCH_TOOL, SEND_TOOL, SITE_TOOL, THREAD_TOOL, generateImageInput, malformed, type ImageGrant, type ImageOutcome, type MadeImage } from "./tools.ts";
+import { SEARCH_OUTCOME_TEXT, SEARCH_TEXT } from "./searches.ts";
+import {
+  FINISH_TOOL,
+  IMAGE_OUTCOMES,
+  IMAGE_TOOL,
+  MEMORY_TOOL,
+  NOTE_TOOL,
+  REACT_TOOL,
+  READ_TOOL,
+  SEARCH_TOOL,
+  SEND_TOOL,
+  SITE_TOOL,
+  THREAD_TOOL,
+  WEB_OUTCOMES,
+  WEB_SEARCH_TOOL,
+  generateImageInput,
+  malformed,
+  searchInput,
+  type FoundWeb,
+  type ImageGrant,
+  type ImageOutcome,
+  type MadeImage,
+  type WebGrant,
+  type WebOutcome,
+} from "./tools.ts";
 import { CLOSED_TOOL, ENDED, MAX_CALLS, NOT_FINISHED, SPENT, named, newTurn, runRound, type TurnTools } from "./turn.ts";
 
 /**
@@ -20,6 +45,11 @@ import { CLOSED_TOOL, ENDED, MAX_CALLS, NOT_FINISHED, SPENT, named, newTurn, run
  * chat's caps and answers with a single-use grant: the prompt, shape and reference it approved.
  * Hermes's `gogo-image` makes the image, and `gogo-tools` brings back the grant, the outcome and
  * the image to `IMAGE_PATH`, where the chat posts it from memory. Nothing else makes one.
+ *
+ * `web_search` (#269, ADR 0034) takes two calls the same way: the tool call reserves a search
+ * within the caps and answers with a grant for the query it approved, `gogo-search` runs it, and
+ * `gogo-tools` brings the outcome, the answer and the sources to `SEARCH_PATH`, whose answer is
+ * what the model reads.
  */
 
 /** Never another interface: only Hermes on the same host may call. */
@@ -27,6 +57,8 @@ export const BRIDGE_HOST = "127.0.0.1";
 export const BRIDGE_PATH = "/hermes/tool";
 /** Where `gogo-tools` brings back a granted image, beside the tool calls. */
 export const IMAGE_PATH = "/hermes/image";
+/** And a granted web search's result. */
+export const SEARCH_PATH = "/hermes/search";
 /** A turn's capability lasts this long after it opens, whatever the turn does. */
 export const CAPABILITY_TTL_MS = 2 * 60_000;
 export const TURN_ID_PREFIX = "gogo-turn-";
@@ -38,6 +70,12 @@ export const IMAGE_BYTES = 10 * 1024 * 1024;
 const IMAGE_BODY_LIMIT = Math.ceil(IMAGE_BYTES / 3) * 4 + 64 * 1024;
 /** What the model would read while its image is being made; `gogo-tools` answers it with the outcome instead. */
 const IMAGE_GRANTED = "Gambar sedang dibuat.";
+/** And while its search runs. */
+const SEARCH_GRANTED = "Sedang mencari.";
+/** The longest answer and the most sources taken from `gogo-search`, its own limits. */
+export const WEB_ANSWER_LIMIT = 2_000;
+export const WEB_SOURCE_LIMIT = 8;
+const URL_LIMIT = 2_048;
 const IMAGE_TYPES: Record<MadeImage["mediaType"], (bytes: Buffer) => boolean> = {
   "image/png": (bytes) => bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
   "image/jpeg": (bytes) => bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])),
@@ -63,7 +101,7 @@ export interface BridgeTurn {
   tools: TurnTools;
   /** Whether a call ended the turn: `finish_turn`, a superseded turn, or its limits. */
   ended(): boolean;
-  /** Whether an image it was granted is still being made (#251). */
+  /** Whether an image or a search it was granted is still running (#251, #269). */
   making(): boolean;
   /** Ends the turn: every later call is refused as unknown. */
   close(): void;
@@ -109,6 +147,8 @@ interface Live {
   calls: number;
   /** The image it was granted, at most one (#251), until its outcome comes back. */
   image?: { id: string; grant: ImageGrant; settled: boolean };
+  /** The searches it was granted, by grant id, at most `SEARCHES_PER_TURN` (#269). */
+  searches: Map<string, { grant: WebGrant; settled: boolean }>;
 }
 
 /** The tools a turn may use: what its request and actions allow, the rest refused before any handler runs. */
@@ -125,6 +165,7 @@ export function allowedTools(request: ModelRequest, options: AnswerOptions | und
     ...(actions?.site ? [SITE_TOOL.name] : []),
     ...(actions?.search ? [SEARCH_TOOL.name] : []),
     ...(actions?.image ? [IMAGE_TOOL.name] : []),
+    ...(actions?.web ? [WEB_SEARCH_TOOL.name] : []),
   ];
   return new Set(allowed);
 }
@@ -136,6 +177,18 @@ export function madeImage(data: unknown, mediaType: unknown): MadeImage | undefi
   const bytes = Buffer.from(data, "base64");
   const type = mediaType as MadeImage["mediaType"];
   return bytes.length > 0 && IMAGE_TYPES[type](bytes) ? { data: bytes, mediaType: type } : undefined;
+}
+
+/** What `gogo-tools` brought back of a search: the answer within its limit, and the http(s) sources among what it sent. */
+export function foundWeb(answer: unknown, sources: unknown): FoundWeb | undefined {
+  const text = typeof answer === "string" ? answer.trim().slice(0, WEB_ANSWER_LIMIT) : "";
+  if (!text) return undefined;
+  const links = (Array.isArray(sources) ? sources : []).filter((source): source is string => {
+    if (typeof source !== "string" || source.length > URL_LIMIT || !URL.canParse(source)) return false;
+    const { protocol } = new URL(source);
+    return protocol === "https:" || protocol === "http:";
+  });
+  return { answer: text, sources: [...new Set(links)].slice(0, WEB_SOURCE_LIMIT) };
 }
 
 export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Bridge {
@@ -191,6 +244,57 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
     live.image = { id, grant: reserved, settled: false };
     const { prompt, aspect, reference } = reserved;
     return [200, { content: IMAGE_GRANTED, error: false, grant: { id, prompt, aspect, ...(reference ? { reference } : {}) } }];
+  }
+
+  /**
+   * `web_search`'s call (#269): at most `SEARCHES_PER_TURN` a turn, counted within the turn's calls,
+   * reserved within the chat's caps. A grant counts as the turn acting, as an image's does.
+   */
+  function reserveSearch(live: Live, input: unknown): [number, Record<string, unknown>] {
+    const tools = live.turn.tools;
+    if (tools.calls >= MAX_CALLS || live.signal.aborted) {
+      live.ended = true;
+      return [200, { content: SPENT, error: true }];
+    }
+    tools.calls++;
+    const wanted = searchInput(input);
+    if (typeof wanted === "string") return [200, { ...malformed(WEB_SEARCH_TOOL.name, wanted) }];
+    const web = live.options?.actions?.web;
+    if (!web) return [200, { content: CLOSED_TOOL, error: true }];
+    if (live.searches.size >= SEARCHES_PER_TURN) return [200, { content: SEARCH_TEXT.perTurn, error: true }];
+    const reserved = web.reserve(wanted);
+    if ("content" in reserved) return [200, { content: reserved.content, error: reserved.error === true }];
+    tools.acted++;
+    const id = randomBytes(16).toString("hex");
+    live.searches.set(id, { grant: reserved, settled: false });
+    return [200, { content: SEARCH_GRANTED, error: false, grant: { id, query: reserved.query } }];
+  }
+
+  /** A granted search coming back (#269): counted by its outcome, and its answer given to the model. Once per grant. */
+  function deliverSearch(authorization: string | undefined, body: unknown): [number, Record<string, unknown>] {
+    if (!authorized(authorization)) return refuse("unauthorized");
+    const outcomes: readonly unknown[] = WEB_OUTCOMES;
+    if (!isRecord(body) || typeof body.session_id !== "string" || typeof body.grant !== "string" || !outcomes.includes(body.outcome)) return refuse("bad_request");
+    const outcome = body.outcome as WebOutcome;
+    const live = turns.get(body.session_id);
+    const held = live?.searches.get(body.grant);
+    if (!live || !held || held.settled) return refuse("unknown_grant", WEB_SEARCH_TOOL.name);
+    held.settled = true;
+    held.grant.settle(outcome);
+    if (now() >= live.turn.capability.expiresAt) {
+      drop(live.turn.id);
+      return refuse("expired_turn", WEB_SEARCH_TOOL.name);
+    }
+    if (outcome !== "answer") return [200, { content: SEARCH_OUTCOME_TEXT[outcome], error: true }];
+    const found = foundWeb(body.answer, body.sources);
+    if (!found) {
+      log.warn("hermes bridge refused a search result it can't read");
+      return [200, { content: SEARCH_TEXT.failed, error: true }];
+    }
+    const web = live.options?.actions?.web;
+    if (!web) return [200, { content: CLOSED_TOOL, error: true }];
+    const result = web.found(found);
+    return [200, { content: result.content, error: result.error === true }];
   }
 
   /** A granted image coming back (#251): counted by its outcome, and posted when it's one. Once per grant. */
@@ -256,6 +360,7 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
       // A finish while a refused message waits to be sent again keeps the turn going, as in one round (turn.ts).
       if (tool === FINISH_TOOL.name && live.refused) return [200, { content: NOT_FINISHED, error: true }];
       if (tool === IMAGE_TOOL.name) return reserve(live, input);
+      if (tool === WEB_SEARCH_TOOL.name) return reserveSearch(live, input);
       const { results, ended } = await runRound([{ id: String(++live.calls), name: tool, input }], live.turn.tools, live.options, live.signal);
       const [result] = results;
       if (!result) return [200, { content: ENDED, error: true }];
@@ -270,7 +375,7 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
 
   const handle = (request: IncomingMessage, response: ServerResponse) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    if (path !== BRIDGE_PATH && path !== IMAGE_PATH) return send(response, 404, { error: "not_found" });
+    if (path !== BRIDGE_PATH && path !== IMAGE_PATH && path !== SEARCH_PATH) return send(response, 404, { error: "not_found" });
     const limit = path === IMAGE_PATH ? IMAGE_BODY_LIMIT : BODY_LIMIT;
     if (request.method !== "POST") {
       response.setHeader("allow", "POST");
@@ -302,7 +407,9 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
       } catch {
         return send(response, ...refuse("bad_request"));
       }
-      (path === IMAGE_PATH ? deliver : call)(request.headers.authorization, body).then(
+      const { authorization } = request.headers;
+      const answered = path === IMAGE_PATH ? deliver(authorization, body) : path === SEARCH_PATH ? Promise.resolve().then(() => deliverSearch(authorization, body)) : call(authorization, body);
+      answered.then(
         ([status, payload]) => send(response, status, payload),
         (error: unknown) => {
           log.error("hermes bridge failed", { error });
@@ -334,12 +441,13 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
         refused: false,
         queue: Promise.resolve(),
         calls: 0,
+        searches: new Map(),
         turn: {
           id,
           capability,
           tools: newTurn(request),
           ended: () => live.ended,
-          making: () => live.image !== undefined && !live.image.settled,
+          making: () => (live.image !== undefined && !live.image.settled) || [...live.searches.values()].some((search) => !search.settled),
           close: () => drop(id),
         },
       };

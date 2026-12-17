@@ -510,7 +510,7 @@ describe("the tool loop (#155)", () => {
     return { create, model: createAnthropic({ apiKey: KEY, model: "claude-sonnet-5-5", thinkingLevel: "auto", client: { beta: { messages: { create } } } }) };
   }
   /** A turn's actions that send, react and finish, reading back what the delivery would. */
-  function acting(overrides: Partial<{ [Name in Exclude<keyof TurnActions, "image">]: Mock<Required<TurnActions>[Name]> }> = {}) {
+  function acting(overrides: Partial<{ [Name in Exclude<keyof TurnActions, "image" | "web">]: Mock<Required<TurnActions>[Name]> }> = {}) {
     return {
       send: vi.fn<TurnActions["send"]>(async () => ({ content: "Terkirim." })),
       react: vi.fn<TurnActions["react"]>(async () => ({ content: "Reaksi terpasang." })),

@@ -18,6 +18,7 @@ import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { FallbackReason } from "./hermes.ts";
 import { createImageActions, createImageCaps } from "./images.ts";
+import { createSearchActions, createSearchCaps } from "./searches.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
@@ -109,6 +110,8 @@ export interface ChatReport extends ChatStatus {
   lastFallback?: FallbackReason | undefined;
   /** With images on (#251): the server's images today, and its daily cap. */
   images?: { made: number; limit: number } | undefined;
+  /** With web search on (#269): the server's searches today, and its daily cap. */
+  searches?: { made: number; limit: number } | undefined;
 }
 
 /**
@@ -256,6 +259,8 @@ export function createChat(options: ChatOptions) {
   /** Images through Hermes (#251, ADR 0033): only with a daily cap for the server, which config allows only with Hermes. */
   const imageDailyLimit = config.provider === "hermes" ? (config.hermes?.imageDailyLimit ?? 0) : 0;
   const imageCaps = imageDailyLimit > 0 ? createImageCaps(store, imageDailyLimit) : undefined;
+  /** Web searches through Hermes (#269, ADR 0034): only with a daily cap for the server, and only Hermes searches. */
+  const searchCaps = config.provider === "hermes" && config.webSearch ? createSearchCaps(store, config.webSearch.dailyLimit) : undefined;
 
   /**
    * Adds to the day's counts for the website (#129), per channel (a thread's are its channel's,
@@ -1038,6 +1043,9 @@ export function createChat(options: ChatOptions) {
     const quiet = liveliness === "quiet";
     // Only for someone who asked: never when joining in unasked (#251).
     const drawing = imageCaps !== undefined && deciding !== "chime";
+    // The same for web search (#269), for everyone unless CHAT_SEARCH_MEMBERS_ONLY leaves out who has no Member role.
+    const searching = searchCaps !== undefined && deciding !== "chime";
+    const searchAllowed = config.webSearch?.membersOnly !== true || member;
     const request = buildRequest({
       short: quiet,
       lively: liveliness === "lively",
@@ -1066,6 +1074,7 @@ export function createChat(options: ChatOptions) {
       english: isEnglish(question),
       images,
       drawing,
+      ...(searching ? { searching: searchAllowed ? "on" : "members" } : {}),
       repliedTo: repliedTo?.text,
       repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
       memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
@@ -1086,6 +1095,7 @@ export function createChat(options: ChatOptions) {
     // It grows if `read_site` reads the site again (#158).
     const given = new Set(allowed.links);
     const links = { ...allowed, links: given, cited, ...(creatorId ? { users: new Set([creatorId]) } : {}) };
+    const cite = (found: readonly string[]) => found.forEach((link) => cited.add(citedKey(link)));
     /**
      * `read_site` (#158): what the turn read of the site, its links already allowed; read again if that
      * failed, and what comes back allowed then. Never throws.
@@ -1149,6 +1159,7 @@ export function createChat(options: ChatOptions) {
       current: () => !burst.superseded && !stopping.signal.aborted,
       links,
       compactCode: exosaiShaped(config.provider),
+      fetches: config.provider === "anthropic",
       lock: (waiting) => locks.acquire(conversation, waiting),
       ready: (waiting) => settle(message, burst, startedAt, waiting),
       claim,
@@ -1215,8 +1226,9 @@ export function createChat(options: ChatOptions) {
               }),
             }
           : {}),
+        ...(searchCaps && searching ? { web: createSearchActions({ caps: searchCaps, asker: message.author.id, allowed: searchAllowed, names, cite, log, now }) } : {}),
       },
-      cite: (found: readonly string[]) => found.forEach((link) => cited.add(citedKey(link))),
+      cite,
     };
 
     /**
@@ -1666,7 +1678,7 @@ export function createChat(options: ChatOptions) {
       return done;
     },
 
-    status: (): ChatReport => ({ ...budget.status(now()), lastModel, ...(config.provider === "hermes" ? { lastFallback } : {}), ...(imageCaps ? { images: imageCaps.status(now()) } : {}) }),
+    status: (): ChatReport => ({ ...budget.status(now()), lastModel, ...(config.provider === "hermes" ? { lastFallback } : {}), ...(imageCaps ? { images: imageCaps.status(now()) } : {}), ...(searchCaps ? { searches: searchCaps.status(now()) } : {}) }),
 
     /** Today's use of each daily limit, for the website's activity page (#129). */
     limitsToday(): Record<string, { used: number; cap: number }> {

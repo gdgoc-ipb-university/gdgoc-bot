@@ -293,7 +293,7 @@ The bot's environment file holds `HERMES_API_KEY`, `HERMES_BRIDGE_SECRET` and `E
 3. Set `CHAT_PROVIDER=hermes` in `~/credentials/gdgoc-bot/env`, keeping the ExosAI lines, and `systemctl --user restart gdgoc-bot`.
 4. `journalctl --user -u gdgoc-bot -o cat | grep 'chat on'` shows `"provider":"hermes"` with Hermes's address and the bridge port. If the log says `could not listen for hermes's tool calls, so the chat is off`, something else holds port 3111. Ask Gogo something in `#bot-testing`: `/status` shows whether Hermes or ExosAI answered, and why ExosAI did.
 
-**Rolling back.** Set `CHAT_PROVIDER=exosai` in the environment file, remove `CHAT_IMAGE_DAILY_LIMIT` if it is set (with another provider it is a configuration error, and the bot exits with 78), and `systemctl --user restart gdgoc-bot`. Hermes can keep running; nothing calls it. To stop it too: `sudo systemctl stop gogo-hermes-prod`.
+**Rolling back.** Set `CHAT_PROVIDER=exosai` in the environment file, remove `CHAT_IMAGE_DAILY_LIMIT` if it is set (with another provider it is a configuration error, and the bot exits with 78), and `systemctl --user restart gdgoc-bot`. `CHAT_SEARCH_DAILY_LIMIT` and `CHAT_SEARCH_MEMBERS_ONLY` may stay: with another provider the bot ignores them and logs `web search is off: CHAT_SEARCH_DAILY_LIMIT needs CHAT_PROVIDER=hermes`, so switching back to `hermes` turns search on again. Hermes can keep running; nothing calls it. To stop it too: `sudo systemctl stop gogo-hermes-prod`.
 
 **When ExosAI answers instead.** The log says `hermes did not answer, so exosai answers` with a `reason`:
 - `busy`: Hermes was already running its 4 turns.
@@ -344,7 +344,28 @@ What the log says:
 
 **Switching images off.** Remove `CHAT_IMAGE_DAILY_LIMIT` from the bot's environment file (or set it to 0) and `systemctl --user restart gdgoc-bot`: the bridge refuses `generate_image`, and no image is made. To stop offering the tool to the model as well, `<hermes> plugins disable image_gen/gogo-image` and `sudo systemctl restart gogo-hermes-prod`.
 
-**Plugin updates.** The profile runs `gogo-tools` as of `main` at `29fbf10`, and `gogo-image` from the release that switches images on. A release that changes `hermes/gogo-tools/` or `hermes/gogo-image/` needs that folder copied to `/srv/gogo-hermes/plugins/gogo-tools/` or `/srv/gogo-hermes/plugins/image_gen/gogo-image/` as `gogo-hermes-prod`, then `sudo systemctl restart gogo-hermes-prod`. Both `plugin.yaml` files refuse any Hermes release other than 1.0.4 ([`hermes/gogo-tools`](../hermes/gogo-tools/README.md), [`hermes/gogo-image`](../hermes/gogo-image/README.md)).
+**Web search through the Codex seat.** With `CHAT_SEARCH_DAILY_LIMIT` above 0, Gogo searches the web when a question needs current information from outside the site, with `gpt-6-luna` and OpenAI's web search through the same `openai-codex` sign-in as images ([ADR 0034](decisions/0034-web-search-through-hermes-on-the-codex-plan.md), #266). The bot's `web_search` checks the caps (50 per person and `CHAT_SEARCH_DAILY_LIMIT` for the server, per WIB day, two per turn) and the members-only switch; Hermes's `gogo-search` plugin only makes the call. It is open to everyone unless `CHAT_SEARCH_MEMBERS_ONLY=true`. Switch it on only after /privasi and /ketentuan say so (#272).
+
+| Where | Setting |
+| --- | --- |
+| The bot's environment file | `CHAT_SEARCH_DAILY_LIMIT=300`: the server's searches per WIB day. 0 or unset keeps search off |
+| The bot's environment file | `CHAT_SEARCH_MEMBERS_ONLY=true` only to limit search to the Member role; unset or `false`, everyone may search |
+
+Installing it (#270), after the release that has it. Run each `<hermes>` command as `gogo-hermes-prod` with `HERMES_HOME=/srv/gogo-hermes`, as above:
+
+1. Copy the release's `hermes/gogo-search/` to `/srv/gogo-hermes/plugins/web/gogo-search/` and its `hermes/gogo-tools/` to `/srv/gogo-hermes/plugins/gogo-tools/`, as `gogo-hermes-prod`. That `gogo-tools` (1.2.0) declares `web_search`, and offers it to the model only while `gogo-search` is loaded.
+2. `<hermes> plugins enable web/gogo-search`. It needs no setting of its own.
+3. Keep Hermes's own web toolset off: it would search without the bot's caps. Keep the toolsets at `[gogo-tools, no_mcp]` and leave `web.backend` and `web.search_backend` unset in `config.yaml`. `<hermes> tools list --platform api_server` shows `web` disabled. `gogo-search` supports neither search nor extract as a Hermes backend, so even a `web.search_backend: gogo-search` couldn't route Hermes's own `web_search` to it.
+4. `sudo systemctl restart gogo-hermes-prod`. `<hermes> plugins list` shows `gogo-search` and `gogo-tools` enabled, and `<hermes> auth status openai-codex` shows the sign-in.
+5. Once #272 is live, add `CHAT_SEARCH_DAILY_LIMIT=300` to `~/credentials/gdgoc-bot/env` and `systemctl --user restart gdgoc-bot`. `chat on` in the log shows `"webSearch":{"dailyLimit":300,"membersOnly":false}`, and `/status` shows `Pencarian web · 0/300 hari ini`. Ask Gogo something current in `#bot-testing`, such as the newest Python release: it answers with a source link. The log says `chat searched the web` with the `outcome`, and never the query.
+
+What the log says:
+- `chat searched the web` with `outcome`: `answer` when an answer came back, logged with `chat got a web search's answer` and the number of sources; `failed` when it failed, was cut off or timed out upstream; `signin` (with `hermes has no usable codex sign-in for web search`) when Hermes has no usable Codex sign-in, the same fix as for images; `not_sent` when nothing went out. Only `signin` and `not_sent` don't count against the caps.
+- `chat refused a web search` with `cap`: `member` or `server` when a cap was reached, `role` when the members-only switch left the asker out, `name` when the query named someone in the conversation.
+
+**Switching search off, or to members only.** Remove `CHAT_SEARCH_DAILY_LIMIT` from the bot's environment file (or set it to 0) and `systemctl --user restart gdgoc-bot`: the bridge refuses `web_search`, and nothing is searched. For members only, set `CHAT_SEARCH_MEMBERS_ONLY=true` and restart the bot; while `MEMBER_ROLE_ID` is unset, that is nobody. To stop offering the tool to the model as well, `<hermes> plugins disable web/gogo-search` and `sudo systemctl restart gogo-hermes-prod`.
+
+**Plugin updates.** The profile runs `gogo-tools` as of `main` at `29fbf10`, `gogo-image` from the release that switches images on, and `gogo-search` from the release that installs it (#270). A release that changes `hermes/gogo-tools/`, `hermes/gogo-image/` or `hermes/gogo-search/` needs that folder copied to `/srv/gogo-hermes/plugins/gogo-tools/`, `/srv/gogo-hermes/plugins/image_gen/gogo-image/` or `/srv/gogo-hermes/plugins/web/gogo-search/` as `gogo-hermes-prod`, then `sudo systemctl restart gogo-hermes-prod`. Every `plugin.yaml` refuses any Hermes release other than 1.0.4 ([`hermes/gogo-tools`](../hermes/gogo-tools/README.md), [`hermes/gogo-image`](../hermes/gogo-image/README.md), [`hermes/gogo-search`](../hermes/gogo-search/README.md)).
 
 ## Moving to another host
 

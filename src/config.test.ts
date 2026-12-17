@@ -436,6 +436,21 @@ describe("loadConfig", () => {
       expect(loadConfig({ ...valid, CHAT_IMAGE_DAILY_LIMIT: "0" }).chat).toBeUndefined();
     });
 
+    it("searches the web with a daily cap for the server, for everyone unless only members may (#269)", () => {
+      const env = { ...valid, CHAT_PROVIDER: "hermes", HERMES_API_KEY: "hermes-key", HERMES_BRIDGE_SECRET: "s".repeat(32), EXOSAI_API_KEY: "test-exosai", CHAT_CHANNEL_IDS: channel };
+      expect(loadConfig(env).chat?.webSearch).toBeUndefined();
+      expect(loadConfig({ ...env, CHAT_SEARCH_DAILY_LIMIT: "0", CHAT_SEARCH_MEMBERS_ONLY: "true" }).chat?.webSearch).toBeUndefined();
+      expect(loadConfig({ ...env, CHAT_SEARCH_DAILY_LIMIT: "300" }).chat?.webSearch).toEqual({ dailyLimit: 300, membersOnly: false });
+      expect(loadConfig({ ...env, CHAT_SEARCH_DAILY_LIMIT: "300", CHAT_SEARCH_MEMBERS_ONLY: "TRUE" }).chat?.webSearch).toEqual({ dailyLimit: 300, membersOnly: true });
+      for (const value of ["-1", "1001", "2.5", "many"]) {
+        expect(problemsOf({ ...env, CHAT_SEARCH_DAILY_LIMIT: value })).toEqual(["CHAT_SEARCH_DAILY_LIMIT is not a whole number from 0 to 1000"]);
+      }
+      expect(problemsOf({ ...env, CHAT_SEARCH_MEMBERS_ONLY: "yes" })).toEqual(["CHAT_SEARCH_MEMBERS_ONLY is not true or false"]);
+      // Rolling back to another provider keeps the bot starting: the chat ignores the limit (ADR 0034).
+      const exosai = { ...valid, CHAT_PROVIDER: "exosai", EXOSAI_API_KEY: "test-exosai", CHAT_CHANNEL_IDS: channel, CHAT_SEARCH_DAILY_LIMIT: "300" };
+      expect(loadConfig(exosai).chat).toMatchObject({ provider: "exosai", webSearch: { dailyLimit: 300 } });
+    });
+
     it("answers through OpenRouter's free models, in order, under its free daily limit", () => {
       const env = { ...valid, CHAT_PROVIDER: "OpenRouter", OPENROUTER_API_KEY: "or-key", CHAT_CHANNEL_IDS: channel };
       expect(loadConfig(env).chat).toMatchObject({ provider: "openrouter", apiKey: "or-key", models: DEFAULT_OPENROUTER_MODELS, dailyLimit: DEFAULT_OPENROUTER_DAILY_LIMIT });
