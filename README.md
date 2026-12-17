@@ -265,6 +265,15 @@ With Hermes and `CHAT_IMAGE_DAILY_LIMIT` above 0, Gogo can also make a picture w
 - **When it doesn't happen.** Never when the bot joins in unasked, on a turn ExosAI answers, or on another provider.
 - **What is logged.** The outcome only, never the prompt.
 
+With Hermes and `CHAT_SEARCH_DAILY_LIMIT` above 0, Gogo can also search the web, with `gpt-6-luna` and OpenAI's web search through the same Codex sign-in ([ADR 0034](docs/decisions/0034-web-search-through-hermes-on-the-codex-plan.md)):
+
+- **How it works.** The model calls `web_search` with a query. The bot checks the turn and the caps and answers with a single-use grant for that query. The [`gogo-search`](hermes/gogo-search/README.md) plugin makes one Responses call in Hermes, and `gogo-tools` brings the short answer and its sources back to `/hermes/search`. The bot hands them to the model as data, and lets its messages cite those sources and no other link.
+- **Who.** Everyone, by default. With `CHAT_SEARCH_MEMBERS_ONLY=true`, only members with the Member role; anyone else is told searching is for members, and nothing is counted or sent.
+- **Limits.** Two searches per turn, 50 per person and `CHAT_SEARCH_DAILY_LIMIT` for the server per WIB day. A search counts once its request has gone to OpenAI.
+- **What it sends.** Only the query the model writes about the topic. A query with the name of someone in the conversation is refused; the prompt also keeps ids, personal data and other people's words out. GDGoC IPB matters stay with the site.
+- **When it doesn't happen.** Never when the bot joins in unasked, on a turn ExosAI answers, or on another provider: there the limit is ignored, with a warning at startup.
+- **What is logged.** The outcome and the number of sources, never the query or the answer.
+
 ### Knowledge
 
 Besides the programs and events from the [site API](#site-api), the chat knows what's in [`content/knowledge/`](content/knowledge/): a few short files written from the site's public pages, such as the programs, Tech League's pages and guidebook links, and the FAQ on `/bergabung`, and `website.md`, how to use www.gdgocipb.com and league.gdgocipb.com, written from the site's code (#150): signing in and the kenalan, the dashboard, Profil and the member card, linking Discord, tasks and flag tasks, Apresiasi, Tech League teams, Bogor Run, `/privasi` and `/ketentuan`, and where to get help. The full reference goes into most answer requests. ExosAI gets shorter instructions and only relevant public channels and whole excerpts selected after applying the member role. Like Anthropic and ChatGPT it gets current events and member registration, then reads the rest with `read_site` and searches for omitted community facts with `search_memory`.
