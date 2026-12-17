@@ -1,6 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { REACTIONS } from "./prompt.ts";
-import { MEMORY_TOOL, READ_TOOL, REACT_TOOL, SEARCH_QUERY_LIMIT, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, malformed, reactInput, readInput, searchInput, sendInput, siteInput, threadInput } from "./tools.ts";
+import { MEMORY_TOOL, READ_TOOL, REACT_TOOL, SEARCH_QUERY_LIMIT, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, gogoToolSchemas, malformed, reactInput, readInput, searchInput, sendInput, siteInput, threadInput } from "./tools.ts";
 
 describe("the tools' schemas", () => {
   it("are strict: closed objects whose required fields they all know", () => {
@@ -18,6 +19,11 @@ describe("the tools' schemas", () => {
 
   it("offer only the bot's reactions", () => {
     expect(REACT_TOOL.input_schema.properties.emoji).toMatchObject({ enum: [...REACTIONS] });
+  });
+
+  it("are the ones the gogo-tools Hermes plugin declares (#235); node scripts/gogo-tools-schemas.ts rewrites them", () => {
+    const declared: unknown = JSON.parse(readFileSync(new URL("../../hermes/gogo-tools/tools.json", import.meta.url), "utf8"));
+    expect(declared).toEqual(gogoToolSchemas());
   });
 });
 

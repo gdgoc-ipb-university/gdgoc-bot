@@ -166,6 +166,38 @@ describe("the alerts on the ChatGPT plan (#211)", () => {
   });
 });
 
+describe("the alerts on Hermes (#236)", () => {
+  it("posts a failed sign-in once per outage, past the cooldown, then again after Hermes answered", async () => {
+    let clock = START;
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      void url;
+      void init;
+      return new Response(null, { status: 204 });
+    });
+    const log = createLogger({ level: "error", write: () => undefined });
+    const alerts = createChatAlerts({ provider: "hermes", post: createIncidentPoster(WEBHOOK, log, fetcher), log, now: () => clock });
+    const posts = () => fetcher.mock.calls.map(([, init]) => (JSON.parse(init?.body as string) as { content: string }).content);
+    const signin: Incident = { kind: "key", status: undefined, type: "signin" };
+    alerts.failed(signin);
+    clock += 3 * ALERT_COOLDOWN_MS;
+    alerts.failed(signin);
+    await alerts.settled();
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0]?.split("\n").slice(0, 3)).toEqual([
+      "**Gogo alert** · chat (Hermes)",
+      "Hermes could not sign in to the Google AI Ultra plan: the sign-in expired (Google asks for it every 7 days), was revoked, or the pilot ended (9 January 2027).",
+      "Status: no response signin",
+    ]);
+    expect(posts()[0]).toContain("Until then ExosAI answers members");
+    alerts.answered();
+    alerts.failed(signin);
+    await alerts.settled();
+    expect(posts()).toHaveLength(3);
+    expect(posts()[1]).toBe("**Gogo alert** · chat (Hermes) · recovered: Hermes on the Ultra plan answered again at 23 Nov 2026, 00:40:05 WIB, after the sign-in problem.");
+    expect(posts()[2]).toContain("could not sign in");
+  });
+});
+
 describe("the alerts on the Anthropic model", () => {
   const request = { system: "Kamu Gogo.", turns: [{ role: "user" as const, text: "<pesan>\nKapan final Tech League?\n</pesan>" }] };
   const answer = { id: "msg_1", type: "message", role: "assistant", model: "claude-haiku-5-5", content: [{ type: "text", text: "Hai!", citations: null }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 10, output_tokens: 2 } } as unknown as BetaMessage;

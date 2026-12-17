@@ -1,0 +1,19 @@
+name: gogo-tools
+version: "1.0.0"
+description: Declares Gogo's nine tools and forwards each call to gdgoc-bot over loopback (ADR 0032).
+# Built and tested against Hermes Agent 1.0.4 (commit 3158e0779add50282a6fa69e16e4eb2a26a9a623).
+requires_hermes: "==1.0.4"
+requires_env:
+  - GOGO_BRIDGE_SECRET
+optional_env:
+  - GOGO_BRIDGE_URL
+provides_tools:
+  - send_message
+  - react
+  - finish_turn
+  - update_note
+  - update_memory
+  - read_recent_messages
+  - start_thread
+  - read_site
+  - search_memory

@@ -1,5 +1,6 @@
 import { MessageFlags, type APIEmbed } from "discord.js";
 import type { ChatReport } from "../chat/chat.ts";
+import type { FallbackReason } from "../chat/hermes.ts";
 import type { ChatProvider } from "../config.ts";
 import type { Health } from "../health.ts";
 import type { ErrorEvent } from "../log.ts";
@@ -25,8 +26,17 @@ export interface BotStatus {
   errors: readonly ErrorEvent[];
 }
 
-const PROVIDERS: Record<ChatProvider, string> = { anthropic: "Anthropic", chatgpt: "ChatGPT", openrouter: "OpenRouter", gemini: "Gemini", exosai: "ExosAI" };
+const PROVIDERS: Record<ChatProvider, string> = { anthropic: "Anthropic", chatgpt: "ChatGPT", openrouter: "OpenRouter", gemini: "Gemini", exosai: "ExosAI", hermes: "Hermes" };
 const onOff = (on: boolean) => (on ? "nyala" : "mati");
+const FALLBACKS: Record<FallbackReason, string> = {
+  busy: "Hermes sedang penuh",
+  unreachable: "Hermes tidak bisa dihubungi",
+  rejected: "Hermes menolak HERMES_API_KEY",
+  signin: "login Google AI Ultra gagal",
+  quota: "kuota Google AI Ultra habis",
+  timeout: "Hermes terlalu lama",
+  failed: "Hermes gagal menjawab",
+};
 
 export const STATUS_TEXT = {
   description: "Kondisi bot: uptime, chat, pengumuman, jeda, dan error terakhir",
@@ -42,6 +52,8 @@ export const STATUS_TEXT = {
   resting: (until: number) => `Istirahat sampai ${formatDateTime(until)}`,
   lastModel: (model: string | undefined) =>
     model ? `Model terakhir: \`${model.replace(/`/g, "")}\`` : "Belum ada jawaban sejak bot menyala",
+  /** With Hermes (#236): which engine gave the last answer, and why ExosAI did. */
+  lastEngine: (fallback: FallbackReason | undefined) => (fallback ? `Dijawab terakhir oleh ExosAI, cadangan: ${FALLBACKS[fallback]}` : "Dijawab terakhir oleh Hermes"),
   automatic: "Pengumuman dan pengingat",
   automaticState: (announcements: boolean, reminders: boolean) => `Pengumuman ${onOff(announcements)}, pengingat ${onOff(reminders)}`,
   paused: "Jeda",
@@ -73,6 +85,7 @@ export function statusEmbed(status: BotStatus): APIEmbed {
         ...(chat.quotaErrors > 0 ? [STATUS_TEXT.quotaErrors(chat.quotaErrors)] : []),
         ...(chat.restingUntil !== undefined ? [STATUS_TEXT.resting(chat.restingUntil)] : []),
         STATUS_TEXT.lastModel(chat.lastModel),
+        ...(chat.provider === "hermes" && chat.lastModel !== undefined ? [STATUS_TEXT.lastEngine(chat.lastFallback)] : []),
       ]
     : [STATUS_TEXT.chatOff];
   const pauseLines = pauses.slice(0, MAX_PAUSES).map(STATUS_TEXT.pause);

@@ -236,7 +236,7 @@ describe("loadConfig", () => {
       "REMIND_PING_ROLE_ID is not a Discord id",
       "SITE_API_URL is not an http(s) URL",
       "SITE_API_KEY contains a space",
-      "CHAT_PROVIDER is not one of gemini, openrouter, anthropic, chatgpt, exosai",
+      "CHAT_PROVIDER is not one of gemini, openrouter, anthropic, chatgpt, exosai, hermes",
       "GEMINI_API_KEY contains a space",
       "OPENROUTER_API_KEY contains a space",
       "OPENROUTER_MODELS is not a comma-separated list of free models (ending in :free, or openrouter/free)",
@@ -389,6 +389,39 @@ describe("loadConfig", () => {
         chimeDailyLimit: 0,
         digestDailyLimit: 0,
       });
+    });
+
+    it("answers through Hermes on loopback with its bridge and ExosAI's key for the fallback, at ExosAI's defaults (#236)", () => {
+      const secret = "s".repeat(32);
+      const env = { ...valid, CHAT_PROVIDER: "hermes", HERMES_API_KEY: "hermes-key", HERMES_BRIDGE_SECRET: secret, EXOSAI_API_KEY: "test-exosai", CHAT_CHANNEL_IDS: channel };
+      expect(loadConfig(env).chat).toMatchObject({
+        provider: "hermes",
+        apiKey: "hermes-key",
+        models: [],
+        thinkingLevel: "auto",
+        hermes: { url: "http://127.0.0.1:8642", bridgePort: 3111, bridgeSecret: secret, fallbackKey: "test-exosai" },
+        dailyLimit: 400,
+        userDailyLimit: 20,
+        triageDailyLimit: 0,
+        chimeDailyLimit: 0,
+        digestDailyLimit: 0,
+      });
+      expect(loadConfig({ ...env, HERMES_API_URL: "http://localhost:18642/", HERMES_BRIDGE_PORT: "3200" }).chat?.hermes).toMatchObject({ url: "http://localhost:18642", bridgePort: 3200 });
+      // Hermes and the endpoint stay on the host.
+      for (const url of ["https://127.0.0.1:8642", "http://10.0.0.5:8642", "http://hermes.example:8642", "not a url"]) {
+        expect(problemsOf({ ...env, HERMES_API_URL: url })).toEqual(["HERMES_API_URL is not an http URL on 127.0.0.1, localhost or [::1]"]);
+      }
+      expect(problemsOf({ ...env, HERMES_BRIDGE_PORT: "70000" })).toEqual(["HERMES_BRIDGE_PORT is not a port from 1 to 65535"]);
+      expect(problemsOf({ ...env, HERMES_BRIDGE_PORT: "3110" })).toEqual(["HERMES_BRIDGE_PORT is the same as HEALTH_PORT"]);
+      expect(problemsOf({ ...env, HERMES_BRIDGE_SECRET: "short" })).toEqual(["HERMES_BRIDGE_SECRET is not at least 32 characters without spaces"]);
+      expect(problemsOf({ ...env, HERMES_API_KEY: "a key" })).toEqual(["HERMES_API_KEY contains a space"]);
+      expect(problemsOf({ ...env, HERMES_API_KEY: "" })).toEqual(["CHAT_CHANNEL_IDS or CHAT_DMS is set without HERMES_API_KEY"]);
+      expect(problemsOf({ ...env, HERMES_BRIDGE_SECRET: "", EXOSAI_API_KEY: "" })).toEqual([
+        "CHAT_PROVIDER=hermes is set without HERMES_BRIDGE_SECRET",
+        "CHAT_PROVIDER=hermes is set without EXOSAI_API_KEY, which answers when Hermes can't",
+      ]);
+      // Without a channel or DMs the chat stays off, whatever is missing.
+      expect(loadConfig({ ...valid, CHAT_PROVIDER: "hermes" }).chat).toBeUndefined();
     });
 
     it("answers through OpenRouter's free models, in order, under its free daily limit", () => {
