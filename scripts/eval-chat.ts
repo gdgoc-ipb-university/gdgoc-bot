@@ -75,7 +75,8 @@ const models = args.model ? [args.model] : configured;
 if (provider === "openrouter" && !models.every(isFreeModel)) fail("Only free OpenRouter models: ending in :free, or openrouter/free.");
 if (provider === "exosai" && models[0] !== EXOSAI_MODEL) fail(`ExosAI only supports ${EXOSAI_MODEL}.`);
 // The web cases assume hosted search is available to members. general-current tests the no-web answer.
-const available = EVAL_CASES.filter((c) => !(exosaiShaped(provider) && c.id.startsWith("web-")) && (!c.requiresVision || usesTools(provider)));
+// Image cases run offline only, against a stub: a live image spends the Codex seat's limits (#253).
+const available = EVAL_CASES.filter((c) => !(exosaiShaped(provider) && c.id.startsWith("web-")) && (!c.requiresVision || usesTools(provider)) && !c.images);
 let cases: readonly (typeof EVAL_CASES)[number][] = [];
 try {
   cases = selectCases(args.cases, available);
