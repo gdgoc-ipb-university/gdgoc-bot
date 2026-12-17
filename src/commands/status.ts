@@ -56,6 +56,8 @@ export const STATUS_TEXT = {
   lastEngine: (fallback: FallbackReason | undefined) => (fallback ? `Dijawab terakhir oleh ExosAI, cadangan: ${FALLBACKS[fallback]}` : "Dijawab terakhir oleh Hermes"),
   /** With images on (#251): the server's images today against its cap. */
   images: (made: number, limit: number) => `Gambar · ${made}/${limit} dibuat hari ini`,
+  /** With web search on (#269): the server's searches today against its cap. */
+  searches: (made: number, limit: number) => `Pencarian web · ${made}/${limit} hari ini`,
   automatic: "Pengumuman dan pengingat",
   automaticState: (announcements: boolean, reminders: boolean) => `Pengumuman ${onOff(announcements)}, pengingat ${onOff(reminders)}`,
   paused: "Jeda",
@@ -89,6 +91,7 @@ export function statusEmbed(status: BotStatus): APIEmbed {
         STATUS_TEXT.lastModel(chat.lastModel),
         ...(chat.provider === "hermes" && chat.lastModel !== undefined ? [STATUS_TEXT.lastEngine(chat.lastFallback)] : []),
         ...(chat.images ? [STATUS_TEXT.images(chat.images.made, chat.images.limit)] : []),
+        ...(chat.searches ? [STATUS_TEXT.searches(chat.searches.made, chat.searches.limit)] : []),
       ]
     : [STATUS_TEXT.chatOff];
   const pauseLines = pauses.slice(0, MAX_PAUSES).map(STATUS_TEXT.pause);

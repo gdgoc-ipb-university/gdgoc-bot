@@ -95,6 +95,12 @@ describe("statusEmbed", () => {
     expect(values({ ...BUSY, chat: { ...BUSY.chat!, provider: "hermes" } })?.[1]).not.toContain("Gambar");
   });
 
+  it("counts today's web searches against the server's cap, only while search is on (#269)", () => {
+    const both = values({ ...BUSY, chat: { ...BUSY.chat!, provider: "hermes", lastModel: "gemini-4-neon", images: { made: 3, limit: 40 }, searches: { made: 12, limit: 300 } } })?.[1]?.split("\n");
+    expect(both?.slice(-2)).toEqual(["Gambar · 3/40 dibuat hari ini", "Pencarian web · 12/300 hari ini"]);
+    expect(values({ ...BUSY, chat: { ...BUSY.chat!, provider: "hermes" } })?.[1]).not.toContain("Pencarian web");
+  });
+
   it("counts the pauses past ten rather than list them", () => {
     const pauses = Array.from({ length: 13 }, (_, i) => ({ scope: `3000000000000000${String(10 + i)}`, pausedBy: STAFF, pausedAt: AT }));
     const lines = values({ ...QUIET, pauses })?.[3]?.split("\n");
