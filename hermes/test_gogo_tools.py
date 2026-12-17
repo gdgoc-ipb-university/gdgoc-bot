@@ -5,15 +5,17 @@ import inspect
 import json
 import os
 import socket
+import sys
 import threading
+import types
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 PLUGIN = Path(__file__).with_name("gogo-tools")
-NINE = ["finish_turn", "react", "read_recent_messages", "read_site", "search_memory", "send_message", "start_thread",
-        "update_memory", "update_note"]
+TOOLS = ["finish_turn", "generate_image", "react", "read_recent_messages", "read_site", "search_memory", "send_message",
+         "start_thread", "update_memory", "update_note"]
 SECRET = "a-fixed-loopback-secret-of-at-least-32-chars"
 TURN = "gogo-turn-" + "ab" * 16
 
@@ -26,8 +28,9 @@ def load():
 
 
 class FakeBot(BaseHTTPRequestHandler):
-    """Records each request and answers with the status and body the test set."""
+    """Records each request and answers with the status and body the test set, by path when it set one."""
     answer = (200, {"content": "Terkirim.", "error": False})
+    answers = {}
     seen = []
 
     def log_message(self, *args):
@@ -36,7 +39,7 @@ class FakeBot(BaseHTTPRequestHandler):
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         FakeBot.seen.append({"path": self.path, "headers": dict(self.headers), "body": json.loads(body)})
-        status, payload = FakeBot.answer
+        status, payload = FakeBot.answers.get(self.path, FakeBot.answer)
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -53,7 +56,9 @@ class Context:
         self.tools[name] = {"toolset": toolset, "schema": schema, "handler": handler, **extra}
 
 
-class GogoToolsTests(unittest.TestCase):
+class BridgeCase(unittest.TestCase):
+    """The plugin, registered, against a fake bot on loopback."""
+
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), FakeBot)
@@ -68,6 +73,7 @@ class GogoToolsTests(unittest.TestCase):
     def setUp(self):
         FakeBot.seen = []
         FakeBot.answer = (200, {"content": "Terkirim.", "error": False})
+        FakeBot.answers = {}
         env = mock.patch.dict(os.environ, {"GOGO_BRIDGE_URL": self.url, "GOGO_BRIDGE_SECRET": SECRET})
         env.start()
         self.addCleanup(env.stop)
@@ -78,8 +84,10 @@ class GogoToolsTests(unittest.TestCase):
     def call(self, tool, args, session_id=TURN):
         return self.ctx.tools[tool]["handler"](args, session_id=session_id)
 
-    def test_it_declares_the_nine_tools_from_the_bots_specs(self):
-        self.assertEqual(sorted(self.ctx.tools), NINE)
+
+class GogoToolsTests(BridgeCase):
+    def test_it_declares_the_tools_from_the_bots_specs(self):
+        self.assertEqual(sorted(self.ctx.tools), TOOLS)
         manifest = (PLUGIN / "plugin.yaml").read_text(encoding="utf-8")
         for name, tool in self.ctx.tools.items():
             self.assertEqual(tool["toolset"], "gogo-tools")
@@ -129,6 +137,88 @@ class GogoToolsTests(unittest.TestCase):
                                           "NO_PROXY": "", "no_proxy": ""}):
             self.assertEqual(self.call("react", {"emoji": "👍"}), "Terkirim.")
         self.assertEqual(len(FakeBot.seen), 1)
+
+
+class Provider:
+    """gogo-image as Hermes would hand it over: records each request and answers with what the test set."""
+
+    def __init__(self, result):
+        self.result = result
+        self.calls = []
+
+    def generate(self, prompt, aspect_ratio="square", *, image_url=None, **kwargs):
+        self.calls.append({"prompt": prompt, "aspect": aspect_ratio, "image_url": image_url})
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+GRANT = {"id": "c" * 32, "prompt": "a cat reading a book", "aspect": "portrait"}
+POSTED = "Gambar terkirim sebagai balasan pesannya."
+
+
+class GenerateImageTests(BridgeCase):
+    """generate_image (#251): a grant from the bot, gogo-image makes it, the outcome goes back to the bot."""
+
+    def setUp(self):
+        super().setUp()
+        self.provider = Provider({"success": True, "image": "data:image/png;base64,iVBORw0KGgo=", "provider": "gogo-image"})
+        registry = types.ModuleType("agent.image_gen_registry")
+        registry.get_provider = lambda name: self.provider if name == "gogo-image" else None
+        modules = mock.patch.dict(sys.modules, {"agent": types.ModuleType("agent"), "agent.image_gen_registry": registry})
+        modules.start()
+        self.addCleanup(modules.stop)
+        FakeBot.answers = {"/hermes/tool": (200, {"content": "Gambar sedang dibuat.", "error": False, "grant": GRANT}),
+                           "/hermes/image": (200, {"content": POSTED, "error": False})}
+
+    def draw(self, args=None):
+        return self.call("generate_image", args or {"prompt": "a cat reading a book", "aspect": "portrait"})
+
+    def test_it_is_offered_only_while_gogo_image_is_loaded(self):
+        check = self.ctx.tools["generate_image"]["check_fn"]
+        self.assertTrue(check())
+        self.provider = None
+        self.assertFalse(check())
+        self.assertNotIn("check_fn", self.ctx.tools["react"])
+
+    def test_it_makes_what_the_grant_says_and_brings_the_image_back(self):
+        self.assertEqual(self.draw({"prompt": "anything the model wrote"}), POSTED)
+        # The bot's approved prompt, not the model's arguments.
+        self.assertEqual(self.provider.calls, [{"prompt": GRANT["prompt"], "aspect": "portrait", "image_url": None}])
+        ask, back = FakeBot.seen
+        self.assertEqual((ask["path"], ask["body"]["tool"]), ("/hermes/tool", "generate_image"))
+        self.assertEqual(back["path"], "/hermes/image")
+        self.assertEqual(back["body"], {"session_id": TURN, "grant": GRANT["id"], "outcome": "image", "mime": "image/png",
+                                        "image": "iVBORw0KGgo="})
+        self.assertEqual(back["headers"]["Authorization"], f"Bearer {SECRET}")
+
+    def test_an_edit_sends_the_bots_reference(self):
+        reference = "data:image/jpeg;base64,/9j/4AAQ"
+        FakeBot.answers["/hermes/tool"] = (200, {"content": "", "error": False, "grant": {**GRANT, "reference": reference}})
+        self.draw()
+        self.assertEqual(self.provider.calls[0]["image_url"], reference)
+
+    def test_a_refusal_makes_nothing(self):
+        FakeBot.answers["/hermes/tool"] = (200, {"content": "Tidak dibuat: jatah gambar server hari ini sudah habis.",
+                                                 "error": True})
+        self.assertEqual(json.loads(self.draw()), {"error": "Tidak dibuat: jatah gambar server hari ini sudah habis."})
+        FakeBot.answers["/hermes/tool"] = (403, {"error": "tool_not_allowed", "content": "Alat ini tidak tersedia di pesan ini."})
+        self.assertEqual(json.loads(self.draw()), {"error": "Alat ini tidak tersedia di pesan ini."})
+        self.assertEqual(self.provider.calls, [])
+        self.assertEqual([request["path"] for request in FakeBot.seen], ["/hermes/tool", "/hermes/tool"])
+
+    def test_each_outcome_without_an_image_goes_back_without_one(self):
+        cases = [(Provider({"success": False, "image": None, "error_type": "refused"}), "refused"),
+                 (Provider({"success": False, "image": None, "error_type": "signin"}), "signin"),
+                 (Provider({"success": False, "image": None, "error_type": "something new"}), "failed"),
+                 (Provider(RuntimeError("boom")), "failed"),
+                 (None, "not_sent")]
+        FakeBot.answers["/hermes/image"] = (200, {"content": "Tidak dibuat.", "error": True})
+        for provider, outcome in cases:
+            FakeBot.seen = []
+            self.provider = provider
+            self.assertEqual(json.loads(self.draw()), {"error": "Tidak dibuat."})
+            self.assertEqual(FakeBot.seen[-1]["body"], {"session_id": TURN, "grant": GRANT["id"], "outcome": outcome})
 
 
 if __name__ == "__main__":
