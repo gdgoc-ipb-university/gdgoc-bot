@@ -399,7 +399,7 @@ describe("loadConfig", () => {
         apiKey: "hermes-key",
         models: [],
         thinkingLevel: "auto",
-        hermes: { url: "http://127.0.0.1:8642", bridgePort: 3111, bridgeSecret: secret, fallbackKey: "test-exosai" },
+        hermes: { url: "http://127.0.0.1:8642", bridgePort: 3111, bridgeSecret: secret, fallbackKey: "test-exosai", imageDailyLimit: 0 },
         dailyLimit: 400,
         userDailyLimit: 20,
         triageDailyLimit: 0,
@@ -422,6 +422,18 @@ describe("loadConfig", () => {
       ]);
       // Without a channel or DMs the chat stays off, whatever is missing.
       expect(loadConfig({ ...valid, CHAT_PROVIDER: "hermes" }).chat).toBeUndefined();
+    });
+
+    it("makes images through Hermes only with a daily cap for the server (#251)", () => {
+      const env = { ...valid, CHAT_PROVIDER: "hermes", HERMES_API_KEY: "hermes-key", HERMES_BRIDGE_SECRET: "s".repeat(32), EXOSAI_API_KEY: "test-exosai", CHAT_CHANNEL_IDS: channel };
+      expect(loadConfig({ ...env, CHAT_IMAGE_DAILY_LIMIT: "40" }).chat?.hermes?.imageDailyLimit).toBe(40);
+      expect(loadConfig({ ...env, CHAT_IMAGE_DAILY_LIMIT: "0" }).chat?.hermes?.imageDailyLimit).toBe(0);
+      for (const value of ["-1", "1001", "2.5", "many"]) {
+        expect(problemsOf({ ...env, CHAT_IMAGE_DAILY_LIMIT: value })).toEqual(["CHAT_IMAGE_DAILY_LIMIT is not a whole number from 0 to 1000"]);
+      }
+      // Only Hermes makes them.
+      expect(problemsOf({ ...valid, CHAT_IMAGE_DAILY_LIMIT: "40" })).toEqual(["CHAT_IMAGE_DAILY_LIMIT is set without CHAT_PROVIDER=hermes, which makes the images"]);
+      expect(loadConfig({ ...valid, CHAT_IMAGE_DAILY_LIMIT: "0" }).chat).toBeUndefined();
     });
 
     it("answers through OpenRouter's free models, in order, under its free daily limit", () => {
