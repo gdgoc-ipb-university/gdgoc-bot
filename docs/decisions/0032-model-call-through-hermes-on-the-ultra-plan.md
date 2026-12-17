@@ -45,6 +45,7 @@ Risks Aldio accepted on 17 December 2026, recorded here rather than argued again
 And otherwise:
 
 - **No web search on Hermes.** Web search stays with Anthropic and ChatGPT ([0022](0022-web-search-for-members.md)).
+- **What the Ultra connection doesn't do.** Google's page: "Connecting your Google AI Ultra plan in eligible apps does not support Google Search grounding (`google_search`), server-side Deep Research, File Search, image generation, or text-to-speech (TTS)." None of them is in scope. Reading members' images is: Gogo sends the current message's images, stickers and GIF stills to Hermes as image parts, as it sends them to ExosAI ([0031](0031-exosai-images-and-tools.md)), with earlier messages as text with placeholders.
 - **Two engines answer one chat.** A fallback turn is ExosAI's, with its limits and content policy ([0031](0031-exosai-images-and-tools.md)). A turn that already sent a message on Hermes is never answered again on ExosAI.
 - **The loopback endpoint is a new door into the bot.** It listens on `127.0.0.1` only, takes a fixed secret, and runs a call only for a live turn and only the tools that turn may use, with the same checks as every other provider.
 - **Not in this decision.** Hermes running Discord itself, moving memory into Hermes, and changes to Gogo Private. The switch happens only after the go-or-no-go checks in #231.
