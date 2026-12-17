@@ -126,7 +126,8 @@ export function createHermes(options: HermesOptions): HermesModel {
           if (tools.delivered > 0) throw new ModelError("timeout", "ran out of time for its turn", { provider: "hermes" });
           throw new Unanswered("timeout");
         }
-        if (turn.ended()) endedAt ??= now();
+        // An image still being made keeps the run going until it's back (#251), within the turn's time.
+        if (turn.ended() && !turn.making()) endedAt ??= now();
         if (endedAt !== undefined && now() - endedAt >= ENDED_GRACE_MS) break;
         const polled: unknown = await api(`/v1/runs/${encodeURIComponent(runId)}`)
           .then((response): Promise<unknown> | undefined => (response.ok ? response.json() : undefined))

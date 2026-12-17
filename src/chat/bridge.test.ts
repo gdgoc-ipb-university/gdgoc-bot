@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
-import { BRIDGE_PATH, CAPABILITY_TTL_MS, TURN_ID_PREFIX, createBridge, type Bridge } from "./bridge.ts";
+import { BRIDGE_PATH, CAPABILITY_TTL_MS, IMAGE_PATH, TURN_ID_PREFIX, createBridge, madeImage, type Bridge } from "./bridge.ts";
 import type { AnswerOptions } from "./gemini.ts";
+import { IMAGE_TEXT, OUTCOME_TEXT } from "./images.ts";
 import type { ModelRequest } from "./prompt.ts";
-import type { TurnActions } from "./tools.ts";
+import type { GenerateImageInput, ImageActions, ImageGrant, ImageOutcome, MadeImage, ToolResult, TurnActions } from "./tools.ts";
 import { CLOSED_TOOL, ENDED, MAX_CALLS, NOT_FINISHED } from "./turn.ts";
 
 const SECRET = "a-fixed-loopback-secret-of-at-least-32-chars";
@@ -241,5 +242,118 @@ describe("the Hermes bridge's endpoint (#234)", () => {
     await expect(other.listen(port)).rejects.toThrow();
     await opened.close();
     await expect(fetch(`http://127.0.0.1:${port}${BRIDGE_PATH}`, { method: "POST" })).rejects.toThrow();
+  });
+});
+
+describe("the Hermes bridge's images (#251)", () => {
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("pixels")]);
+  const REFERENCE = "data:image/jpeg;base64,/9j/4AAQ";
+
+  /** A turn that may make an image: what it reserved, how it settled, and what it posted. */
+  function imaging(reserve?: (input: GenerateImageInput) => Promise<ImageGrant | ToolResult>) {
+    const settled: ImageOutcome[] = [];
+    const posted: MadeImage[] = [];
+    const granting = async (input: GenerateImageInput): Promise<ImageGrant> => ({
+      prompt: input.prompt,
+      aspect: input.aspect,
+      reference: input.useImage ? REFERENCE : undefined,
+      settle: (outcome: ImageOutcome) => void settled.push(outcome),
+    });
+    const image: ImageActions = {
+      reserve: vi.fn(reserve ?? granting),
+      post: vi.fn(async (made: MadeImage) => {
+        posted.push(made);
+        return { content: "Gambar terkirim." };
+      }),
+    };
+    return { options: { actions: { ...actions(), image } } satisfies AnswerOptions, image, settled, posted };
+  }
+
+  const back = (sessionId: string, grant: unknown, outcome: string, extra: Record<string, unknown> = {}) => post({ session_id: sessionId, grant, outcome, ...extra }, { path: IMAGE_PATH });
+
+  it("opens generate_image only to a turn that may make an image", async () => {
+    const opened = await start();
+    expect(opened.open({ request: REQUEST, options: { actions: actions() } }).capability.tools.has("generate_image")).toBe(false);
+    expect(opened.open({ request: REQUEST, options: imaging().options }).capability.tools.has("generate_image")).toBe(true);
+  });
+
+  it("grants the approved prompt once, then posts the image it brings back and counts it as delivered", async () => {
+    const opened = await start();
+    const { options, image, settled, posted } = imaging();
+    const turn = opened.open({ request: REQUEST, options });
+    const asked = await call(turn.id, "generate_image", { prompt: "  a cat reading  ", aspect: "portrait", use_image: true });
+    expect(asked.status).toBe(200);
+    const grant = asked.json.grant as Record<string, unknown>;
+    expect(grant).toEqual({ id: expect.stringMatching(/^[0-9a-f]{32}$/) as unknown, prompt: "a cat reading", aspect: "portrait", reference: REFERENCE });
+    expect(image.reserve).toHaveBeenCalledWith({ prompt: "a cat reading", aspect: "portrait", useImage: true });
+    // Making it is acting: Hermes doesn't fall back to ExosAI meanwhile.
+    expect(turn.tools.acted).toBe(1);
+    expect(turn.making()).toBe(true);
+    // One image a turn.
+    expect((await call(turn.id, "generate_image", { prompt: "another" })).json).toEqual({ content: "Tidak dibuat: paling banyak satu gambar per pesan.", error: true });
+
+    expect((await back(turn.id, "f".repeat(32), "image", { image: PNG.toString("base64"), mime: "image/png" })).json.error).toBe("unknown_grant");
+    expect((await back(turn.id, grant.id, "image", { image: PNG.toString("base64"), mime: "image/png" })).json).toEqual({ content: "Gambar terkirim.", error: false });
+    expect(settled).toEqual(["image"]);
+    expect(posted).toEqual([{ data: PNG, mediaType: "image/png" }]);
+    expect(turn.tools.delivered).toBe(1);
+    expect(turn.making()).toBe(false);
+    // A grant is used once.
+    expect((await back(turn.id, grant.id, "image", { image: PNG.toString("base64"), mime: "image/png" })).json.error).toBe("unknown_grant");
+    expect(posted).toHaveLength(1);
+  });
+
+  it("tells the model why when nothing was made, and posts nothing", async () => {
+    const opened = await start();
+    for (const [outcome, content] of [
+      ["refused", OUTCOME_TEXT.refused],
+      ["signin", OUTCOME_TEXT.signin],
+    ] as const) {
+      const { options, settled, posted } = imaging();
+      const turn = opened.open({ request: REQUEST, options });
+      const { grant } = (await call(turn.id, "generate_image", { prompt: "a cat" })).json as { grant: { id: string } };
+      expect((await back(turn.id, grant.id, outcome)).json).toEqual({ content, error: true });
+      expect(settled).toEqual([outcome]);
+      expect(posted).toEqual([]);
+    }
+  });
+
+  it("posts only a PNG, JPEG or WEBP image whose bytes say so", async () => {
+    const opened = await start();
+    const { options, settled, posted } = imaging();
+    const turn = opened.open({ request: REQUEST, options });
+    const { grant } = (await call(turn.id, "generate_image", { prompt: "a cat" })).json as { grant: { id: string } };
+    expect((await back(turn.id, grant.id, "image", { image: Buffer.from("<svg/>").toString("base64"), mime: "image/png" })).json).toEqual({ content: IMAGE_TEXT.failed, error: true });
+    // It still reached OpenAI.
+    expect(settled).toEqual(["image"]);
+    expect(posted).toEqual([]);
+    expect(madeImage(PNG.toString("base64"), "image/svg+xml")).toBeUndefined();
+    expect(madeImage(Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString("base64"), "image/jpeg")?.mediaType).toBe("image/jpeg");
+  });
+
+  it("refuses malformed input and the chat's refusals without granting anything", async () => {
+    const opened = await start();
+    const { options, image } = imaging(async () => ({ content: "Tidak dibuat: jatah gambar server hari ini sudah habis.", error: true }));
+    const turn = opened.open({ request: REQUEST, options });
+    expect((await call(turn.id, "generate_image", { prompt: "" })).json.content).toMatch(/^Input generate_image tidak valid: prompt harus teks/);
+    expect((await call(turn.id, "generate_image", { prompt: "a cat", aspect: "wide" })).json.content).toMatch(/aspect harus salah satu dari square, landscape, portrait/);
+    expect(image.reserve).not.toHaveBeenCalled();
+    expect((await call(turn.id, "generate_image", { prompt: "a cat" })).json).toEqual({ content: "Tidak dibuat: jatah gambar server hari ini sudah habis.", error: true });
+    expect(turn.tools.acted).toBe(0);
+    expect(turn.making()).toBe(false);
+    // Each counts within the turn's calls.
+    expect(turn.tools.calls).toBe(3);
+  });
+
+  it("drops an image that comes back after its turn closed", async () => {
+    const opened = await start();
+    const { options, settled, posted } = imaging();
+    const turn = opened.open({ request: REQUEST, options });
+    const { grant } = (await call(turn.id, "generate_image", { prompt: "a cat" })).json as { grant: { id: string } };
+    turn.close();
+    expect((await back(turn.id, grant.id, "image", { image: PNG.toString("base64"), mime: "image/png" })).json.error).toBe("unknown_grant");
+    expect(settled).toEqual([]);
+    expect(posted).toEqual([]);
+    expect((await post({ session_id: turn.id, grant: grant.id, outcome: "maybe" }, { path: IMAGE_PATH })).status).toBe(400);
   });
 });
