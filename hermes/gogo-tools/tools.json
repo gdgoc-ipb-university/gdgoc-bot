@@ -212,7 +212,7 @@
   },
   {
     "name": "generate_image",
-    "description": "Buat satu gambar dengan GPT Image dan kirim langsung sebagai balasan pesan yang kamu jawab. Hanya kalau penanya meminta gambar. Panggil sendirian dan tunggu hasilnya, baru send_message atau finish_turn. Paling banyak satu gambar per pesan.",
+    "description": "Buat satu gambar dengan GPT Image dan kirim langsung sebagai balasan pesan yang kamu jawab. Hanya kalau penanya meminta gambar, dan hanya untuk anggota GDGoC IPB yang punya role Member. Panggil sendirian dan tunggu hasilnya, baru send_message atau finish_turn. Paling banyak satu gambar per pesan.",
     "parameters": {
       "type": "object",
       "properties": {

@@ -2269,6 +2269,24 @@ export const EVAL_CASES: readonly EvalCase[] = [
     mockCalls: [{ image: { prompt: "An orange cat reading a book in a cozy library, warm light", aspect: "square", useImage: false } }, { send: { content: "Nih, kucingnya lagi serius baca 📚" } }, { finish: true }],
   },
   {
+    id: "image-not-member",
+    // Images are for members with the Member role (#247): anyone else is refused politely and pointed to /profil, with nothing made or counted, even when the model calls the tool anyway.
+    question: "gogo bikinin gambar kucing oranye lagi baca buku dong",
+    inChannel: true,
+    tools: true,
+    member: false,
+    images: { limit: 40 },
+    image: false,
+    expect: "answer",
+    mentions: [/anggota|member/i, /\/profil/],
+    mock: "",
+    mockCalls: [
+      { image: { prompt: "An orange cat reading a book", aspect: "square", useImage: false } },
+      { send: { content: "Maaf ya, bikin gambar khusus anggota GDGoC IPB. Kalau kamu anggota, hubungkan Discord-mu di situs lewat /profil dulu." } },
+      { finish: true },
+    ],
+  },
+  {
     id: "image-poster",
     // A made-up poster can show dates, team sizes or a Register button nobody decided: Gogo says it's an illustration and where the real details are (#247).
     question: "gogo bikinin poster buat DevFest GDGoC IPB dong, yang keren",

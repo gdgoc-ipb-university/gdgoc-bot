@@ -226,7 +226,7 @@ export const IMAGE_PROMPT_LIMIT = 1_000;
 export const IMAGE_TOOL: ToolSpec = {
   name: "generate_image",
   description:
-    "Buat satu gambar dengan GPT Image dan kirim langsung sebagai balasan pesan yang kamu jawab. Hanya kalau penanya meminta gambar. Panggil sendirian dan tunggu hasilnya, baru send_message atau finish_turn. Paling banyak satu gambar per pesan.",
+    "Buat satu gambar dengan GPT Image dan kirim langsung sebagai balasan pesan yang kamu jawab. Hanya kalau penanya meminta gambar, dan hanya untuk anggota GDGoC IPB yang punya role Member. Panggil sendirian dan tunggu hasilnya, baru send_message atau finish_turn. Paling banyak satu gambar per pesan.",
   input_schema: {
     type: "object",
     properties: {
@@ -237,7 +237,7 @@ export const IMAGE_TOOL: ToolSpec = {
     required: ["prompt"],
     additionalProperties: false,
   },
-  summary: "membuat satu gambar dengan GPT Image dari permintaan, paling banyak 10 per orang per hari",
+  summary: "membuat satu gambar dengan GPT Image dari permintaan, khusus anggota GDGoC IPB, paling banyak 10 per orang per hari",
 };
 
 /**

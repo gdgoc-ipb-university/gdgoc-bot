@@ -56,7 +56,7 @@ The bot reads its settings from the environment and refuses to start, with exit 
 | `STAFF_ROLE_IDS` | No | Comma-separated roles whose members are staff for the [staff commands](#staff-commands), besides anyone with Manage Server: the Core Team role in the chapter server. Unset, only Manage Server is staff. |
 | `MEMBER_COMMANDS_PUBLIC` | No | `true` makes the [member commands](#member-commands) available to everyone. `false` (default) keeps them for Manage Server, while the bot reads the site's staging data. |
 | `CREATOR_DISCORD_ID` | No | Whoever made and maintains Gogo, the one person the chat may tag, once a turn and never when joining in unasked (#155). Unset, Gogo names its creator without tagging. |
-| `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. The chat explains member-only flows in full only to those with it, and to nobody while it's unset (#150). |
+| `MEMBER_ROLE_ID` | No | The Member role the site manages. `/profil` explains connecting Discord to callers without it, and to everyone while it's unset. The chat explains member-only flows in full only to those with it, and to nobody while it's unset (#150). Only those with it may have Gogo make images (#247). |
 | `ANNOUNCE_EVENTS_CHANNEL_ID` | No | Where the bot posts new events from the site (see [Announcements](#announcements)). Unset, events aren't posted. |
 | `ANNOUNCE_TASKS_CHANNEL_ID` | No | Where it posts new tasks whose cohort has no channel of its own. Unset, those aren't posted. |
 | `ANNOUNCE_EVENTS_PING_ROLE_ID` | No | A role pinged by each new event post. Unset, event posts ping no one. |
@@ -255,6 +255,7 @@ With `CHAT_PROVIDER=hermes`, only the model call goes to a Hermes Agent 1.0.4 on
 With Hermes and `CHAT_IMAGE_DAILY_LIMIT` above 0, Gogo can also make a picture when someone asks for one, with GPT Image (`gpt-image-2`) through Hermes's Codex sign-in ([ADR 0033](docs/decisions/0033-image-generation-through-hermes-on-the-codex-plan.md)):
 
 - **How it works.** The model calls `generate_image`. The bot checks the turn and the caps and answers with a single-use grant for the prompt it approved. The [`gogo-image`](hermes/gogo-image/README.md) plugin makes the image in Hermes, and [`gogo-tools`](hermes/gogo-tools/README.md) brings it back to `/hermes/image` on the same loopback port. The bot posts it from memory as a reply to the message being answered.
+- **Who.** Only members with the Member role (`MEMBER_ROLE_ID`), read from the server also in a DM; nobody while it's unset. Anyone else gets a short answer that images are for GDGoC IPB members, pointing to `/profil` to connect Discord. Nothing is counted and nothing goes to OpenAI.
 - **Limits.** One image per turn, 10 per member and `CHAT_IMAGE_DAILY_LIMIT` for the server per WIB day. An image counts once its request has gone to OpenAI.
 - **What it won't make.** Requests the chat would refuse in words: sexual, violent or otherwise unsuitable for the server's high-school members, recognisable real people, or fake logos, certificates and documents.
 - **Edits.** An edit starts only from an image the asker attached to their own message.

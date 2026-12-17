@@ -1203,6 +1203,7 @@ export function createChat(options: ChatOptions) {
               image: createImageActions({
                 caps: imageCaps,
                 asker: message.author.id,
+                member,
                 // The asker's own picture in this message, the only one an edit may start from: never someone else's.
                 reference: async () => {
                   const [own] = await fetchImages(burst.media.filter((media) => media.kind === "image").slice(0, 1), fetchImage);

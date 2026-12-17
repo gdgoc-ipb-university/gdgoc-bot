@@ -22,6 +22,8 @@ export const IMAGE_TEXT = {
   failed: "Tidak dibuat: pembuat gambar gagal kali ini. Bilang singkat gambarnya belum bisa dibuat sekarang.",
   unavailable: "Tidak dibuat: pembuat gambar sedang tidak tersedia. Bilang singkat gambarnya belum bisa dibuat sekarang.",
   oneOnly: "Tidak dibuat: paling banyak satu gambar per pesan.",
+  notMember:
+    "Tidak dibuat: membuat gambar khusus anggota GDGoC IPB yang punya role Member, dan penanya belum punya. Bilang singkat dan sopan bahwa gambar khusus anggota GDGoC IPB, dan kalau dia anggota, dia bisa menghubungkan Discord-nya di situs lewat /profil. Jangan coba lagi.",
 } as const;
 
 /** What the model reads for an outcome without an image. */
@@ -39,6 +41,11 @@ export interface ImageActionsOptions {
   caps: ImageCaps;
   /** Who asked: their cap is the one counted. */
   asker: string;
+  /**
+   * Whether the asker has the Member role, which the site gives GDGoC IPB's university students:
+   * nobody else gets an image (#247), and nobody does while `MEMBER_ROLE_ID` is unset.
+   */
+  member: boolean;
   /** The asker's own image in the message being answered, as a `data:` URL; undefined when there's none. */
   reference: () => Promise<string | undefined>;
   post: (image: MadeImage, signal: AbortSignal) => Promise<ToolResult>;
@@ -47,9 +54,14 @@ export interface ImageActionsOptions {
 }
 
 /** The chat's side of `generate_image` for one turn: the caps, the reference and the posting. */
-export function createImageActions({ caps, asker, reference, post, log, now = Date.now }: ImageActionsOptions): ImageActions {
+export function createImageActions({ caps, asker, member, reference, post, log, now = Date.now }: ImageActionsOptions): ImageActions {
   return {
     async reserve(input) {
+      // Before anything else: nothing is counted, fetched or sent for someone without the role.
+      if (!member) {
+        log.info("chat refused an image", { cap: "role" });
+        return { content: IMAGE_TEXT.notMember, error: true };
+      }
       const source = input.useImage ? await reference() : undefined;
       if (input.useImage && !source) return { content: IMAGE_TEXT.noReference, error: true };
       const taken = caps.take(asker, now());
