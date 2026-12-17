@@ -204,6 +204,10 @@ export function createBudget(store: Store, dailyLimit: number, zone: QuotaZone =
 
 export type Budget = ReturnType<typeof createBudget>;
 
+/** Web searches through Hermes (#269, ADR 0034) one person may have per WIB day, and one turn may make. */
+export const SEARCHES_PER_PERSON = 50;
+export const SEARCHES_PER_TURN = 2;
+
 export type DailyMarks = Pick<Store, "mark" | "addMark">;
 
 /** Allowed and counted, with a way to give it back; or which cap refused it. */

@@ -18,7 +18,7 @@ import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { FallbackReason } from "./hermes.ts";
 import { createImageActions, createImageCaps } from "./images.ts";
-import { createSearchCaps } from "./searches.ts";
+import { createSearchActions, createSearchCaps } from "./searches.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
@@ -1043,6 +1043,9 @@ export function createChat(options: ChatOptions) {
     const quiet = liveliness === "quiet";
     // Only for someone who asked: never when joining in unasked (#251).
     const drawing = imageCaps !== undefined && deciding !== "chime";
+    // The same for web search (#269), for everyone unless CHAT_SEARCH_MEMBERS_ONLY leaves out who has no Member role.
+    const searching = searchCaps !== undefined && deciding !== "chime";
+    const searchAllowed = config.webSearch?.membersOnly !== true || member;
     const request = buildRequest({
       short: quiet,
       lively: liveliness === "lively",
@@ -1091,6 +1094,7 @@ export function createChat(options: ChatOptions) {
     // It grows if `read_site` reads the site again (#158).
     const given = new Set(allowed.links);
     const links = { ...allowed, links: given, cited, ...(creatorId ? { users: new Set([creatorId]) } : {}) };
+    const cite = (found: readonly string[]) => found.forEach((link) => cited.add(citedKey(link)));
     /**
      * `read_site` (#158): what the turn read of the site, its links already allowed; read again if that
      * failed, and what comes back allowed then. Never throws.
@@ -1154,6 +1158,7 @@ export function createChat(options: ChatOptions) {
       current: () => !burst.superseded && !stopping.signal.aborted,
       links,
       compactCode: exosaiShaped(config.provider),
+      fetches: config.provider === "anthropic",
       lock: (waiting) => locks.acquire(conversation, waiting),
       ready: (waiting) => settle(message, burst, startedAt, waiting),
       claim,
@@ -1220,8 +1225,9 @@ export function createChat(options: ChatOptions) {
               }),
             }
           : {}),
+        ...(searchCaps && searching ? { web: createSearchActions({ caps: searchCaps, asker: message.author.id, allowed: searchAllowed, names, cite, log, now }) } : {}),
       },
-      cite: (found: readonly string[]) => found.forEach((link) => cited.add(citedKey(link))),
+      cite,
     };
 
     /**
