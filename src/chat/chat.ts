@@ -18,6 +18,7 @@ import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { FallbackReason } from "./hermes.ts";
 import { createImageActions, createImageCaps } from "./images.ts";
+import { createSearchCaps } from "./searches.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
@@ -109,6 +110,8 @@ export interface ChatReport extends ChatStatus {
   lastFallback?: FallbackReason | undefined;
   /** With images on (#251): the server's images today, and its daily cap. */
   images?: { made: number; limit: number } | undefined;
+  /** With web search on (#269): the server's searches today, and its daily cap. */
+  searches?: { made: number; limit: number } | undefined;
 }
 
 /**
@@ -256,6 +259,8 @@ export function createChat(options: ChatOptions) {
   /** Images through Hermes (#251, ADR 0033): only with a daily cap for the server, which config allows only with Hermes. */
   const imageDailyLimit = config.provider === "hermes" ? (config.hermes?.imageDailyLimit ?? 0) : 0;
   const imageCaps = imageDailyLimit > 0 ? createImageCaps(store, imageDailyLimit) : undefined;
+  /** Web searches through Hermes (#269, ADR 0034): only with a daily cap for the server, and only Hermes searches. */
+  const searchCaps = config.provider === "hermes" && config.webSearch ? createSearchCaps(store, config.webSearch.dailyLimit) : undefined;
 
   /**
    * Adds to the day's counts for the website (#129), per channel (a thread's are its channel's,
@@ -1666,7 +1671,7 @@ export function createChat(options: ChatOptions) {
       return done;
     },
 
-    status: (): ChatReport => ({ ...budget.status(now()), lastModel, ...(config.provider === "hermes" ? { lastFallback } : {}), ...(imageCaps ? { images: imageCaps.status(now()) } : {}) }),
+    status: (): ChatReport => ({ ...budget.status(now()), lastModel, ...(config.provider === "hermes" ? { lastFallback } : {}), ...(imageCaps ? { images: imageCaps.status(now()) } : {}), ...(searchCaps ? { searches: searchCaps.status(now()) } : {}) }),
 
     /** Today's use of each daily limit, for the website's activity page (#129). */
     limitsToday(): Record<string, { used: number; cap: number }> {

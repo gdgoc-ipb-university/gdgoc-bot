@@ -203,3 +203,53 @@ export function createBudget(store: Store, dailyLimit: number, zone: QuotaZone =
 }
 
 export type Budget = ReturnType<typeof createBudget>;
+
+export type DailyMarks = Pick<Store, "mark" | "addMark">;
+
+/** Allowed and counted, with a way to give it back; or which cap refused it. */
+export type DailyTake = { ok: true; giveBack(): void } | { ok: false; cap: "member" | "server" };
+
+/** Caps per person and for the whole server per WIB day, as for images (#251) and web searches (#269). */
+export interface DailyCaps {
+  /** Counts one for the person when both caps allow it. */
+  take(person: string, at: number): DailyTake;
+  /** Today's count for the whole server, and the cap, for /status. */
+  status(at: number): { made: number; limit: number };
+}
+
+/**
+ * Counts `kind` per person and for the server per WIB day in the store's marks, so a restart
+ * forgets neither: `<kind>:<person>:<day>` and `<kind>:count:<day>`.
+ */
+export function createDailyCaps(marks: DailyMarks, kind: string, dailyLimit: number, perPerson: number): DailyCaps {
+  const serverKey = (day: string) => `${kind}:count:${day}`;
+  const personKey = (person: string, day: string) => `${kind}:${person}:${day}`;
+
+  return {
+    take(person, at) {
+      const day = quotaDay(at, WIB);
+      const mine = personKey(person, day);
+      const all = serverKey(day);
+      if ((marks.mark(mine, at) ?? 0) >= perPerson) return { ok: false, cap: "member" };
+      if ((marks.mark(all, at) ?? 0) >= dailyLimit) return { ok: false, cap: "server" };
+      const until = nextQuotaDay(at, WIB);
+      marks.addMark(mine, 1, until, at);
+      marks.addMark(all, 1, until, at);
+      let given = false;
+      return {
+        ok: true,
+        // Back to the day it was taken on, whenever that is.
+        giveBack() {
+          if (given) return;
+          given = true;
+          marks.addMark(mine, -1, until, at);
+          marks.addMark(all, -1, until, at);
+        },
+      };
+    },
+
+    status(at) {
+      return { made: marks.mark(serverKey(quotaDay(at, WIB)), at) ?? 0, limit: dailyLimit };
+    },
+  };
+}

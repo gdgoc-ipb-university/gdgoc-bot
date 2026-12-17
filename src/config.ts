@@ -127,6 +127,12 @@ export interface ChatConfig {
   web?: boolean;
   /** With `hermes` (#236, ADR 0032): Hermes's API server, the bot's endpoint for its plugin, and ExosAI's key for the fallback. */
   hermes?: HermesConfig | undefined;
+  /**
+   * `CHAT_SEARCH_DAILY_LIMIT` above 0 (#269, ADR 0034): web searches the whole server may make per
+   * WIB day through Hermes's `gogo-search` plugin, and `CHAT_SEARCH_MEMBERS_ONLY`, whether only askers
+   * with the Member role may. Only Hermes searches: with another provider the chat ignores it.
+   */
+  webSearch?: { dailyLimit: number; membersOnly: boolean } | undefined;
 }
 
 export interface HermesConfig {
@@ -455,6 +461,14 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (!Number.isInteger(imageDailyLimit) || imageDailyLimit < 0 || imageDailyLimit > 1_000) {
     problems.push("CHAT_IMAGE_DAILY_LIMIT is not a whole number from 0 to 1000");
   } else if (imageDailyLimit > 0 && provider !== "hermes") problems.push("CHAT_IMAGE_DAILY_LIMIT is set without CHAT_PROVIDER=hermes, which makes the images");
+  // Not a problem with another provider, unlike images: rolling back from Hermes needs only CHAT_PROVIDER (ADR 0034).
+  const searchLimit = optional("CHAT_SEARCH_DAILY_LIMIT");
+  const searchDailyLimit = searchLimit !== undefined ? Number(searchLimit) : 0;
+  if (!Number.isInteger(searchDailyLimit) || searchDailyLimit < 0 || searchDailyLimit > 1_000) {
+    problems.push("CHAT_SEARCH_DAILY_LIMIT is not a whole number from 0 to 1000");
+  }
+  const searchMembersOnly = optional("CHAT_SEARCH_MEMBERS_ONLY")?.toLowerCase() ?? "false";
+  if (searchMembersOnly !== "true" && searchMembersOnly !== "false") problems.push("CHAT_SEARCH_MEMBERS_ONLY is not true or false");
   const memoryLogChannelId = snowflake("MEMORY_LOG_CHANNEL_ID", optional("MEMORY_LOG_CHANNEL_ID"));
   const chatWanted = chatChannelIds.length > 0 || dmSwitch === "true";
   // ChatGPT has no key: it signs in, and its model is what it can't answer without.
@@ -515,6 +529,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             ...(provider === "hermes" && hermesOrigin && bridgeSecret && exosaiApiKey
               ? { hermes: { url: hermesOrigin.origin, bridgePort, bridgeSecret, fallbackKey: exosaiApiKey, imageDailyLimit } }
               : {}),
+            ...(searchDailyLimit > 0 ? { webSearch: { dailyLimit: searchDailyLimit, membersOnly: searchMembersOnly === "true" } } : {}),
           }
         : undefined,
   };

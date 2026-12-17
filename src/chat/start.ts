@@ -77,6 +77,9 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     return undefined;
   }
   if (hasMemberSections(knowledge) && !options.memberRoleId) log.info("the chat explains member-only flows in full to nobody: MEMBER_ROLE_ID isn't set");
+  // Only Hermes searches the web (ADR 0034): a limit left set after a rollback to another provider is ignored, not fatal.
+  if (config.webSearch && config.provider !== "hermes") log.warn("web search is off: CHAT_SEARCH_DAILY_LIMIT needs CHAT_PROVIDER=hermes", { provider: config.provider });
+  if (config.provider === "hermes" && config.webSearch?.membersOnly && !options.memberRoleId) log.info("the chat searches the web for nobody: CHAT_SEARCH_MEMBERS_ONLY is on and MEMBER_ROLE_ID isn't set");
   try {
     store = openStore(options.storeFile);
   } catch (error) {
@@ -207,6 +210,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     memoryLog: config.memoryLogChannelId !== undefined,
     // Web search and page reading for members (#157): with tools, CHAT_WEB on, and a Member role to tell them by.
     web: supportsWeb(config.provider) && config.web !== false && options.memberRoleId !== undefined,
+    // Through Hermes's gogo-search (#269): the server's daily cap, and whether only members may.
+    ...(config.provider === "hermes" && config.webSearch ? { webSearch: config.webSearch } : {}),
   });
 
   return {
