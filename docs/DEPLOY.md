@@ -108,6 +108,7 @@ Then fill in `~/credentials/gdgoc-bot/env` with an editor, one `NAME=value` per 
 - `REMIND_PING_ROLE_ID`: leave it out until there is a role for community task reminders to ping.
 - `GEMINI_API_KEY`: the chapter's Google AI Studio key, on the free tier ([ADR 0005](decisions/0005-chat-on-gemini-free-tier.md)). It goes here and nowhere else. With it alone, the chat stays off.
 - `CHAT_PROVIDER=exosai` and `EXOSAI_API_KEY`: images and Gogo's tools on `deepseek-v4.1-flash:free`, without web search ([ADR 0031](decisions/0031-exosai-images-and-tools.md)). Before switching, confirm the model still has free billing and zero input and output rates in the account catalogue. Keep the key only in the environment file. Remove any overrides for `CHAT_DAILY_LIMIT`, `CHAT_USER_DAILY_LIMIT`, `CHAT_TRIAGE_DAILY_LIMIT`, `CHAT_CHIME_DAILY_LIMIT` and `CHAT_DIGEST_DAILY_LIMIT` for defaults of 400, 20, 0, 0 and 0. Leave the channels and DMs unchanged. Before release, run the chat eval below with `is-bot image-screenshot tools-react-thanks site-program memory-search-decided general-current`. Check `chat on` after restart for `exosai`, the free model, `communityMemory: true` and `web: false`. There is no thinking setting or automatic fallback. To roll back, restore the previous provider and limits and restart.
+- `CHAT_PROVIDER=hermes`, `HERMES_API_KEY` and `HERMES_BRIDGE_SECRET`: the chat on Gemini 4 through the production Hermes on the Google AI Ultra plan, with `EXOSAI_API_KEY` kept for the fallback ([ADR 0032](decisions/0032-model-call-through-hermes-on-the-ultra-plan.md)). See [Chat through Hermes on the Ultra plan](#chat-through-hermes-on-the-ultra-plan).
 - `CHAT_PROVIDER`, `OPENROUTER_API_KEY` and `OPENROUTER_MODELS`: to move the chat to OpenRouter's free models ([ADR 0008](decisions/0008-chat-on-openrouter-free-models.md)), add the chapter's OpenRouter key and `CHAT_PROVIDER=openrouter`, then restart; `chat on` names the provider and the models. Leave `CHAT_DAILY_LIMIT` out for 40 a day while the account has bought fewer than 10 credits: OpenRouter allows 50 then, and the rest is for the live eval and retries. Set `CHAT_DAILY_LIMIT=950` once it has bought them. `OPENROUTER_MODELS` only to change the order; with a model that isn't free the bot refuses to start. To go back to Gemini, remove `CHAT_PROVIDER` and restart. In the OpenRouter account's privacy settings, keep input and output logging off, OpenRouter's use of inputs and outputs off, and free endpoints that may train on inputs off ([ADR 0008](decisions/0008-chat-on-openrouter-free-models.md)).
 - `CHAT_CHANNEL_IDS=1570312647302320218`: `#bot-testing` only, while `SITE_API_URL` is the development deployment's, so the chat's answers from staging data stay with staff. Add channels once the bot reads production. Once staff save channel settings on the website, those decide for public channels; a private channel listed here, like `#bot-testing`, stays read as a staff test channel ([ADR 0017](decisions/0017-private-test-channels-stay-with-the-env.md)).
 - `CHAT_DMS`: leave it out, or `false`, for the same reason. Set `true` once the bot reads production.
@@ -264,6 +265,62 @@ Before starting: a release with #211's stack is on Mitya, and the Mac has a chec
 - **Signing in again**, after an incident post about the sign-in or `status` saying signed out: repeat steps 2 to 5. To keep the same registration, pass its client id, from `pnpm chatgpt-auth status` on Mitya: `pnpm chatgpt-auth login --client-id <id>`. A refresh token lasts 30 days from the last refresh, and the bot refreshes hourly while it runs, so this is rare.
 - **Signing out for good:** `pnpm chatgpt-auth logout` on Mitya revokes the session at OpenAI and clears the tokens, then switch the provider back. If it says the revocation wasn't confirmed, disconnect the app under ChatGPT Settings. A leaked file is handled the same way.
 - **The eval** runs on Mitya against the plan, spending its usage: `cd ~/gdgoc-bot && node --env-file=$HOME/.config/gdgoc-bot/env scripts/eval-chat.ts core`. It shares the credential file with the bot; the lock keeps their refreshes apart.
+
+## Chat through Hermes on the Ultra plan
+
+With `CHAT_PROVIDER=hermes` only the model call leaves the bot: each turn goes to a production Hermes Agent 1.0.4 on Mitya, signed in to Aldio's Google AI Ultra plan, and Hermes runs Gemini 4 Neon ([ADR 0032](decisions/0032-model-call-through-hermes-on-the-ultra-plan.md), #231). Hermes's `gogo-tools` plugin forwards every tool call back to the bot, which runs it with its usual checks. When Hermes can't answer, the same turn goes to ExosAI. The profile was set up in #237 and checked in #238.
+
+**What runs on Mitya.** System units under the `gogo-hermes-prod` account, apart from the bot's user units and from Gogo Private's `gogo-hermes`:
+
+| What | Where |
+| --- | --- |
+| Hermes, the API server | `gogo-hermes-prod.service`, on `127.0.0.1:8642`; its internal listener is on `19762` |
+| Image cache purge and `state.db` compaction | `gogo-hermes-prod-purge.timer`, every 10 minutes: deletes cached images older than 50 minutes, and compacts `state.db` about hourly |
+| Hermes's home | `HERMES_HOME=/srv/gogo-hermes`, mode 0700, owned by `gogo-hermes-prod` |
+| The API server's key | `/srv/gogo-hermes/.env`, the same value as the bot's `HERMES_API_KEY` |
+| The bot's endpoint for the plugin | `127.0.0.1:3111` (`HERMES_BRIDGE_PORT`'s default), with `HERMES_BRIDGE_SECRET`, the same value as the profile's `GOGO_BRIDGE_SECRET` |
+
+`/srv/gogo-hermes` is the real directory, not a remapped view. Hermes records absolute paths for its plugin environment, and it refused to start when the service saw a different path than the CLI. Run every `hermes` command against it as `gogo-hermes-prod` with `HERMES_HOME=/srv/gogo-hermes`. Below, `<hermes>` is the CLI the unit runs: `systemctl cat gogo-hermes-prod` shows its path in `ExecStart`.
+
+The bot's environment file holds `HERMES_API_KEY`, `HERMES_BRIDGE_SECRET` and `EXOSAI_API_KEY`; ExosAI answers when Hermes can't, and the bot refuses `hermes` without it. The first two were generated on Mitya and written to both files without being printed. Never print them, and copy a value between the files with `grep … >>`, as for `INCIDENT_WEBHOOK_URL` above. Leave `HERMES_API_URL` and `HERMES_BRIDGE_PORT` out for the defaults. Hermes counts its requests with ExosAI's UTC day and limits, so the limit lines stay as they are for ExosAI.
+
+**Memory.** Hermes measured about 470 MB; the unit has `MemoryHigh=560M` and `MemoryMax=760M`. With Gogo Private's Hermes, the two use about 0.95 GB, leaving about 1.16 GB available with the website, the bot and Gogo Private running (17 December 2026). Watch website builds.
+
+**Switching.**
+
+1. `sudo systemctl status gogo-hermes-prod` is active, and `sudo -u gogo-hermes-prod -H env HERMES_HOME=/srv/gogo-hermes <hermes> auth list google-ai-ultra` lists the sign-in. Renew it first (below) if it is close to 7 days old.
+2. Optionally, run the eval against Hermes. It listens on the bot's port for the plugin's calls, so stop the bot first and start it again after: `systemctl --user stop gdgoc-bot`, then `cd ~/gdgoc-bot && CHAT_PROVIDER=hermes node --env-file=$HOME/.config/gdgoc-bot/env scripts/eval-chat.ts core`, then `systemctl --user start gdgoc-bot`.
+3. Set `CHAT_PROVIDER=hermes` in `~/credentials/gdgoc-bot/env`, keeping the ExosAI lines, and `systemctl --user restart gdgoc-bot`.
+4. `journalctl --user -u gdgoc-bot -o cat | grep 'chat on'` shows `"provider":"hermes"` with Hermes's address and the bridge port. If the log says `could not listen for hermes's tool calls, so the chat is off`, something else holds port 3111. Ask Gogo something in `#bot-testing`: `/status` shows whether Hermes or ExosAI answered, and why ExosAI did.
+
+**Rolling back.** Set `CHAT_PROVIDER=exosai` in the environment file and `systemctl --user restart gdgoc-bot`. Hermes can keep running; nothing calls it. To stop it too: `sudo systemctl stop gogo-hermes-prod`.
+
+**When ExosAI answers instead.** The log says `hermes did not answer, so exosai answers` with a `reason`:
+- `busy`: Hermes was already running its 4 turns.
+- `unreachable`: the service is down.
+- `rejected`: the API key differs between the two files.
+- `signin`: the Google sign-in failed.
+- `quota`: the plan's monthly pool, shared with Gogo Private, is spent.
+- `timeout` or `failed`.
+
+After `signin`, `quota` or `rejected`, turns go straight to ExosAI for 5 minutes before Hermes is tried again. A failed sign-in posts once to `#incident-report` through `INCIDENT_WEBHOOK_URL`, and again only after Hermes has answered in between. When Hermes answers again, the bot posts that it recovered.
+
+**Signing in again, every week.** Google asks the Ultra plan's sign-in to be renewed every 7 days; until it is, ExosAI answers. Sign in on Mitya itself, never on a laptop with the file copied over, because the sign-in is bound to the machine that makes it.
+
+1. On Mitya, as an account that can `sudo`:
+
+   ```sh
+   sudo -u gogo-hermes-prod -H env HERMES_HOME=/srv/gogo-hermes <hermes> auth add google-ai-ultra --type oauth --no-browser
+   ```
+
+   It listens on `127.0.0.1:<port>` and prints the port and an authorization address.
+2. On the laptop, in another terminal, forward that port: `ssh -N -L <port>:127.0.0.1:<port> <you>@mitya`.
+3. Open the address in the laptop's browser and approve with the Ultra plan's account. Google's consent screen names Hermes Agent; if it names anything else, stop. The redirect reaches Hermes through the tunnel, and the command finishes.
+4. `sudo -u gogo-hermes-prod -H env HERMES_HOME=/srv/gogo-hermes <hermes> auth list google-ai-ultra` shows the new sign-in. Close the tunnel. The bot tries Hermes again within 5 minutes. If the next answers still fall back with `signin`, `sudo systemctl restart gogo-hermes-prod`.
+
+**The pilot ends on 9 January 2027.** Google may change it before then. After it ends, every turn falls back to ExosAI and the sign-in alert posts once. Unless Google extends the pilot, roll back to `exosai` then.
+
+**Plugin updates.** The profile runs `gogo-tools` as of `main` at `29fbf10`. A release that changes `hermes/gogo-tools/` needs the folder copied to `/srv/gogo-hermes/plugins/gogo-tools/` as `gogo-hermes-prod`, then `sudo systemctl restart gogo-hermes-prod`. `plugin.yaml` refuses any Hermes release other than 1.0.4 ([`hermes/gogo-tools`](../hermes/gogo-tools/README.md)).
 
 ## Moving to another host
 
