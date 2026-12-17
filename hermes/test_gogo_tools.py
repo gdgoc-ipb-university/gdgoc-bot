@@ -15,7 +15,7 @@ from unittest import mock
 
 PLUGIN = Path(__file__).with_name("gogo-tools")
 TOOLS = ["finish_turn", "generate_image", "react", "read_recent_messages", "read_site", "search_memory", "send_message",
-         "start_thread", "update_memory", "update_note"]
+         "start_thread", "update_memory", "update_note", "web_search"]
 SECRET = "a-fixed-loopback-secret-of-at-least-32-chars"
 TURN = "gogo-turn-" + "ab" * 16
 
@@ -219,6 +219,84 @@ class GenerateImageTests(BridgeCase):
             self.provider = provider
             self.assertEqual(json.loads(self.draw()), {"error": "Tidak dibuat."})
             self.assertEqual(FakeBot.seen[-1]["body"], {"session_id": TURN, "grant": GRANT["id"], "outcome": outcome})
+
+
+class Searcher:
+    """gogo-search as Hermes would hand it over: records each query and answers with what the test set."""
+
+    def __init__(self, result):
+        self.result = result
+        self.queries = []
+
+    def gogo_search(self, query):
+        self.queries.append(query)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+SEARCH_GRANT = {"id": "d" * 32, "query": "rilis python 3.15"}
+FOUND = "<hasil_web>Python 3.15 rilis Oktober.</hasil_web>"
+
+
+class WebSearchTests(BridgeCase):
+    """web_search (#269): a grant from the bot, gogo-search runs it, the outcome goes back to the bot."""
+
+    def setUp(self):
+        super().setUp()
+        self.searcher = Searcher({"ok": True, "outcome": "answer", "answer": "Python 3.15 rilis Oktober.",
+                                  "sources": ["https://www.python.org/downloads/", 42]})
+        registry = types.ModuleType("agent.web_search_registry")
+        registry.get_provider = lambda name: self.searcher if name == "gogo-search" else None
+        modules = mock.patch.dict(sys.modules, {"agent": types.ModuleType("agent"), "agent.web_search_registry": registry})
+        modules.start()
+        self.addCleanup(modules.stop)
+        FakeBot.answers = {"/hermes/tool": (200, {"content": "Sedang mencari.", "error": False, "grant": SEARCH_GRANT}),
+                           "/hermes/search": (200, {"content": FOUND, "error": False})}
+
+    def search(self, args=None):
+        return self.call("web_search", args or {"query": "rilis python 3.15"})
+
+    def test_it_is_offered_only_while_gogo_search_is_loaded(self):
+        check = self.ctx.tools["web_search"]["check_fn"]
+        self.assertTrue(check())
+        self.searcher = None
+        self.assertFalse(check())
+
+    def test_it_searches_what_the_grant_says_and_brings_the_answer_back(self):
+        self.assertEqual(self.search({"query": "anything the model wrote"}), FOUND)
+        # The bot's approved query, not the model's arguments.
+        self.assertEqual(self.searcher.queries, [SEARCH_GRANT["query"]])
+        ask, back = FakeBot.seen
+        self.assertEqual((ask["path"], ask["body"]["tool"]), ("/hermes/tool", "web_search"))
+        self.assertEqual(back["path"], "/hermes/search")
+        self.assertEqual(back["body"], {"session_id": TURN, "grant": SEARCH_GRANT["id"], "outcome": "answer",
+                                        "answer": "Python 3.15 rilis Oktober.",
+                                        "sources": ["https://www.python.org/downloads/"]})
+        self.assertEqual(back["headers"]["Authorization"], f"Bearer {SECRET}")
+
+    def test_a_refusal_searches_nothing(self):
+        FakeBot.answers["/hermes/tool"] = (200, {"content": "Tidak dicari: jatah pencarian internet server hari ini sudah habis.",
+                                                 "error": True})
+        self.assertEqual(json.loads(self.search()), {"error": "Tidak dicari: jatah pencarian internet server hari ini sudah habis."})
+        FakeBot.answers["/hermes/tool"] = (200, {"content": "Sedang mencari.", "error": False, "grant": {"id": "x"}})
+        self.assertEqual(self.search(), "Sedang mencari.")
+        self.assertEqual(self.searcher.queries, [])
+        self.assertEqual([request["path"] for request in FakeBot.seen], ["/hermes/tool", "/hermes/tool"])
+
+    def test_each_outcome_without_an_answer_goes_back_without_one(self):
+        cases = [(Searcher({"ok": False, "outcome": "signin"}), "signin"),
+                 (Searcher({"ok": False, "outcome": "not_sent"}), "not_sent"),
+                 (Searcher({"ok": False, "outcome": "something new"}), "failed"),
+                 (Searcher({"ok": True, "outcome": "answer"}), "failed"),
+                 (Searcher(RuntimeError("boom")), "failed"),
+                 (None, "not_sent")]
+        FakeBot.answers["/hermes/search"] = (200, {"content": "Tidak ada hasil.", "error": True})
+        for searcher, outcome in cases:
+            FakeBot.seen = []
+            self.searcher = searcher
+            self.assertEqual(json.loads(self.search()), {"error": "Tidak ada hasil."})
+            self.assertEqual(FakeBot.seen[-1]["body"], {"session_id": TURN, "grant": SEARCH_GRANT["id"], "outcome": outcome})
 
 
 if __name__ == "__main__":
