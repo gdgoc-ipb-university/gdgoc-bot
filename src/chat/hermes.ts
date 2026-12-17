@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Logger } from "../log.ts";
+import type { ChatWatch } from "./alerts.ts";
 import type { Bridge, BridgeTurn } from "./bridge.ts";
 import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
@@ -40,6 +41,8 @@ export interface HermesOptions {
   /** ExosAI, which answers when Hermes can't. */
   fallback: ChatModel;
   log: Logger;
+  /** Told of a failed sign-in, which posts once to the incident channel, and of each answer from Hermes. */
+  watch?: ChatWatch | undefined;
   /** Replaced in tests. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   now?: () => number;
@@ -70,7 +73,7 @@ export function failureReason(text: string): FallbackReason {
 }
 
 export function createHermes(options: HermesOptions): HermesModel {
-  const { url, apiKey, bridge, fallback, log, fetch = globalThis.fetch, now = Date.now } = options;
+  const { url, apiKey, bridge, fallback, log, watch, fetch = globalThis.fetch, now = Date.now } = options;
   const { pollMs = POLL_MS, budgetMs = TURN_BUDGET_MS, silentMs = HERMES_SILENT_MS } = options;
   const headers = { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" };
   const pending = new Set<Promise<void>>();
@@ -176,10 +179,14 @@ export function createHermes(options: HermesOptions): HermesModel {
         const budget = AbortSignal.timeout(budgetMs);
         const turn = bridge.open({ request, options: answering, asker: answering?.scope?.asker, channel: answering?.scope?.channel, signal: budget });
         try {
-          return await run(request, answering, turn, budget);
+          const answer = await run(request, answering, turn, budget);
+          watch?.answered();
+          return answer;
         } catch (error) {
           if (!(error instanceof Unanswered)) throw error;
           reason = error.reason;
+          // Busy, a timeout or a lost connection pass by themselves; a lost sign-in needs someone on the host.
+          if (reason === "signin") watch?.failed({ kind: "key", status: undefined, type: "signin" });
           if (reason === "signin" || reason === "quota" || reason === "rejected") resting = { until: now() + HERMES_REST_MS, reason };
           log.warn("hermes did not answer, so exosai answers", { reason, resting: resting !== undefined || undefined });
         } finally {

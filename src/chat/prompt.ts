@@ -1,4 +1,4 @@
-import { supportsWeb, usesTools, type ChatProvider } from "../config.ts";
+import { exosaiShaped, supportsWeb, usesTools, type ChatProvider } from "../config.ts";
 import type { CommunityFact, NoteMode } from "../store/store.ts";
 import type { SiteEvent, SiteLeague, SiteLeagueCategory, SiteMemberOprec, SiteMemoryMatch, SiteMemorySearch, SiteProgram } from "../site/api.ts";
 import { formatDateTime, formatDays } from "../wib.ts";
@@ -236,7 +236,7 @@ export function buildRequest(input: PromptInput): ModelRequest {
   const replied = input.repliedTo ? `${fence("dibalas", input.repliedTo, input.repliedFrom ? { dari: input.repliedFrom } : {})}\n` : "";
   waiting.push(replied + fence("pesan", input.question, { ...(input.ref ? { id: input.ref } : {}), dari: input.asker, ...made(input.askerIsCreator), sekarang: "ya" }));
   // Put the target rule beside the messages it can quote, not on every compact request.
-  if (input.provider === "exosai" && input.context?.some((message) => message.ref)) {
+  if (exosaiShaped(input.provider) && input.context?.some((message) => message.ref)) {
     waiting.push('(Kalau menjawab pertanyaan terdahulu, termasuk saat diminta menjawab pertanyaan orang lain, wajib balas dengan kutipan. Cocokkan penulis dan isi pertanyaan asli, lalu isi reply_to pada send_message dengan id pesan itu, bukan id pesan selingan atau permintaan sekarang="ya". Untuk jawaban biasa, kosongkan reply_to.)');
   }
   // The last thing the model reads before it decides, so the tag isn't forgotten.
@@ -258,7 +258,7 @@ export function buildRequest(input: PromptInput): ModelRequest {
   turns.push({ role: "user", text: waiting.join("\n"), ...(input.images?.length ? { images: input.images } : {}) });
   // ExosAI rejected the full instructions and knowledge (#222). Keep its compact reference
   // selection, but share the tool providers' memory, site data and per-message permissions.
-  const stable = input.provider === "exosai" ? exosaiInstructions(input) : stableInstructions(input);
+  const stable = exosaiShaped(input.provider) ? exosaiInstructions(input) : stableInstructions(input);
   // The community memory between the two breakpoints: a new fact leaves the instructions and the knowledge cached.
   const shown = input.community?.search ? promptFacts(input.community.facts) : { shown: input.community?.facts ?? [], left: 0 };
   const remembered = input.community ? `${stable}\n\n${communityLines(shown.shown, shown.left)}` : stable;
@@ -331,6 +331,8 @@ export function neutralize(text: string): string {
 /** Where the messages go, for the privacy lines: the provider in use, never another. */
 export const SENT_TO: Record<ChatProvider, string> = {
   exosai: "Pesan dan konteks dikirim lewat ExosAI ke DeepSeek dengan nama tampilan, tanpa username/ID; email dan nomor disamarkan.",
+  hermes:
+    "Pesan dan konteks dikirim lewat Hermes ke Google Gemini, dengan paket Google AI Ultra milik pengurus, dengan nama tampilan, tanpa username/ID; email dan nomor disamarkan. Google boleh mencatat, meninjau, dan memakai pesan itu untuk meningkatkan modelnya, jadi jangan kirim data pribadi. Kalau Gemini tidak bisa menjawab, pesannya dikirim lewat ExosAI ke DeepSeek.",
   gemini:
     "Pesan yang menyebut atau membalas kamu, dan DM ke kamu, dikirim ke Google Gemini untuk dijawab, dengan nama tampilan Discord pengirimnya tapi tanpa username atau ID, dan email, nomor HP, serta angka panjang disamarkan dulu. Di tier gratis Google boleh memakai dan meninjau pesan itu untuk meningkatkan produknya, jadi jangan kirim data pribadi.",
   openrouter:
@@ -347,6 +349,7 @@ const DAY_STARTS: Record<ChatProvider, string> = {
   chatgpt: "tengah malam WIB",
   openrouter: "pukul 07.00 WIB",
   exosai: "pukul 07.00 WIB",
+  hermes: "pukul 07.00 WIB",
   gemini: "tengah malam waktu Pasifik, pukul 14.00 atau 15.00 WIB",
 };
 
@@ -385,7 +388,7 @@ Kalau cukup emoji, pakai react. Untuk jawaban dengan kata-kata, gunakan send_mes
 Kamu bisa melihat gambar, stiker, dan GIF (satu frame) di pesan yang kamu jawab dan pesan yang dibalasnya, total maksimal ${IMAGE_LIMIT}. Di pesan lain hanya terlihat tandanya. Video tidak bisa ditonton. Saat menjelaskan kemampuan atau alatmu, sebut baca gambar, kirim pesan, reaksi emoji dan pilihan diam. Kalau ditanya bisa baca gambar, jawab bisa dan ajak kirim gambar atau balas pesan bergambar.
 Kamu bisa membaca pesan terbaru hanya di channel atau thread tempatmu ditanya dan membuka thread publik di channel untuk bantuan panjang.
 Umum tanpa link. Kamu tidak bisa membuka internet, jadi info yang bisa berubah mungkin sudah tidak terbaru. GDGoC: hanya dari referensi dan read_site, utamakan situs, kutip URL utuh kecuali saat menolak. Jangan campur biaya, syarat atau jadwal antarprogram. Jika tak tahu, akui.
-${SENT_TO.exosai} Riwayat lokal maksimal 24 jam.${reads && triages ? " Pesan lain juga dikirim untuk triase." : ""}`;
+${SENT_TO[input.provider === "hermes" ? "hermes" : "exosai"]} Riwayat lokal maksimal 24 jam.${reads && triages ? " Pesan lain juga dikirim untuk triase." : ""}`;
   if (/\bflag\b/i.test(question)) system += `\nKhusus flag GDGoC arahkan hanya ke ${siteUrl}/dashboard/tugas.`;
   if (input.history.length || input.repliedTo) {
     system += `\nJika tadi salah menolak tugas non-GDGoC dan penanya meluruskan, awali dengan minta maaf dan akui salah paham. Langsung kerjakan soal sebelumnya, termasuk kode lengkap yang diminta. Pertahankan nama variabel dan semua syarat dari soal.`;
@@ -803,7 +806,7 @@ ${oprecLines(oprec, siteUrl)}
 ${
     // With tools, the rest of the site's data is read when a question needs it (#158).
     usesTools(provider)
-      ? `Daftar program, semua event yang belum selesai, serta jadwal, pendaftaran, biaya, dan guidebook Tech League tidak dilampirkan di sini: baca dengan read_site saat pertanyaannya butuh itu.${provider === "exosai" ? " Untuk program GDGoC, wajib panggil read_site dengan topic programs sebelum menjawab, meski ada referensi." : ""}`
+      ? `Daftar program, semua event yang belum selesai, serta jadwal, pendaftaran, biaya, dan guidebook Tech League tidak dilampirkan di sini: baca dengan read_site saat pertanyaannya butuh itu.${exosaiShaped(provider) ? " Untuk program GDGoC, wajib panggil read_site dengan topic programs sebelum menjawab, meski ada referensi." : ""}`
       : `DATA SITUS, program dan event langsung dari situs:\n${fence("data_situs", site ? formatSite(site) : `Data situs sedang tidak bisa dibaca. Untuk program dan event, arahkan ke ${siteUrl}/program.`)}`
   }`;
 }

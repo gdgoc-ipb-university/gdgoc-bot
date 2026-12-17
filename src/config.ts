@@ -125,18 +125,43 @@ export interface ChatConfig {
   memoryLogChannelId?: string | undefined;
   /** `CHAT_WEB` (#157): web search and page reading for members, with Anthropic or ChatGPT; unset, on. False turns it off for everyone. */
   web?: boolean;
+  /** With `hermes` (#236, ADR 0032): Hermes's API server, the bot's endpoint for its plugin, and ExosAI's key for the fallback. */
+  hermes?: HermesConfig | undefined;
 }
+
+export interface HermesConfig {
+  /** `HERMES_API_URL`: Hermes's API server, http on loopback, as an origin. */
+  url: string;
+  /** `HERMES_BRIDGE_PORT`: where the bot listens on 127.0.0.1 for the `gogo-tools` plugin's calls. */
+  bridgePort: number;
+  /** `HERMES_BRIDGE_SECRET`: the plugin's `GOGO_BRIDGE_SECRET`, at least 32 characters. */
+  bridgeSecret: string;
+  /** `EXOSAI_API_KEY`: ExosAI answers when Hermes can't. */
+  fallbackKey: string;
+}
+
+export const DEFAULT_HERMES_API_URL = "http://127.0.0.1:8642";
+/** Beside the health endpoint's 3110; the plugin's default `GOGO_BRIDGE_URL` names it. */
+export const DEFAULT_HERMES_BRIDGE_PORT = 3111;
 
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 /** Under Gemini's 500 requests a day for Flash-Lite on the free tier (ADR 0005). */
 export const DEFAULT_CHAT_DAILY_LIMIT = 400;
 
 export const EXOSAI_MODEL = "deepseek-v4.1-flash:free";
-export const CHAT_PROVIDERS = ["gemini", "openrouter", "anthropic", "chatgpt", "exosai"] as const;
+export const CHAT_PROVIDERS = ["gemini", "openrouter", "anthropic", "chatgpt", "exosai", "hermes"] as const;
 export type ChatProvider = (typeof CHAT_PROVIDERS)[number];
 /** Gogo's own tools, notes, community memory and images. Hosted web search is separate. */
 export function usesTools(provider: ChatProvider | undefined): boolean {
-  return provider === "anthropic" || provider === "chatgpt" || provider === "exosai";
+  return provider === "anthropic" || provider === "chatgpt" || provider === "exosai" || provider === "hermes";
+}
+
+/**
+ * ExosAI's compact prompt, paced rounds and UTC day (ADR 0030, 0031): ExosAI's, and Hermes's, whose
+ * fallback is ExosAI and takes the same request unchanged (ADR 0032).
+ */
+export function exosaiShaped(provider: ChatProvider | undefined): boolean {
+  return provider === "exosai" || provider === "hermes";
 }
 
 export function supportsWeb(provider: ChatProvider | undefined): boolean {
@@ -339,7 +364,20 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const geminiApiKey = optional("GEMINI_API_KEY");
   if (geminiApiKey && /\s/.test(geminiApiKey)) problems.push("GEMINI_API_KEY contains a space");
   const exosaiApiKey = optional("EXOSAI_API_KEY");
-  if (provider === "exosai" && exosaiApiKey && /\s/.test(exosaiApiKey)) problems.push("EXOSAI_API_KEY contains a space");
+  if (exosaiShaped(provider as ChatProvider) && exosaiApiKey && /\s/.test(exosaiApiKey)) problems.push("EXOSAI_API_KEY contains a space");
+  // Hermes on the same host only (ADR 0032): its key and the bridge's secret never leave it.
+  const hermesApiKey = optional("HERMES_API_KEY");
+  if (provider === "hermes" && hermesApiKey && /\s/.test(hermesApiKey)) problems.push("HERMES_API_KEY contains a space");
+  const hermesUrl = optional("HERMES_API_URL") ?? DEFAULT_HERMES_API_URL;
+  const hermesOrigin = URL.canParse(hermesUrl) ? new URL(hermesUrl) : undefined;
+  if (provider === "hermes" && !(hermesOrigin?.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(hermesOrigin.hostname))) {
+    problems.push("HERMES_API_URL is not an http URL on 127.0.0.1, localhost or [::1]");
+  }
+  const bridgePortValue = optional("HERMES_BRIDGE_PORT");
+  const bridgePort = bridgePortValue === undefined ? DEFAULT_HERMES_BRIDGE_PORT : Number(bridgePortValue);
+  if (provider === "hermes" && (!Number.isInteger(bridgePort) || bridgePort < 1 || bridgePort > 65535)) problems.push("HERMES_BRIDGE_PORT is not a port from 1 to 65535");
+  const bridgeSecret = optional("HERMES_BRIDGE_SECRET");
+  if (provider === "hermes" && bridgeSecret && (/\s/.test(bridgeSecret) || bridgeSecret.length < 32)) problems.push("HERMES_BRIDGE_SECRET is not at least 32 characters without spaces");
   const openRouterApiKey = optional("OPENROUTER_API_KEY");
   if (openRouterApiKey && /\s/.test(openRouterApiKey)) problems.push("OPENROUTER_API_KEY contains a space");
   const listed = optional("OPENROUTER_MODELS");
@@ -361,7 +399,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (authFile && !isAbsolute(authFile)) problems.push("CHATGPT_AUTH_FILE is not an absolute path");
   // CHAT_THINKING_LEVEL names it for every provider (#154); GEMINI_THINKING_LEVEL, its older name, still counts when it is unset.
   const thinkingName = optional("CHAT_THINKING_LEVEL") !== undefined ? "CHAT_THINKING_LEVEL" : "GEMINI_THINKING_LEVEL";
-  const thinkingLevel = provider === "exosai" ? "auto" : optional(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
+  const thinkingLevel = exosaiShaped(provider as ChatProvider) ? "auto" : optional(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
   if (!isThinkingLevel(thinkingLevel)) problems.push(`${thinkingName} is not one of ${THINKING_LEVELS.join(", ")}`);
   const chatChannelIds = idList("CHAT_CHANNEL_IDS");
   const dmSwitch = optional("CHAT_DMS")?.toLowerCase() ?? "false";
@@ -412,12 +450,18 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   // ChatGPT has no key: it signs in, and its model is what it can't answer without.
   const { key: credential, name: keyName } = {
     exosai: { key: exosaiApiKey, name: "EXOSAI_API_KEY" },
+    hermes: { key: hermesApiKey, name: "HERMES_API_KEY" },
     openrouter: { key: openRouterApiKey, name: "OPENROUTER_API_KEY" },
     anthropic: { key: anthropicApiKey, name: "ANTHROPIC_API_KEY" },
     chatgpt: { key: chatgptModel, name: "CHATGPT_MODEL" },
     gemini: { key: geminiApiKey, name: "GEMINI_API_KEY" },
   }[provider as ChatProvider] ?? { key: geminiApiKey, name: "GEMINI_API_KEY" };
   if (chatWanted && !credential) problems.push(`CHAT_CHANNEL_IDS or CHAT_DMS is set without ${keyName}`);
+  if (chatWanted && provider === "hermes") {
+    if (!bridgeSecret) problems.push("CHAT_PROVIDER=hermes is set without HERMES_BRIDGE_SECRET");
+    if (!exosaiApiKey) problems.push("CHAT_PROVIDER=hermes is set without EXOSAI_API_KEY, which answers when Hermes can't");
+    if (bridgePort === healthPort) problems.push("HERMES_BRIDGE_PORT is the same as HEALTH_PORT");
+  }
 
   if (problems.length > 0) throw new ConfigError(problems);
 
@@ -445,7 +489,8 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             provider: provider as ChatProvider,
             apiKey: provider === "chatgpt" ? "" : credential,
             ...(provider === "chatgpt" ? { authFile } : {}),
-            models: provider === "openrouter" ? openRouterModels : provider === "exosai" ? [EXOSAI_MODEL] : provider === "anthropic" ? [anthropicModel] : provider === "chatgpt" ? [credential] : [geminiModel],
+            // Hermes's model is its profile's: the answer names it.
+            models: provider === "openrouter" ? openRouterModels : provider === "exosai" ? [EXOSAI_MODEL] : provider === "hermes" ? [] : provider === "anthropic" ? [anthropicModel] : provider === "chatgpt" ? [credential] : [geminiModel],
             thinkingLevel: thinkingLevel as ThinkingLevel,
             channelIds: chatChannelIds,
             dms: dmSwitch === "true",
@@ -457,6 +502,9 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             digestDailyLimit,
             chimeDailyLimit,
             memoryLogChannelId,
+            ...(provider === "hermes" && hermesOrigin && bridgeSecret && exosaiApiKey
+              ? { hermes: { url: hermesOrigin.origin, bridgePort, bridgeSecret, fallbackKey: exosaiApiKey } }
+              : {}),
           }
         : undefined,
   };

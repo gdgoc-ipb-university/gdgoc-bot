@@ -81,6 +81,14 @@ describe("statusEmbed", () => {
     expect(values(fresh)?.[1]).toBe("Gemini · 0/40 permintaan hari ini\nBelum ada jawaban sejak bot menyala");
   });
 
+  it("says with Hermes which engine answered last, and why ExosAI did (#236)", () => {
+    const hermes = (lastFallback: "busy" | undefined) => values({ ...BUSY, chat: { ...BUSY.chat!, provider: "hermes", lastModel: lastFallback ? "deepseek-v4.1-flash:free" : "gemini-4-neon", lastFallback } })?.[1]?.split("\n");
+    expect(hermes(undefined)?.slice(-2)).toEqual(["Model terakhir: `gemini-4-neon`", "Dijawab terakhir oleh Hermes"]);
+    expect(hermes("busy")?.at(-1)).toBe("Dijawab terakhir oleh ExosAI, cadangan: Hermes sedang penuh");
+    // Other providers don't say it.
+    expect(values(BUSY)?.[1]).not.toContain("Dijawab terakhir");
+  });
+
   it("counts the pauses past ten rather than list them", () => {
     const pauses = Array.from({ length: 13 }, (_, i) => ({ scope: `3000000000000000${String(10 + i)}`, pausedBy: STAFF, pausedAt: AT }));
     const lines = values({ ...QUIET, pauses })?.[3]?.split("\n");
