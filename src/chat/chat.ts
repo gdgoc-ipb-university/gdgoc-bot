@@ -1,5 +1,5 @@
 import { ChannelType, DiscordAPIError, MessageFlags, PermissionFlagsBits, RESTJSONErrorCodes, ThreadAutoArchiveDuration, type AnyThreadChannel, type Message, type TextBasedChannel } from "discord.js";
-import { usesTools, type ChatConfig } from "../config.ts";
+import { exosaiShaped, usesTools, type ChatConfig } from "../config.ts";
 import type { Logger } from "../log.ts";
 import { SiteApiError, type SiteApi, type SiteMemberOprec, type SiteMemorySearch } from "../site/api.ts";
 import type { NoteMode, Store } from "../store/store.ts";
@@ -16,6 +16,7 @@ import type { PublicChannel } from "./channels.ts";
 import { ROAST_OPT_OUT_MS, roastWish } from "./roast.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
+import type { FallbackReason } from "./hermes.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
@@ -103,6 +104,8 @@ export const THREAD_TEXT = {
 /** What /status shows of the chat: the day's use, and the model that last answered since the start. */
 export interface ChatReport extends ChatStatus {
   lastModel: string | undefined;
+  /** With Hermes, why ExosAI gave the last answer instead (#236); unset when Hermes did. */
+  lastFallback?: FallbackReason | undefined;
 }
 
 /**
@@ -234,8 +237,8 @@ export function createChat(options: ChatOptions) {
   const locks = createChannelLocks();
   /** When each channel, thread or DM last tagged the creator, so asking again and again can't (#155). In memory. */
   const creatorTagged = new Map<string, number>();
-  // The bot counts ExosAI and OpenRouter requests in UTC; Gemini uses Pacific time.
-  const zone: QuotaZone = config.provider === "gemini" ? PACIFIC : config.provider === "openrouter" || config.provider === "exosai" ? "UTC" : WIB;
+  // The bot counts ExosAI and OpenRouter requests in UTC, and Hermes's with ExosAI's, its fallback; Gemini uses Pacific time.
+  const zone: QuotaZone = config.provider === "gemini" ? PACIFIC : config.provider === "openrouter" || exosaiShaped(config.provider) ? "UTC" : WIB;
   const budget = createBudget(store, config.dailyLimit, zone);
   const buffer = createBuffer();
   const follows = createFollowBudget(config.dailyLimit, limits, zone);
@@ -264,8 +267,9 @@ export function createChat(options: ChatOptions) {
   const countedAt = (message: Message) => (message.inGuild() ? message.channelId : "dm");
   /** The requests an answer took and what they cost, Anthropic's only: the ChatGPT plan has no price per token (#211). */
   const spent = (answer: ModelAnswer): Partial<ActivityCounts> => ({ requests: answer.requests ?? 1, costMicroUsd: config.provider === "anthropic" ? costMicroUsd(answer) : 0 });
-  /** For /status: the model that last answered, since the start. */
+  /** For /status: the model that last answered, since the start, and with Hermes why ExosAI did. */
   let lastModel: string | undefined;
+  let lastFallback: FallbackReason | undefined;
   /** Channels and threads whose last messages were read from Discord since the start, or are being read. */
   const refilled = new Map<string, Promise<void>>();
   /** When each writer last started typing in each place, from Discord's typing events; in memory only, never sent. */
@@ -1130,7 +1134,7 @@ export function createChat(options: ChatOptions) {
       heardAt: startedAt,
       current: () => !burst.superseded && !stopping.signal.aborted,
       links,
-      compactCode: config.provider === "exosai",
+      compactCode: exosaiShaped(config.provider),
       lock: (waiting) => locks.acquire(conversation, waiting),
       ready: (waiting) => settle(message, burst, startedAt, waiting),
       claim,
@@ -1166,7 +1170,8 @@ export function createChat(options: ChatOptions) {
     };
     const answering = {
       signal,
-      ...(config.provider === "exosai" ? { spendRound } : {}),
+      ...(exosaiShaped(config.provider) ? { spendRound } : {}),
+      scope: { asker: message.author.id, channel: message.channelId },
       remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id, teacher, at: countedAt(message) }, burst),
       // Only a channel or a thread has messages to read (#156); in a DM the exchanges are all there already.
       actions:
@@ -1225,6 +1230,7 @@ export function createChat(options: ChatOptions) {
         cacheReadTokens: result?.cacheReadTokens,
         answerTokens: result?.answerTokens,
         model: result?.model,
+        fallback: result?.fallback,
         thoughtTokens: result?.thoughtTokens,
         searches: web.searches,
         reads: web.reads,
@@ -1242,6 +1248,7 @@ export function createChat(options: ChatOptions) {
       result = await model.answer(request, answering);
       count(countedAt(message), spent(result));
       lastModel = result.model ?? config.models[0];
+      lastFallback = result.fallback;
     } catch (error) {
       if (error instanceof RoundLimit) return limited(error);
       // What went out before it failed stays said, and kept, with no failure line after it (#155).
@@ -1270,7 +1277,7 @@ export function createChat(options: ChatOptions) {
     }
     // Tool errors already go back to the model. A plain reply gets at most one paid rewrite.
     const canRetry = !deciding && !delivery.acted() && result.note === undefined && !burst.superseded;
-    const retryCode = canRetry && config.provider === "exosai" && result.text.includes("```") && cleanAnswer(result.text, links) === INCOMPLETE_CODE;
+    const retryCode = canRetry && exosaiShaped(config.provider) && result.text.includes("```") && cleanAnswer(result.text, links) === INCOMPLETE_CODE;
     if (canRetry && (retryCode || (!result.finished && decide(result.text).kind !== "reply"))) {
       const last = request.turns.at(-1) ?? { role: "user" as const, text: "" };
       const hint = retryCode ? DELIVERY_TEXT.incompleteCode : "Pesan ini untukmu: balas dengan kata-kata, jangan diam dan jangan hanya emoji.";
@@ -1627,7 +1634,7 @@ export function createChat(options: ChatOptions) {
       return done;
     },
 
-    status: (): ChatReport => ({ ...budget.status(now()), lastModel }),
+    status: (): ChatReport => ({ ...budget.status(now()), lastModel, ...(config.provider === "hermes" ? { lastFallback } : {}) }),
 
     /** Today's use of each daily limit, for the website's activity page (#129). */
     limitsToday(): Record<string, { used: number; cap: number }> {

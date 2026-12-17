@@ -251,6 +251,24 @@ describe("the hermes provider's fallback to ExosAI (#236)", () => {
     expect(calls.some((call) => call.path === "/v1/runs/run_1/stop")).toBe(true);
   });
 
+  it("tells the alerts of a failed sign-in only, and of each answer from Hermes, not ExosAI's", async () => {
+    const watch = { failed: vi.fn(), answered: vi.fn() };
+    let status: Record<string, unknown> = { status: "failed", error: "HTTP 401: invalid_grant" };
+    let create = 429;
+    const { model } = await setup(async () => status, () => (create === 429 ? Response.json({}, { status: 429 }) : Response.json({ run_id: "run_1" }, { status: 202 })), { watch });
+    await model.answer(REQUEST, options());
+    expect(watch.failed).not.toHaveBeenCalled();
+    expect(watch.answered).not.toHaveBeenCalled();
+    create = 202;
+    await model.answer(REQUEST, options());
+    expect(watch.failed).toHaveBeenCalledExactlyOnceWith({ kind: "key", status: undefined, type: "signin" });
+    expect(watch.answered).not.toHaveBeenCalled();
+    clock += HERMES_REST_MS;
+    status = completed("Halo.");
+    await model.answer(REQUEST, options());
+    expect(watch.answered).toHaveBeenCalledOnce();
+  });
+
   it("passes ExosAI's own failure on", async () => {
     const { model, fallback } = await setup(async () => completed("x"), () => Response.json({}, { status: 429 }));
     fallback.answer.mockRejectedValueOnce(new ModelError("quota", "answered 429", { provider: "exosai", status: 429 }));

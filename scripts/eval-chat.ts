@@ -9,12 +9,16 @@
  * it prints the tokens and what the run cost at the price of each model that answered. Each case goes through the whole chat, as a DM
  * or in a channel, with the site's data fixed; earlier exchanges of a follow-up have fixed
  * answers. Cases are spaced 7 seconds apart and may take several requests. Exits 1 when a case fails.
+ * Hermes (#236) needs HERMES_API_KEY, HERMES_BRIDGE_SECRET and EXOSAI_API_KEY, and listens on
+ * HERMES_BRIDGE_PORT for its plugin's calls as the bot does, so the bot on the same host is stopped first.
  */
 import { setTimeout as sleep } from "node:timers/promises";
 import { readKnowledge } from "../src/chat/knowledge.ts";
 import { freeRequestsLeft } from "../src/chat/openrouter.ts";
 import { costMicroUsd } from "../src/chat/cost.ts";
+import { createBridge } from "../src/chat/bridge.ts";
 import { createChatModel } from "../src/chat/start.ts";
+import { createLogger } from "../src/log.ts";
 import { createSiteApi } from "../src/site/api.ts";
 import { EVAL_CASES, decisionTag, evalArgs, runEvalCase, selectCases, summarize, type EvalResult } from "../src/chat/test-eval.ts";
 import {
@@ -23,11 +27,14 @@ import {
   DEFAULT_ANTHROPIC_THINKING_LEVEL,
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_THINKING_LEVEL,
+  DEFAULT_HERMES_API_URL,
+  DEFAULT_HERMES_BRIDGE_PORT,
   DEFAULT_OPENROUTER_MODELS,
   EXOSAI_MODEL,
   THINKING_LEVELS,
   isFreeModel,
   isThinkingLevel,
+  exosaiShaped,
   usesTools,
   type ChatProvider,
 } from "../src/config.ts";
@@ -43,11 +50,11 @@ const env = (name: string) => process.env[name]?.trim() || undefined;
 const provider = (env("CHAT_PROVIDER")?.toLowerCase() ?? "gemini") as ChatProvider;
 if (!CHAT_PROVIDERS.includes(provider)) fail(`CHAT_PROVIDER is not one of ${CHAT_PROVIDERS.join(", ")}.`);
 // ChatGPT signs in instead (#211): what it can't run without is its model.
-const keyName = { anthropic: "ANTHROPIC_API_KEY", openrouter: "OPENROUTER_API_KEY", chatgpt: "CHATGPT_MODEL", gemini: "GEMINI_API_KEY", exosai: "EXOSAI_API_KEY" }[provider];
+const keyName = { anthropic: "ANTHROPIC_API_KEY", openrouter: "OPENROUTER_API_KEY", chatgpt: "CHATGPT_MODEL", gemini: "GEMINI_API_KEY", exosai: "EXOSAI_API_KEY", hermes: "HERMES_API_KEY" }[provider];
 const credential = env(keyName) ?? fail(`${keyName} is not set. Put it in .env, or pass the bot's environment file with --env-file.`);
 const apiKey = provider === "chatgpt" ? "" : credential;
 const thinkingName = env("CHAT_THINKING_LEVEL") !== undefined ? "CHAT_THINKING_LEVEL" : "GEMINI_THINKING_LEVEL";
-const thinkingLevel = provider === "exosai" ? "auto" : env(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
+const thinkingLevel = exosaiShaped(provider) ? "auto" : env(thinkingName)?.toLowerCase() ?? (provider === "anthropic" ? DEFAULT_ANTHROPIC_THINKING_LEVEL : DEFAULT_GEMINI_THINKING_LEVEL);
 if (!isThinkingLevel(thinkingLevel)) fail(`${thinkingName} is not one of ${THINKING_LEVELS.join(", ")}.`);
 
 const args = evalArgs(process.argv.slice(2));
@@ -60,13 +67,15 @@ const configured =
         ? [credential]
         : provider === "exosai"
           ? [EXOSAI_MODEL]
-          : [env("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL];
+          : provider === "hermes"
+            ? []
+            : [env("GEMINI_MODEL") ?? DEFAULT_GEMINI_MODEL];
 // One model to compare it with others, or the configured order with its fallbacks.
 const models = args.model ? [args.model] : configured;
 if (provider === "openrouter" && !models.every(isFreeModel)) fail("Only free OpenRouter models: ending in :free, or openrouter/free.");
 if (provider === "exosai" && models[0] !== EXOSAI_MODEL) fail(`ExosAI only supports ${EXOSAI_MODEL}.`);
 // The web cases assume hosted search is available to members. general-current tests the no-web answer.
-const available = EVAL_CASES.filter((c) => !(provider === "exosai" && c.id.startsWith("web-")) && (!c.requiresVision || usesTools(provider)));
+const available = EVAL_CASES.filter((c) => !(exosaiShaped(provider) && c.id.startsWith("web-")) && (!c.requiresVision || usesTools(provider)));
 let cases: readonly (typeof EVAL_CASES)[number][] = [];
 try {
   cases = selectCases(args.cases, available);
@@ -81,7 +90,20 @@ if (env("EVAL_SITE_SEARCH") === "live" && !(siteUrl && siteKey)) fail("EVAL_SITE
 const searched = env("EVAL_SITE_SEARCH") === "live" && siteUrl && siteKey ? createSiteApi({ url: siteUrl, key: siteKey }) : undefined;
 const live = searched ? { searchMemory: (query: string, limit?: number) => searched.searchMemory(query, limit) } : {};
 if (live.searchMemory) console.log(`Memory searches go to ${new URL(siteUrl!).host}.`);
-const asked = createChatModel({ provider, apiKey, authFile: env("CHATGPT_AUTH_FILE"), models, thinkingLevel: thinkingLevel as (typeof THINKING_LEVELS)[number] });
+// Hermes's plugin calls back on the bot's port (#234): the eval answers there itself.
+const hermes =
+  provider === "hermes"
+    ? {
+        url: env("HERMES_API_URL") ?? DEFAULT_HERMES_API_URL,
+        bridgePort: Number(env("HERMES_BRIDGE_PORT") ?? DEFAULT_HERMES_BRIDGE_PORT),
+        bridgeSecret: env("HERMES_BRIDGE_SECRET") ?? fail("HERMES_BRIDGE_SECRET is not set."),
+        fallbackKey: env("EXOSAI_API_KEY") ?? fail("EXOSAI_API_KEY is not set: ExosAI answers when Hermes can't."),
+      }
+    : undefined;
+const log = createLogger({ level: "warn" });
+const bridge = hermes && createBridge({ secret: hermes.bridgeSecret, log });
+if (hermes && bridge) await bridge.listen(hermes.bridgePort).catch(() => fail(`Port ${hermes.bridgePort} is taken: stop the bot first, it answers Hermes's tool calls there.`));
+const asked = createChatModel({ provider, apiKey, authFile: env("CHATGPT_AUTH_FILE"), models, thinkingLevel: thinkingLevel as (typeof THINKING_LEVELS)[number], hermes }, undefined, bridge && { bridge, log });
 // Counts the tokens of every answer and every triage apart, for what each costs.
 const tallies = () => ({ requests: 0, rounds: 0, prompt: 0, cacheRead: 0, cacheWrite: 0, output: 0, microUsd: 0, ms: 0, times: [] as number[] });
 const spent = { answers: tallies(), triage: tallies() };
@@ -115,7 +137,7 @@ const oneLine = (text: string) => text.replaceAll("\n", " / ");
 const results: EvalResult[] = [];
 const named = `${provider} ${models.join(" → ")}`;
 
-console.log(`Running ${cases.length} cases against ${named}${provider === "exosai" ? "" : `, thinking at ${thinkingLevel}`}.`);
+console.log(`Running ${cases.length} cases against ${named}${exosaiShaped(provider) ? "" : `, thinking at ${thinkingLevel}`}.`);
 if (provider === "openrouter") {
   // The bot and the eval share the account's free requests for the UTC day.
   const left = await freeRequestsLeft(apiKey);
@@ -157,7 +179,7 @@ for (const [index, evalCase] of cases.entries()) {
 }
 
 const tally = summarize(results);
-console.log(`\n${tally.passed}/${tally.ran} passed with ${named}${provider === "exosai" ? "" : ` at ${thinkingLevel}`}${tally.ran < cases.length ? `, ${cases.length - tally.ran} not run` : ""}.`);
+console.log(`\n${tally.passed}/${tally.ran} passed with ${named}${exosaiShaped(provider) ? "" : ` at ${thinkingLevel}`}${tally.ran < cases.length ? `, ${cases.length - tally.ran} not run` : ""}.`);
 if (tally.byModel.length > 0) console.log(`Answered by: ${tally.byModel.map(([id, count]) => `${id} ×${count}`).join(", ")}.`);
 if (tally.decided > 0) console.log(`Triage kept the decision line in ${tally.tagged} of ${tally.decided} messages without a mention.`);
 for (const [what, tally] of [
@@ -175,3 +197,4 @@ for (const [what, tally] of [
 if (perCase.length > 0) console.log(`Per case, its requests took: median ${percentile(perCase, 0.5)} ms, p90 ${percentile(perCase, 0.9)} ms.`);
 if (provider === "anthropic") console.log(`This run cost $${(usd(spent.answers) + usd(spent.triage)).toFixed(4)}.`);
 process.exitCode = tally.passed === cases.length ? 0 : 1;
+await bridge?.close();

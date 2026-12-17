@@ -35,7 +35,13 @@ export interface ChatWatch {
 }
 
 /** The providers with alerts. */
-export type AlertProvider = "anthropic" | "chatgpt";
+export type AlertProvider = "anthropic" | "chatgpt" | "hermes";
+
+/**
+ * Providers whose alert posts once per outage, not again after the cooldown: Hermes's sign-in
+ * lasts 7 days and ExosAI answers meanwhile (#236), so one post until Hermes answers again is enough.
+ */
+const ONCE_PER_OUTAGE = new Set<AlertProvider>(["hermes"]);
 
 /** How long one kind stays quiet after it posts. */
 export const ALERT_COOLDOWN_MS = 30 * 60_000;
@@ -53,7 +59,7 @@ interface Text {
   after: string;
 }
 
-const NAMES: Record<AlertProvider, string> = { anthropic: "Anthropic", chatgpt: "ChatGPT" };
+const NAMES: Record<AlertProvider, string> = { anthropic: "Anthropic", chatgpt: "ChatGPT", hermes: "Hermes" };
 
 const TEXT: Record<AlertProvider, Partial<Record<IncidentKind, Text>>> = {
   anthropic: {
@@ -105,6 +111,13 @@ const TEXT: Record<AlertProvider, Partial<Record<IncidentKind, Text>>> = {
       after: "the timeouts or lost connections",
     },
   },
+  hermes: {
+    key: {
+      what: "Hermes could not sign in to the Google AI Ultra plan: the sign-in expired (Google asks for it every 7 days), was revoked, or the pilot ended (9 January 2027).",
+      check: "the production Hermes profile's sign-in on the bot's host, and sign in again there (#237). Until then ExosAI answers members; this posts once until Hermes answers again.",
+      after: "the sign-in problem",
+    },
+  },
 };
 
 export interface ChatAlertsOptions {
@@ -149,7 +162,7 @@ export function createChatAlerts({ provider, post, log, now = Date.now }: ChatAl
         if (count < ALERT_STREAK) return;
       }
       const last = postedAt.get(kind);
-      if (last !== undefined && at - last < ALERT_COOLDOWN_MS) return;
+      if (last !== undefined && (ONCE_PER_OUTAGE.has(provider) || at - last < ALERT_COOLDOWN_MS)) return;
       postedAt.set(kind, at);
       open.add(kind);
       send(message, { kind, status: incident.status, type: incident.type });
@@ -160,6 +173,8 @@ export function createChatAlerts({ provider, post, log, now = Date.now }: ChatAl
       if (open.size === 0) return;
       const kinds = [...open];
       open.clear();
+      // The next outage posts again.
+      if (ONCE_PER_OUTAGE.has(provider)) for (const kind of kinds) postedAt.delete(kind);
       send(recoveredMessage(provider, kinds, now()), { kind: "recovered", after: kinds });
     },
 
@@ -185,6 +200,6 @@ export function alertMessage(provider: AlertProvider, incident: Incident, at: nu
 
 /** One line once the provider answers again. */
 export function recoveredMessage(provider: AlertProvider, kinds: readonly IncidentKind[], at: number): string {
-  const answered = provider === "chatgpt" ? "OpenAI" : NAMES[provider];
+  const answered = provider === "chatgpt" ? "OpenAI" : provider === "hermes" ? "Hermes on the Ultra plan" : NAMES[provider];
   return `**Gogo alert** · chat (${NAMES[provider]}) · recovered: ${answered} answered again at ${incidentTime(at)}, after ${kinds.map((kind) => TEXT[provider][kind]?.after ?? kind).join(" and ")}.`;
 }

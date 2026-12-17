@@ -5,7 +5,7 @@ import type { MemoryTeachers } from "../commands/ingatan.ts";
 import type { CommunityFacts, MemoryChange } from "./facts.ts";
 import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
-import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, supportsWeb, usesTools, type ChatConfig, type SiteApiConfig } from "../config.ts";
+import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, exosaiShaped, supportsWeb, usesTools, type ChatConfig, type SiteApiConfig } from "../config.ts";
 import { createGogoSync, type GogoSync } from "../site/gogo.ts";
 import { createSyncLoop, type SyncLoop } from "../site/sync.ts";
 import { SiteApiError } from "../site/api.ts";
@@ -15,6 +15,8 @@ import type { ActivityDay, ChannelReport } from "../site/gogo.ts";
 import { WIB, quotaDay } from "./limits.ts";
 import type { Guild } from "discord.js";
 import { createAnthropic } from "./anthropic.ts";
+import { createBridge, type Bridge } from "./bridge.ts";
+import { createHermes } from "./hermes.ts";
 import { createChatAlerts, type ChatWatch } from "./alerts.ts";
 import { authPaths, createChatGptAuth } from "./chatgpt-auth.ts";
 import { createChatGpt } from "./chatgpt.ts";
@@ -82,10 +84,22 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     return undefined;
   }
 
-  const alerting = config.provider === "anthropic" || config.provider === "chatgpt" ? config.provider : undefined;
+  const alerting = config.provider === "anthropic" || config.provider === "chatgpt" || config.provider === "hermes" ? config.provider : undefined;
   const watch = alerting ? createChatAlerts({ provider: alerting, post: createIncidentPoster(options.incidentWebhookUrl, log, options.fetch), log }) : undefined;
   if (alerting && !options.incidentWebhookUrl) log.info("the chat's incident alerts are off: INCIDENT_WEBHOOK_URL isn't set");
-  const model = options.model ?? createChatModel(config, watch);
+  // Hermes's plugin calls the bot back on loopback (#234): the chat stays off when the port is taken.
+  let bridge: Bridge | undefined;
+  if (config.provider === "hermes" && config.hermes && !options.model) {
+    bridge = createBridge({ secret: config.hermes.bridgeSecret, log });
+    try {
+      await bridge.listen(config.hermes.bridgePort);
+    } catch (error) {
+      log.error("could not listen for hermes's tool calls, so the chat is off", { port: config.hermes.bridgePort, error });
+      store.close();
+      return undefined;
+    }
+  }
+  const model = options.model ?? createChatModel(config, watch, bridge && { bridge, log });
   const factChanged = createMemoryLog(client, config.memoryLogChannelId, log);
   // The server's public channels (#128): read once connected, then kept current; never a channel @everyone can't view.
   const notes = await readChannelNotes().catch((error: unknown) => {
@@ -181,7 +195,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   log.info("chat on", {
     provider: config.provider,
     models: config.models,
-    ...(config.provider === "exosai" ? {} : { thinkingLevel: config.thinkingLevel }),
+    ...(exosaiShaped(config.provider) ? {} : { thinkingLevel: config.thinkingLevel }),
+    ...(config.hermes ? { hermes: config.hermes.url, bridgePort: config.hermes.bridgePort } : {}),
     channelIds: config.channelIds,
     reads: options.reads ?? false,
     dms: config.dms,
@@ -218,6 +233,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       client.off(Events.MessageDelete, deleted);
       client.off(Events.MessageBulkDelete, purged);
       store.close();
+      void bridge?.close();
     },
   };
 }
@@ -336,9 +352,18 @@ export function activityDays(store: Pick<Store, "sync">, now: number, limitsToda
 }
 
 /** The configured provider's client, shared with the live eval. */
-export function createChatModel(config: Pick<ChatConfig, "provider" | "apiKey" | "authFile" | "models" | "thinkingLevel">, watch?: ChatWatch): ChatModel {
+export function createChatModel(
+  config: Pick<ChatConfig, "provider" | "apiKey" | "authFile" | "models" | "thinkingLevel" | "hermes">,
+  watch?: ChatWatch,
+  hermes?: { bridge: Bridge; log: Logger },
+): ChatModel {
   const { apiKey, models, thinkingLevel } = config;
   if (config.provider === "exosai") return createExosAI({ apiKey });
+  if (config.provider === "hermes") {
+    // Config refuses Hermes without them; the bridge comes from whoever listens for the plugin's calls.
+    if (!config.hermes || !hermes) throw new Error("hermes needs its configuration and a listening bridge");
+    return createHermes({ url: config.hermes.url, apiKey, bridge: hermes.bridge, fallback: createExosAI({ apiKey: config.hermes.fallbackKey }), log: hermes.log, watch });
+  }
   if (config.provider === "anthropic") return createAnthropic({ apiKey, model: models[0] ?? DEFAULT_ANTHROPIC_MODEL, thinkingLevel, watch });
   if (config.provider === "chatgpt") {
     // The model is required with ChatGPT (#211), so config always names one.

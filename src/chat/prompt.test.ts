@@ -99,6 +99,14 @@ describe("buildRequest", () => {
     expect(system).not.toMatch(/bantuan soal gambar|ucapkan selamat/);
   });
 
+  it("gives Hermes ExosAI's compact request, so its fallback takes it unchanged, telling where messages go on Hermes (#236)", () => {
+    const hermes = buildRequest({ ...INPUT, provider: "hermes", question: "halo" });
+    const exosai = buildRequest({ ...INPUT, provider: "exosai", question: "halo" });
+    expect(hermes.turns).toEqual(exosai.turns);
+    expect(hermes.system.replace(SENT_TO.hermes, SENT_TO.exosai)).toBe(exosai.system);
+    expect(SENT_TO.hermes).toMatch(/Google Gemini.*meninjau.*ExosAI/);
+  });
+
   it("does not invite ExosAI to quote an earlier exchange with no targetable message", () => {
     const request = buildRequest({
       ...INPUT,
