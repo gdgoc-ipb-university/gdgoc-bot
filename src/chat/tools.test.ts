@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { REACTIONS } from "./prompt.ts";
-import { IMAGE_PROMPT_LIMIT, MEMORY_TOOL, READ_TOOL, REACT_TOOL, SEARCH_QUERY_LIMIT, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, generateImageInput, gogoToolSchemas, malformed, reactInput, readInput, searchInput, sendInput, siteInput, threadInput } from "./tools.ts";
+import { IMAGE_PROMPT_LIMIT, IMAGE_TOOL, MEMORY_TOOL, READ_TOOL, REACT_TOOL, SEARCH_QUERY_LIMIT, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, generateImageInput, gogoToolSchemas, malformed, reactInput, readInput, searchInput, sendInput, siteInput, threadInput } from "./tools.ts";
 
 describe("the tools' schemas", () => {
   it("are strict: closed objects whose required fields they all know", () => {
@@ -128,5 +128,10 @@ describe("generateImageInput (#251)", () => {
     expect(generateImageInput({ prompt: "a cat", aspect: "wide" })).toBe("aspect harus salah satu dari square, landscape, portrait");
     expect(generateImageInput({ prompt: "a cat", use_image: "yes" })).toBe("use_image harus true atau false");
     expect(generateImageInput("a cat")).toBe("input harus objek");
+  });
+
+  it("is declared for Hermes only, not sent to the other providers", () => {
+    expect(TOOL_SPECS).not.toContain(IMAGE_TOOL);
+    expect(gogoToolSchemas().map((schema) => schema.name)).toContain(IMAGE_TOOL.name);
   });
 });
