@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { REACTIONS } from "./prompt.ts";
-import { MEMORY_TOOL, READ_TOOL, REACT_TOOL, SEARCH_QUERY_LIMIT, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, gogoToolSchemas, malformed, reactInput, readInput, searchInput, sendInput, siteInput, threadInput } from "./tools.ts";
+import { IMAGE_PROMPT_LIMIT, MEMORY_TOOL, READ_TOOL, REACT_TOOL, SEARCH_QUERY_LIMIT, SITE_TOOL, THREAD_TOOL, TOOL_SPECS, generateImageInput, gogoToolSchemas, malformed, reactInput, readInput, searchInput, sendInput, siteInput, threadInput } from "./tools.ts";
 
 describe("the tools' schemas", () => {
   it("are strict: closed objects whose required fields they all know", () => {
@@ -116,5 +116,17 @@ describe("searchInput (#159)", () => {
     expect(searchInput({ query: 3 })).toBe("query harus teks yang tidak kosong");
     expect(searchInput("jadwal")).toBe("input harus objek");
     expect(searchInput({ query: "x".repeat(SEARCH_QUERY_LIMIT + 1) })).toBe(`query paling panjang ${SEARCH_QUERY_LIMIT} karakter`);
+  });
+});
+
+describe("generateImageInput (#251)", () => {
+  it("takes the prompt, a known shape, square by default, and whether to edit the asker's image", () => {
+    expect(generateImageInput({ prompt: "  a cat reading  " })).toEqual({ prompt: "a cat reading", aspect: "square", useImage: false });
+    expect(generateImageInput({ prompt: "a cat", aspect: "landscape", use_image: true })).toEqual({ prompt: "a cat", aspect: "landscape", useImage: true });
+    expect(generateImageInput({ prompt: " " })).toBe("prompt harus teks");
+    expect(generateImageInput({ prompt: "x".repeat(IMAGE_PROMPT_LIMIT + 1) })).toBe(`prompt paling panjang ${IMAGE_PROMPT_LIMIT} karakter`);
+    expect(generateImageInput({ prompt: "a cat", aspect: "wide" })).toBe("aspect harus salah satu dari square, landscape, portrait");
+    expect(generateImageInput({ prompt: "a cat", use_image: "yes" })).toBe("use_image harus true atau false");
+    expect(generateImageInput("a cat")).toBe("input harus objek");
   });
 });
