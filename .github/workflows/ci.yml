@@ -45,3 +45,6 @@ jobs:
       - run: pnpm check
 
       - run: pnpm test
+
+      # The gogo-tools Hermes plugin (#235): standard library only, so the runner's own Python.
+      - run: python3 -m unittest discover -s hermes -v
