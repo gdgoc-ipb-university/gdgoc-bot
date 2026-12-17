@@ -11,6 +11,10 @@ single-use grant when the turn and the caps allow an image; this plugin then has
 ``gogo-image`` provider make exactly what the grant says, in this process, and brings back the
 grant, the outcome and the image to the bot, which posts it. The model reads only the bot's text.
 The tool is offered only while ``gogo-image`` is loaded.
+
+``web_search`` (#269, ADR 0034) goes the same way: a grant for the query the bot approved,
+``gogo-search`` runs exactly that, and the outcome, answer and sources go back to the bot, whose
+answer is what the model reads. It is offered only while ``gogo-search`` is loaded.
 """
 
 import json
@@ -29,6 +33,9 @@ SCHEMAS = json.loads(Path(__file__).with_name("tools.json").read_text(encoding="
 IMAGE_TOOL = "generate_image"
 IMAGE_PROVIDER = "gogo-image"
 OUTCOMES = ("refused", "failed", "signin", "not_sent")
+SEARCH_TOOL = "web_search"
+SEARCH_PROVIDER = "gogo-search"
+SEARCH_OUTCOMES = ("failed", "signin", "not_sent")
 
 # Never through a proxy from the environment: the call and its secret stay on this host.
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -116,8 +123,51 @@ def generate_image(args, session_id):
     return _answer(_post("image", {"session_id": session_id, "grant": grant["id"], **made}))
 
 
+def _search_provider():
+    """The ``gogo-search`` provider, when Hermes has it loaded."""
+    try:
+        from agent.web_search_registry import get_provider
+
+        return get_provider(SEARCH_PROVIDER)
+    except Exception:
+        return None
+
+
+def _searched(provider, grant):
+    """What ``gogo-search`` found for the grant: the outcome and, for an answer, its text and sources."""
+    if provider is None:
+        return {"outcome": "not_sent"}
+    try:
+        result = provider.gogo_search(grant["query"])
+    except Exception:
+        # It may have reached OpenAI before it failed.
+        return {"outcome": "failed"}
+    if isinstance(result, dict) and result.get("ok") and isinstance(result.get("answer"), str):
+        sources = result.get("sources")
+        return {"outcome": "answer", "answer": result["answer"],
+                "sources": [each for each in sources if isinstance(each, str)] if isinstance(sources, list) else []}
+    outcome = result.get("outcome") if isinstance(result, dict) else None
+    return {"outcome": outcome if outcome in SEARCH_OUTCOMES else "failed"}
+
+
+def web_search(args, session_id):
+    """Asks the bot for a grant, has ``gogo-search`` run it, and brings the outcome back to the bot."""
+    payload = _post("tool", {"session_id": session_id, "tool": SEARCH_TOOL, "args": args if isinstance(args, dict) else {}})
+    grant = payload.get("grant") if payload and not payload.get("error") else None
+    if not (isinstance(grant, dict) and isinstance(grant.get("id"), str) and isinstance(grant.get("query"), str)):
+        # Refused, or the bot can't be reached: nothing is searched.
+        return _answer(payload)
+    found = _searched(_search_provider(), grant)
+    return _answer(_post("search", {"session_id": session_id, "grant": grant["id"], **found}))
+
+
+# The tools that take a grant, and whether the provider each needs is loaded.
+_GRANTED = {IMAGE_TOOL: (generate_image, lambda: _image_provider() is not None),
+            SEARCH_TOOL: (web_search, lambda: _search_provider() is not None)}
+
+
 def _handler(tool):
-    run = generate_image if tool == IMAGE_TOOL else lambda args, session_id: forward(tool, args, session_id)
+    run = _GRANTED[tool][0] if tool in _GRANTED else lambda args, session_id: forward(tool, args, session_id)
 
     # Hermes passes only the keyword arguments a handler declares: here, the turn id.
     def handle(args, session_id=None):
@@ -128,6 +178,6 @@ def _handler(tool):
 
 def register(ctx):
     for schema in SCHEMAS:
-        extra = {"check_fn": lambda: _image_provider() is not None} if schema["name"] == IMAGE_TOOL else {}
+        extra = {"check_fn": _GRANTED[schema["name"]][1]} if schema["name"] in _GRANTED else {}
         ctx.register_tool(name=schema["name"], toolset=TOOLSET, schema=schema, handler=_handler(schema["name"]),
                           description=schema["description"], **extra)

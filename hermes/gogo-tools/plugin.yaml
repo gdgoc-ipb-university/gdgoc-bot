@@ -1,6 +1,6 @@
 name: gogo-tools
-version: "1.1.0"
-description: Declares Gogo's tools and forwards each call to gdgoc-bot over loopback (ADR 0032); generate_image goes through gogo-image (ADR 0033).
+version: "1.2.0"
+description: Declares Gogo's tools and forwards each call to gdgoc-bot over loopback (ADR 0032); generate_image goes through gogo-image (ADR 0033), web_search through gogo-search (ADR 0034).
 # Built and tested against Hermes Agent 1.0.4 (commit 3158e0779add50282a6fa69e16e4eb2a26a9a623).
 requires_hermes: "==1.0.4"
 requires_env:
@@ -18,3 +18,4 @@ provides_tools:
   - read_site
   - search_memory
   - generate_image
+  - web_search

@@ -264,7 +264,7 @@ export const WEB_SEARCH_TOOL: ToolSpec = {
  * `node scripts/gogo-tools-schemas.ts` writes the file, and a test fails when it differs.
  */
 export function gogoToolSchemas(): { name: string; description: string; parameters: InputSchema }[] {
-  return [...TOOL_SPECS, IMAGE_TOOL].map(({ name, description, input_schema }) => ({ name, description, parameters: input_schema }));
+  return [...TOOL_SPECS, IMAGE_TOOL, WEB_SEARCH_TOOL].map(({ name, description, input_schema }) => ({ name, description, parameters: input_schema }));
 }
 
 /** What a tool call gives back to the model; `end` ends the turn after this round. */
