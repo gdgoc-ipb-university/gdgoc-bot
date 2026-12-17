@@ -212,6 +212,34 @@ export const WEB_SUMMARY = "mencari di internet dan membaca halaman web, untuk o
 /** Every tool, in the order they're sent: the same on every answer and digest, whatever a turn may use. */
 export const TOOL_SPECS: readonly ToolSpec[] = [SEND_TOOL, REACT_TOOL, FINISH_TOOL, NOTE_TOOL, MEMORY_TOOL, READ_TOOL, THREAD_TOOL, SITE_TOOL, SEARCH_TOOL];
 
+/** The shapes `generate_image` makes, as the `gogo-image` plugin sizes them (#251). */
+export const IMAGE_ASPECTS = ["square", "landscape", "portrait"] as const;
+export type ImageAspect = (typeof IMAGE_ASPECTS)[number];
+/** The longest prompt `generate_image` takes. */
+export const IMAGE_PROMPT_LIMIT = 1_000;
+
+/**
+ * One picture made with GPT Image through Hermes on the Codex plan (#251, ADR 0033), posted as a
+ * reply to the message being answered. Not in `TOOL_SPECS`: only Hermes's `gogo-tools` plugin
+ * declares it, only while `gogo-image` is loaded, and only the loopback bridge runs it.
+ */
+export const IMAGE_TOOL: ToolSpec = {
+  name: "generate_image",
+  description:
+    "Buat satu gambar dengan GPT Image dan kirim langsung sebagai balasan pesan yang kamu jawab. Hanya kalau penanya meminta gambar. Panggil sendirian dan tunggu hasilnya, baru send_message atau finish_turn. Paling banyak satu gambar per pesan.",
+  input_schema: {
+    type: "object",
+    properties: {
+      prompt: { type: "string", description: "Deskripsi gambar dalam bahasa Inggris yang jelas dan lengkap, paling panjang 1.000 karakter." },
+      aspect: { type: "string", enum: [...IMAGE_ASPECTS], description: "Bentuk gambar: square, landscape, atau portrait. Kosongkan untuk square." },
+      use_image: { type: "boolean", description: "true untuk mengubah gambar yang dilampirkan penanya di pesannya sendiri. Kosongkan untuk gambar baru." },
+    },
+    required: ["prompt"],
+    additionalProperties: false,
+  },
+  summary: "membuat satu gambar dengan GPT Image dari permintaan, paling banyak 10 per orang per hari",
+};
+
 /**
  * The tools as the `gogo-tools` Hermes plugin declares them (#235), in `hermes/gogo-tools/tools.json`:
  * `node scripts/gogo-tools-schemas.ts` writes the file, and a test fails when it differs.
@@ -253,6 +281,53 @@ export interface TurnActions {
   site?(input: SiteInput, signal: AbortSignal): Promise<ToolResult>;
   /** Searches the community memory on the site (#159); unset where the turn has no site to search. */
   search?(input: SearchInput, signal: AbortSignal): Promise<ToolResult>;
+  /** Images through Hermes (#251); unset where the turn may not make one. Only the loopback bridge uses it. */
+  image?: ImageActions;
+}
+
+export interface GenerateImageInput {
+  prompt: string;
+  aspect: ImageAspect;
+  /** Edit the asker's own attached image rather than make a new one. */
+  useImage: boolean;
+}
+
+/** `generate_image`'s input, or why it's malformed. */
+export function generateImageInput(input: unknown): GenerateImageInput | string {
+  if (!isRecord(input)) return "input harus objek";
+  const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+  if (!prompt) return "prompt harus teks";
+  if (prompt.length > IMAGE_PROMPT_LIMIT) return `prompt paling panjang ${IMAGE_PROMPT_LIMIT} karakter`;
+  const aspect = input.aspect === undefined || input.aspect === "" ? "square" : IMAGE_ASPECTS.find((each) => each === input.aspect);
+  if (!aspect) return `aspect harus salah satu dari ${IMAGE_ASPECTS.join(", ")}`;
+  if (input.use_image !== undefined && typeof input.use_image !== "boolean") return "use_image harus true atau false";
+  return { prompt, aspect, useImage: input.use_image === true };
+}
+
+/** How making an image ended, as `gogo-image` says (ADR 0033): the first three reached OpenAI and count. */
+export const IMAGE_OUTCOMES = ["image", "refused", "failed", "signin", "not_sent"] as const;
+export type ImageOutcome = (typeof IMAGE_OUTCOMES)[number];
+
+/** An image reserved for the turn: what to make it from, and how it ended once Hermes says. */
+export interface ImageGrant {
+  prompt: string;
+  aspect: ImageAspect;
+  /** The asker's own image as a `data:` URL, to edit. */
+  reference: string | undefined;
+  settle(outcome: ImageOutcome): void;
+}
+
+export interface MadeImage {
+  data: Buffer;
+  mediaType: "image/png" | "image/jpeg" | "image/webp";
+}
+
+/** What `generate_image` may do in the chat (#251): reserve an image within the caps, and post the one made. */
+export interface ImageActions {
+  /** An image counted for the asker, or a refusal for the model. */
+  reserve(input: GenerateImageInput): Promise<ImageGrant | ToolResult>;
+  /** Posts the image as a reply to the message being answered. */
+  post(image: MadeImage, signal: AbortSignal): Promise<ToolResult>;
 }
 
 export interface SearchInput {
