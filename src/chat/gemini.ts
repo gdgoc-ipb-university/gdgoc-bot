@@ -1,5 +1,6 @@
 import type { ThinkingLevel } from "../config.ts";
 import type { MemoryEdit } from "./facts.ts";
+import type { FallbackReason } from "./hermes.ts";
 import type { ModelRequest } from "./prompt.ts";
 import type { TurnActions } from "./tools.ts";
 
@@ -31,6 +32,8 @@ export interface AnswerOptions {
    * before the round's tool calls run, so a message citing them in the same round keeps them.
    */
   cite?: (links: readonly string[]) => void;
+  /** Who and where the turn answers, for the capability Hermes's tool calls are checked against (#234); unset for a digest. */
+  scope?: { asker: string; channel: string };
 }
 
 /** What a turn did on the web (#157). Never logged: only its counts are. */
@@ -66,6 +69,8 @@ export interface ModelAnswer {
   finished?: boolean;
   /** What it searched and read on the web, when it did (#157). */
   web?: WebUse;
+  /** With Hermes, why ExosAI answered instead (#236); unset when Hermes did. */
+  fallback?: FallbackReason;
 }
 
 export const GEMINI_API = "https://generativelanguage.googleapis.com/v1beta";
