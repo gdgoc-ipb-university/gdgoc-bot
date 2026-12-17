@@ -41,6 +41,7 @@ Risks Aldio accepted on 17 December 2026, recorded here rather than argued again
 - **The 18+ rule.** Google requires users to be 18 or older and forbids services "likely to be accessed by individuals under the age of 18". The server has participants aged 13 to 17 ([0028](0028-chat-on-the-chatgpt-plan.md)).
 - **Lifetime.** The pilot ends 9 January 2027 and may change before then. The sign-in must be renewed every 7 days by hand on Mitya. Gogo Private and production share one monthly pool, and larger models spend it faster. Each of these ends in ExosAI answering, not in silence.
 - **Retention.** Hermes keeps each turn's final reply for 7 days, and its prompt, tool schemas and runtime block (host OS, home and working directories) go to Google with every request; the production profile uses neutral directories (#237).
+- **Images.** Decided by Aldio on 17 December 2026: Hermes keeps each member image in its cache and names the image's path to the model, so the image cache is purged hourly together with the `state.db` compaction, production Hermes runs from a neutral home path such as `/srv/gogo-hermes`, and /privasi says images are kept at most an hour (#239).
 
 And otherwise:
 
