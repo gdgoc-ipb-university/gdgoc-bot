@@ -7,3 +7,5 @@
 node_modules/
 dist/
 coverage/
+# The gogo-tools plugin's tests (hermes/).
+__pycache__/

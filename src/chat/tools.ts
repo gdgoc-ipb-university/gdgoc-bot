@@ -212,6 +212,14 @@ export const WEB_SUMMARY = "mencari di internet dan membaca halaman web, untuk o
 /** Every tool, in the order they're sent: the same on every answer and digest, whatever a turn may use. */
 export const TOOL_SPECS: readonly ToolSpec[] = [SEND_TOOL, REACT_TOOL, FINISH_TOOL, NOTE_TOOL, MEMORY_TOOL, READ_TOOL, THREAD_TOOL, SITE_TOOL, SEARCH_TOOL];
 
+/**
+ * The tools as the `gogo-tools` Hermes plugin declares them (#235), in `hermes/gogo-tools/tools.json`:
+ * `node scripts/gogo-tools-schemas.ts` writes the file, and a test fails when it differs.
+ */
+export function gogoToolSchemas(): { name: string; description: string; parameters: InputSchema }[] {
+  return TOOL_SPECS.map(({ name, description, input_schema }) => ({ name, description, parameters: input_schema }));
+}
+
 /** What a tool call gives back to the model; `end` ends the turn after this round. */
 export interface ToolResult {
   content: string;
