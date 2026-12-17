@@ -24,7 +24,8 @@ PROVIDER_ID = "gogo-image"
 MODEL = "gpt-image-2"
 SIZES = {"square": "1024x1024", "landscape": "1536x1024", "portrait": "1024x1536"}
 QUALITIES = ("low", "medium", "high")
-DEFAULT_QUALITY = "medium"
+# Production's tier: on the seat, low took 24.6 s and medium 83 s, past TIMEOUT_SECONDS (#248).
+DEFAULT_QUALITY = "low"
 # Within the bot's 90 s turn; Hermes's bundled backend waits up to 300 s.
 TIMEOUT_SECONDS = 75
 # The edit endpoint's own cap on an input image, as in Hermes's bundled backend.
@@ -50,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 
 def quality():
-    """``GOGO_IMAGE_QUALITY`` when it names a tier, else medium."""
+    """``GOGO_IMAGE_QUALITY`` when it names a tier, else low."""
     value = os.environ.get("GOGO_IMAGE_QUALITY", "").strip().lower()
     return value if value in QUALITIES else DEFAULT_QUALITY
 

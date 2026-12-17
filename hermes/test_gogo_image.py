@@ -160,7 +160,7 @@ class GogoImageTests(unittest.TestCase):
         [request] = FakeCodex.seen
         self.assertEqual(request["method"], "POST")
         self.assertEqual(request["path"], "/backend-api/codex/images/generations")
-        self.assertEqual(request["body"], {"prompt": PROMPT, "model": "gpt-image-2", "n": 1, "quality": "medium",
+        self.assertEqual(request["body"], {"prompt": PROMPT, "model": "gpt-image-2", "n": 1, "quality": "low",
                                            "size": "1024x1024", "background": "opaque"})
         headers = {key.lower(): value for key, value in request["headers"].items()}
         self.assertEqual(headers["authorization"], f"Bearer {TOKEN}")
@@ -186,8 +186,8 @@ class GogoImageTests(unittest.TestCase):
             self.make(aspect=aspect)
             self.assertEqual(FakeCodex.seen[-1]["body"]["size"], size, aspect)
 
-    def test_the_quality_comes_from_the_environment_and_anything_else_is_medium(self):
-        for value, sent in [("low", "low"), ("high", "high"), ("medium", "medium"), ("ultra", "medium"), ("", "medium")]:
+    def test_the_quality_comes_from_the_environment_and_anything_else_is_low(self):
+        for value, sent in [("low", "low"), ("high", "high"), ("medium", "medium"), ("ultra", "low"), ("", "low")]:
             with mock.patch.dict(os.environ, {"GOGO_IMAGE_QUALITY": value}):
                 self.make()
             self.assertEqual(FakeCodex.seen[-1]["body"]["quality"], sent, value)
@@ -197,7 +197,7 @@ class GogoImageTests(unittest.TestCase):
         self.assertTrue(result["ok"])
         [request] = FakeCodex.seen
         self.assertEqual(request["path"], "/backend-api/codex/images/edits")
-        self.assertEqual(request["body"], {"prompt": PROMPT, "model": "gpt-image-2", "n": 1, "quality": "medium",
+        self.assertEqual(request["body"], {"prompt": PROMPT, "model": "gpt-image-2", "n": 1, "quality": "low",
                                            "size": "1024x1024", "background": "opaque",
                                            "images": [{"image_url": REFERENCE}]})
 
