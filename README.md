@@ -258,6 +258,7 @@ With Hermes and `CHAT_IMAGE_DAILY_LIMIT` above 0, Gogo can also make a picture w
 - **Limits.** One image per turn, 10 per member and `CHAT_IMAGE_DAILY_LIMIT` for the server per WIB day. An image counts once its request has gone to OpenAI.
 - **What it won't make.** Requests the chat would refuse in words: sexual, violent or otherwise unsuitable for the server's high-school members, recognisable real people, or fake logos, certificates and documents.
 - **Edits.** An edit starts only from an image the asker attached to their own message.
+- **Posters.** GPT Image makes up details such as dates, team sizes or a Register button. When the image is a poster, flyer or announcement, Gogo says it's an illustration, not official information, and points to the site or the staff's announcements for dates and details.
 - **When it doesn't happen.** Never when the bot joins in unasked, on a turn ExosAI answers, or on another provider.
 - **What is logged.** The outcome only, never the prompt.
 
