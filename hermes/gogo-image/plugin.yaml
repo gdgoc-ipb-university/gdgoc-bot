@@ -1,0 +1,8 @@
+name: gogo-image
+version: "1.0.0"
+description: Makes one gpt-image-2 image through Codex's Images endpoint with Hermes's own Codex sign-in, in memory only (ADR 0033).
+# Built and tested against Hermes Agent 1.0.4 (commit 3158e0779add50282a6fa69e16e4eb2a26a9a623).
+kind: backend
+requires_hermes: "==1.0.4"
+optional_env:
+  - GOGO_IMAGE_QUALITY
