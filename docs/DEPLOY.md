@@ -293,7 +293,7 @@ The bot's environment file holds `HERMES_API_KEY`, `HERMES_BRIDGE_SECRET` and `E
 3. Set `CHAT_PROVIDER=hermes` in `~/credentials/gdgoc-bot/env`, keeping the ExosAI lines, and `systemctl --user restart gdgoc-bot`.
 4. `journalctl --user -u gdgoc-bot -o cat | grep 'chat on'` shows `"provider":"hermes"` with Hermes's address and the bridge port. If the log says `could not listen for hermes's tool calls, so the chat is off`, something else holds port 3111. Ask Gogo something in `#bot-testing`: `/status` shows whether Hermes or ExosAI answered, and why ExosAI did.
 
-**Rolling back.** Set `CHAT_PROVIDER=exosai` in the environment file and `systemctl --user restart gdgoc-bot`. Hermes can keep running; nothing calls it. To stop it too: `sudo systemctl stop gogo-hermes-prod`.
+**Rolling back.** Set `CHAT_PROVIDER=exosai` in the environment file, remove `CHAT_IMAGE_DAILY_LIMIT` if it is set (with another provider it is a configuration error, and the bot exits with 78), and `systemctl --user restart gdgoc-bot`. Hermes can keep running; nothing calls it. To stop it too: `sudo systemctl stop gogo-hermes-prod`.
 
 **When ExosAI answers instead.** The log says `hermes did not answer, so exosai answers` with a `reason`:
 - `busy`: Hermes was already running its 4 turns.
@@ -320,7 +320,31 @@ After `signin`, `quota` or `rejected`, turns go straight to ExosAI for 5 minutes
 
 **The pilot ends on 9 January 2027.** Google may change it before then. After it ends, every turn falls back to ExosAI and the sign-in alert posts once. Unless Google extends the pilot, roll back to `exosai` then.
 
-**Plugin updates.** The profile runs `gogo-tools` as of `main` at `29fbf10`. A release that changes `hermes/gogo-tools/` needs the folder copied to `/srv/gogo-hermes/plugins/gogo-tools/` as `gogo-hermes-prod`, then `sudo systemctl restart gogo-hermes-prod`. `plugin.yaml` refuses any Hermes release other than 1.0.4 ([`hermes/gogo-tools`](../hermes/gogo-tools/README.md)).
+**Images through the Codex seat.** With `CHAT_IMAGE_DAILY_LIMIT` above 0, Gogo makes a picture when a member asks, with GPT Image through Hermes's Codex sign-in ([ADR 0033](decisions/0033-image-generation-through-hermes-on-the-codex-plan.md), #247). The bot's `generate_image` checks the caps (10 per member and `CHAT_IMAGE_DAILY_LIMIT` for the server, per WIB day) and posts the image; Hermes's `gogo-image` plugin only makes it. The sign-in is the `openai-codex` credential added in #252 with `hermes auth add openai-codex`. Never use `hermes login` or `hermes setup` for Codex on this profile: they also move `model.provider`, and with it the chat, to Codex. Hermes refreshes the token by itself.
+
+| Where | Setting |
+| --- | --- |
+| The bot's environment file | `CHAT_IMAGE_DAILY_LIMIT=40`: the server's images per WIB day. 0 or unset keeps images off |
+| `/srv/gogo-hermes/.env` | `GOGO_IMAGE_QUALITY=low`. Low took 24.6 s on the seat; medium took 83 s, past `gogo-image`'s 75 s limit (#248). Low is also the plugin's default |
+| `/srv/gogo-hermes/.env`, already there | `GOGO_BRIDGE_SECRET`, and `GOGO_BRIDGE_URL` only if the bridge port differs |
+
+Switching images on, after the release that has them. Run each `<hermes>` command as `gogo-hermes-prod` with `HERMES_HOME=/srv/gogo-hermes`, as above:
+
+1. Copy the release's `hermes/gogo-image/` to `/srv/gogo-hermes/plugins/image_gen/gogo-image/` and its `hermes/gogo-tools/` to `/srv/gogo-hermes/plugins/gogo-tools/`, as `gogo-hermes-prod`. That `gogo-tools` declares `generate_image`, and offers it to the model only while `gogo-image` is loaded.
+2. `<hermes> plugins enable image_gen/gogo-image`, and add `GOGO_IMAGE_QUALITY=low` to `/srv/gogo-hermes/.env`.
+3. Keep Hermes's own `image_generate` tool off. It would make images without the bot's caps and leave copies in Hermes's cache and `state.db`. Keep the toolsets at `[gogo-tools, no_mcp]`, leave `image_gen.provider` unset in `config.yaml`, and don't set `FAL_KEY`. `<hermes> tools list --platform api_server` shows `image_gen` disabled.
+4. `sudo systemctl restart gogo-hermes-prod`. `<hermes> plugins list` shows `gogo-image` and `gogo-tools` enabled, and `<hermes> auth status openai-codex` shows the sign-in.
+5. Add `CHAT_IMAGE_DAILY_LIMIT=40` to `~/credentials/gdgoc-bot/env` and `systemctl --user restart gdgoc-bot`. `/status` shows `Gambar · 0/40 dibuat hari ini`. Ask Gogo for a picture in `#bot-testing`. The log says `chat made an image` with the `outcome`, and never the prompt.
+
+What the log says:
+- `chat made an image` with `outcome`: `image` when it was posted; `refused` when OpenAI's safety system refused it; `failed` when it timed out or failed upstream; `signin` (with `hermes has no usable codex sign-in for images`) when Hermes has no usable Codex sign-in; `not_sent` when nothing went out. Only `signin` and `not_sent` don't count against the caps.
+- `chat refused an image` with `cap`: `member` or `server`, when a cap was reached.
+
+**Signing in to Codex again**, after `signin`: as above, `<hermes> auth add openai-codex`. It uses a device code and needs no port or tunnel. Open the address it prints on any device signed in to the seat, and enter the code within 15 minutes. Signing in to the same account twice revokes the older token, so first remove the old credential with `<hermes> auth list openai-codex` and `<hermes> auth remove openai-codex <id>`.
+
+**Switching images off.** Remove `CHAT_IMAGE_DAILY_LIMIT` from the bot's environment file (or set it to 0) and `systemctl --user restart gdgoc-bot`: the bridge refuses `generate_image`, and no image is made. To stop offering the tool to the model as well, `<hermes> plugins disable image_gen/gogo-image` and `sudo systemctl restart gogo-hermes-prod`.
+
+**Plugin updates.** The profile runs `gogo-tools` as of `main` at `29fbf10`, and `gogo-image` from the release that switches images on. A release that changes `hermes/gogo-tools/` or `hermes/gogo-image/` needs that folder copied to `/srv/gogo-hermes/plugins/gogo-tools/` or `/srv/gogo-hermes/plugins/image_gen/gogo-image/` as `gogo-hermes-prod`, then `sudo systemctl restart gogo-hermes-prod`. Both `plugin.yaml` files refuse any Hermes release other than 1.0.4 ([`hermes/gogo-tools`](../hermes/gogo-tools/README.md), [`hermes/gogo-image`](../hermes/gogo-image/README.md)).
 
 ## Moving to another host
 

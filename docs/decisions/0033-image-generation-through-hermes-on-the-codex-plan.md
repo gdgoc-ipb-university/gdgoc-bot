@@ -51,6 +51,7 @@ Risks Aldio accepted on 17 December 2026, recorded here rather than argued again
 
 And otherwise:
 
-- **Time.** Unmeasured until the sign-in. Hermes estimates about 40 s per image at medium quality, against a 90 s turn. A granted image counts as the turn acting, so Hermes's 45 s fallback to ExosAI doesn't answer over it. If medium turns out too slow, `GOGO_IMAGE_QUALITY` on the Hermes profile switches to low.
+- **Time.** Measured on the seat on 17 December 2026 (#248): 24.6 s at low quality and 83 s at medium, against a 90 s turn and the plugin's 75 s limit. Production runs at low (`GOGO_IMAGE_QUALITY=low`, also the plugin's default). A granted image counts as the turn acting, so Hermes's 45 s fallback to ExosAI doesn't answer over it.
+- **Made-up details.** GPT Image invents dates, team sizes and buttons on posters. When an image is a poster, flyer or announcement, Gogo says it's an illustration, not official information, and points to the site or the staff's announcements.
 - **Two engines.** A turn ExosAI answers (the fallback in [0032](0032-model-call-through-hermes-on-the-ultra-plan.md)) can't make images. Neither can the other chat providers.
 - **Not in this decision.** Editing members' images beyond one reference image, video, and images for Gogo Private.
