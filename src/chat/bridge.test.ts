@@ -356,4 +356,11 @@ describe("the Hermes bridge's images (#251)", () => {
     expect(posted).toEqual([]);
     expect((await post({ session_id: turn.id, grant: grant.id, outcome: "maybe" }, { path: IMAGE_PATH })).status).toBe(400);
   });
+
+  it("refuses an image without the secret before reading it", async () => {
+    await start();
+    const big = { session_id: "gogo-turn-x", grant: "g", outcome: "image", image: "A".repeat(1_000_000), mime: "image/png" };
+    expect(await post(big, { path: IMAGE_PATH, secret: "wrong-secret-of-at-least-32-characters" })).toEqual({ status: 401, json: { error: "unauthorized" } });
+    expect((await post(big, { path: IMAGE_PATH, secret: null })).status).toBe(401);
+  });
 });

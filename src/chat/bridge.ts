@@ -277,6 +277,12 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
       return send(response, 405, { error: "method_not_allowed" });
     }
     if (!/^application\/json\b/i.test(request.headers["content-type"] ?? "")) return send(response, 415, { error: "unsupported_media_type" });
+    // An image's body is large: nobody without the secret gets to make the bot hold one.
+    if (path === IMAGE_PATH && !authorized(request.headers.authorization)) {
+      send(response, ...refuse("unauthorized"));
+      request.resume();
+      return;
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     request.on("data", (chunk: Buffer) => {
