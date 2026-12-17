@@ -17,6 +17,7 @@ import { ROAST_OPT_OUT_MS, roastWish } from "./roast.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { FallbackReason } from "./hermes.ts";
+import { createImageActions, createImageCaps } from "./images.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
 import { nameSpeakers } from "./names.ts";
@@ -24,7 +25,7 @@ import { FACT_RETENTION_MS, applyEdit, namesIn, ruleFor, usedFacts, type Applied
 import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, memoryResult, readResult, siteResult, type Deciding, type LeagueRead, type Said, type SiteData } from "./prompt.ts";
 import { INCOMPLETE_CODE, WITHHELD, allowedLinks, citedKey, cleanAnswer, normalize } from "./reply.ts";
 import { linksIn } from "./knowledge.ts";
-import { DELIVERY_TEXT, createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
+import { DELIVERY_TEXT, IMAGE_MARK, createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
 import { LEAGUE_SLUGS, READ_LIMIT, THREAD_NAME_LIMIT, type LeagueTrack, type ReadInput, type SearchInput, type SiteInput, type ThreadInput, type ToolResult } from "./tools.ts";
 import { createChannelLocks } from "./locks.ts";
 
@@ -106,6 +107,8 @@ export interface ChatReport extends ChatStatus {
   lastModel: string | undefined;
   /** With Hermes, why ExosAI gave the last answer instead (#236); unset when Hermes did. */
   lastFallback?: FallbackReason | undefined;
+  /** With images on (#251): the server's images today, and its daily cap. */
+  images?: { made: number; limit: number } | undefined;
 }
 
 /**
@@ -250,6 +253,9 @@ export function createChat(options: ChatOptions) {
   const homeOf = (conversation: string) => parents.get(conversation) ?? conversation;
   // Lively channels may be joined again after half the cooldown (#129).
   const chime = createChime(config.chimeDailyLimit ?? 0, zone, store, (channelId) => (policy.liveliness(homeOf(channelId), now()) === "lively" ? CHIME_COOLDOWN_MS / 2 : CHIME_COOLDOWN_MS));
+  /** Images through Hermes (#251, ADR 0033): only with a daily cap for the server, which config allows only with Hermes. */
+  const imageDailyLimit = config.provider === "hermes" ? (config.hermes?.imageDailyLimit ?? 0) : 0;
+  const imageCaps = imageDailyLimit > 0 ? createImageCaps(store, imageDailyLimit) : undefined;
 
   /**
    * Adds to the day's counts for the website (#129), per channel (a thread's are its channel's,
@@ -625,22 +631,27 @@ export function createChat(options: ChatOptions) {
    */
   function outletOf(message: Message, place: Place): Outlet {
     const { channel } = message;
-    return {
-      async send(content, replyTo, pings = []) {
-        let posted: unknown;
-        if (place.thread) {
-          posted = await place.thread.channel.send({ content, ...pinging(pings) });
-          const id = idOf(posted);
-          keepOwn(message, id, content, undefined, place.thread.channel.id);
-          return id;
-        }
-        if (replyTo === message.id) posted = await message.reply({ content, ...pinging(pings), failIfNotExists: false });
-        else if ("send" in channel) posted = await channel.send({ content, ...pinging(pings), ...(replyTo ? { reply: { messageReference: replyTo, failIfNotExists: false } } : {}) });
-        else throw new Error("the channel takes no messages");
+    /** Posts a message or an image (#251) where the turn is, pinging nobody but `pings`, and keeps it as the bot's own line: `kept`. */
+    const post = async (body: { content: string } | { files: { attachment: Buffer; name: string }[] }, pings: readonly string[], kept: string, replyTo: string | undefined) => {
+      const payload = { ...body, ...pinging(pings) };
+      let posted: unknown;
+      if (place.thread) {
+        posted = await place.thread.channel.send(payload);
         const id = idOf(posted);
-        keepOwn(message, id, content, replyTo);
+        keepOwn(message, id, kept, undefined, place.thread.channel.id);
         return id;
-      },
+      }
+      if (replyTo === message.id) posted = await message.reply({ ...payload, failIfNotExists: false });
+      else if ("send" in channel) posted = await channel.send({ ...payload, ...(replyTo ? { reply: { messageReference: replyTo, failIfNotExists: false } } : {}) });
+      else throw new Error("the channel takes no messages");
+      const id = idOf(posted);
+      keepOwn(message, id, kept, replyTo);
+      return id;
+    };
+    return {
+      send: (content, replyTo, pings = []) => post({ content }, pings, content, replyTo),
+      // From memory: the image is never written anywhere, and nothing keeps it once posted.
+      attach: ({ data, name }, replyTo) => post({ files: [{ attachment: data, name }] }, [], IMAGE_MARK, replyTo),
       async react(messageId, emoji) {
         if (messageId === message.id) await message.react(emoji);
         else await channel.messages.react(messageId, emoji);
@@ -1025,6 +1036,8 @@ export function createChat(options: ChatOptions) {
     // one, joining in, an emoji rather than silence (#129).
     const liveliness = where === "dm" ? "normal" : policy.liveliness(homeOf(message.channelId), startedAt);
     const quiet = liveliness === "quiet";
+    // Only for someone who asked: never when joining in unasked (#251).
+    const drawing = imageCaps !== undefined && deciding !== "chime";
     const request = buildRequest({
       short: quiet,
       lively: liveliness === "lively",
@@ -1052,6 +1065,7 @@ export function createChat(options: ChatOptions) {
       creatorId,
       english: isEnglish(question),
       images,
+      drawing,
       repliedTo: repliedTo?.text,
       repliedFrom: repliedTo?.own ? named(message.author.id) : undefined,
       memory: notes ? { mode, note: where === "dm" ? kept?.note : publicNote(kept?.note), dm: where === "dm", tool: writable } : undefined,
@@ -1173,17 +1187,35 @@ export function createChat(options: ChatOptions) {
       ...(exosaiShaped(config.provider) ? { spendRound } : {}),
       scope: { asker: message.author.id, channel: message.channelId },
       remember: (edit: MemoryEdit) => remember(edit, { botId: message.client.user.id, names, asker: message.author.id, teacher, at: countedAt(message) }, burst),
-      // Only a channel or a thread has messages to read (#156); in a DM the exchanges are all there already.
-      actions:
-        where === "dm"
-          ? { ...delivery.actions, site: readSiteFor, ...search }
+      actions: {
+        ...delivery.actions,
+        site: readSiteFor,
+        ...search,
+        // Only a channel or a thread has messages to read (#156); in a DM the exchanges are all there already.
+        ...(where === "dm"
+          ? {}
           : {
-              ...delivery.actions,
-              site: readSiteFor,
-              ...search,
               read: (input: ReadInput, waits: AbortSignal) => readRecent(message, where, burst, input, waits),
               thread: (input: ThreadInput, waits: AbortSignal) => startThread(message, where, burst, deciding, place, input, waits),
-            },
+            }),
+        ...(imageCaps && drawing
+          ? {
+              image: createImageActions({
+                caps: imageCaps,
+                asker: message.author.id,
+                member,
+                // The asker's own picture in this message, the only one an edit may start from: never someone else's.
+                reference: async () => {
+                  const [own] = await fetchImages(burst.media.filter((media) => media.kind === "image").slice(0, 1), fetchImage);
+                  return own && `data:${own.mediaType};base64,${own.data}`;
+                },
+                post: (image, waits) => delivery.image(image, waits),
+                log,
+                now,
+              }),
+            }
+          : {}),
+      },
       cite: (found: readonly string[]) => found.forEach((link) => cited.add(citedKey(link))),
     };
 
@@ -1634,7 +1666,7 @@ export function createChat(options: ChatOptions) {
       return done;
     },
 
-    status: (): ChatReport => ({ ...budget.status(now()), lastModel, ...(config.provider === "hermes" ? { lastFallback } : {}) }),
+    status: (): ChatReport => ({ ...budget.status(now()), lastModel, ...(config.provider === "hermes" ? { lastFallback } : {}), ...(imageCaps ? { images: imageCaps.status(now()) } : {}) }),
 
     /** Today's use of each daily limit, for the website's activity page (#129). */
     limitsToday(): Record<string, { used: number; cap: number }> {

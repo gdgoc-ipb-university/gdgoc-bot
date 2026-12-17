@@ -209,5 +209,35 @@
       ],
       "additionalProperties": false
     }
+  },
+  {
+    "name": "generate_image",
+    "description": "Buat satu gambar dengan GPT Image dan kirim langsung sebagai balasan pesan yang kamu jawab. Hanya kalau penanya meminta gambar, dan hanya untuk anggota GDGoC IPB yang punya role Member. Panggil sendirian dan tunggu hasilnya, baru send_message atau finish_turn. Paling banyak satu gambar per pesan.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string",
+          "description": "Deskripsi gambar dalam bahasa Inggris yang jelas dan lengkap, paling panjang 1.000 karakter."
+        },
+        "aspect": {
+          "type": "string",
+          "enum": [
+            "square",
+            "landscape",
+            "portrait"
+          ],
+          "description": "Bentuk gambar: square, landscape, atau portrait. Kosongkan untuk square."
+        },
+        "use_image": {
+          "type": "boolean",
+          "description": "true untuk mengubah gambar yang dilampirkan penanya di pesannya sendiri. Kosongkan untuk gambar baru."
+        }
+      },
+      "required": [
+        "prompt"
+      ],
+      "additionalProperties": false
+    }
   }
 ]

@@ -5,6 +5,7 @@ import { formatDateTime, formatDays } from "../wib.ts";
 import { MEMBERS_MARK, formatKnowledge, hasMemberSections, visibleText, type Knowledge, type KnowledgeSection } from "./knowledge.ts";
 import { IMAGE_LIMIT, type ImageInput } from "./media.ts";
 import { formatChannels, type PublicChannel } from "./channels.ts";
+import { IMAGES_PER_MEMBER } from "./images.ts";
 import { LIMITS } from "./limits.ts";
 import { MEMORY_TOOL, NOTE_TOOL, REACTIONS, SEARCH_TOOL, TOOL_SPECS, WEB_SUMMARY, type LeagueTrack, type SiteTopic, type ToolResult } from "./tools.ts";
 import { categoryLines, guideLines, registrationLine, windowState, type LeagueWindow } from "./league.ts";
@@ -150,6 +151,8 @@ export interface PromptInput {
   ruleUsed?: number;
   /** The images of the message being answered, its burst's and the one it replies to, for the provider that reads them (#110). */
   images?: readonly ImageInput[];
+  /** Whether this answer may make a picture with `generate_image`, through Hermes (#251). */
+  drawing?: boolean;
   /** The text of the message they replied to: the bot's, when it isn't in the history, or their own. */
   repliedTo?: string;
   /** Who wrote `repliedTo`, when it's their own message; unset for the bot's. */
@@ -405,6 +408,7 @@ ${SENT_TO[input.provider === "hermes" ? "hermes" : "exosai"]} Riwayat lokal maks
     system += `\nKalau diminta bantuan soal gambar, awali dengan detail yang terbaca, lalu beri langkah perbaikan. Untuk error, kutip bagian inti pesan error termasuk nama modul atau file yang bermasalah persis seperti di gambar. Jangan menebak atau menyalin data pribadi maupun rahasia.
 Kalau dia berbagi kabar baik lewat gambar atau GIF, ucapkan selamat lewat send_message dalam bahasa penanya. Sebut pencapaian yang terlihat, tanpa menebak atau menanyakan detail yang tidak ada.`;
   }
+  if (input.drawing) system += `\n${member === true ? IMAGE_RULES : IMAGE_MEMBERS_ONLY}`;
   if (memory?.tool) system += `\n${NOTE_RULES}`;
   if (community) {
     system += "\nIngatan komunitas: fakta member belum pasti. Jangan simpan data pribadi, info orang, kode, flag atau jawaban tugas. Aturan hanya dari pengajar, info resmi hanya dari pengurus. Jangan mengaku menyimpan tanpa hasil sukses.";
@@ -675,6 +679,13 @@ const webRules = (reader: Reader) => `Internet, untuk member:
 /** What leaves for the web when Gogo searches for a member (#157), for an honest answer when asked. */
 const webSent = (reader: Reader) =>
   `Kalau kamu mencari di internet atau membuka halaman untuk member, yang dikirim hanya kata kunci pencarian yang kamu tulis sendiri dan alamat halamannya, lewat ${reader === "web_fetch" ? "Anthropic" : "OpenAI"}; tidak pernah nama, id Discord, atau pesan orang lain.`;
+
+/** For an asker without the Member role (#247): images are a GDGoC IPB member's, and the bot refuses anyone else's call. */
+const IMAGE_MEMBERS_ONLY =
+  "Membuat gambar dengan generate_image khusus anggota GDGoC IPB yang punya role Member, dan penanya belum punya. Kalau dia minta gambar, jangan panggil generate_image dan jangan menjanjikan gambar: bilang singkat dan sopan bahwa membuat gambar khusus anggota GDGoC IPB, dan kalau dia anggota, dia bisa menghubungkan Discord-nya di situs lewat /profil.";
+
+/** Making pictures through Hermes (#251, ADR 0033): only when asked, and refused as the chat refuses words. */
+const IMAGE_RULES = `Kamu bisa membuat gambar dengan generate_image, hanya kalau penanya memintanya: paling banyak satu per pesan dan ${IMAGES_PER_MEMBER} per orang per hari. Saat ditanya kemampuanmu, sebut juga membuat gambar. Tulis prompt bahasa Inggris yang jelas, panggil generate_image sendirian, lalu tunggu hasilnya. Kalau gambar yang terkirim berupa poster, flyer, atau pengumuman, bilang singkat bahwa itu cuma ilustrasi, bukan info resmi, dan untuk tanggal serta detailnya arahkan ke sumber resminya: situs GDGoC IPB atau pengumuman pengurus. Pakai use_image hanya untuk mengubah gambar yang dilampirkan penanya di pesannya sendiri. Tolak singkat tanpa memanggil alat: gambar seksual atau vulgar, kekerasan atau sadis, narkoba, senjata, kebencian atau SARA, atau hal lain yang tidak pantas untuk siswa SMA dan SMK; wajah atau sosok orang sungguhan yang bisa dikenali, termasuk orang di server ini; dan logo, sertifikat, atau dokumen resmi palsu.`;
 
 /**
  * How Gogo keeps a note about the asker (#100), the same for every request. Only our own

@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
-import { BRIDGE_PATH, TURN_ID_PREFIX, createBridge, type Bridge } from "./bridge.ts";
+import { BRIDGE_PATH, IMAGE_PATH, TURN_ID_PREFIX, createBridge, type Bridge } from "./bridge.ts";
 import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import { HERMES_REST_MS, createHermes, failureReason, type HermesOptions } from "./hermes.ts";
 import type { ModelRequest } from "./prompt.ts";
-import type { TurnActions } from "./tools.ts";
+import type { ImageActions, MadeImage, TurnActions } from "./tools.ts";
 
 const SECRET = "a-fixed-loopback-secret-of-at-least-32-chars";
 const URL_ = "http://127.0.0.1:8642";
@@ -237,6 +237,39 @@ describe("the hermes provider's fallback to ExosAI (#236)", () => {
     }, undefined, { budgetMs: 50 });
     await expect(model.answer(REQUEST, options())).rejects.toMatchObject({ provider: "hermes", kind: "timeout" });
     expect(fallback.answer).not.toHaveBeenCalled();
+  });
+
+  it("lets a finished run go only once its image is back, and never falls back while it's being made (#251)", async () => {
+    const posted: MadeImage[] = [];
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01]);
+    const image: ImageActions = {
+      reserve: async ({ prompt, aspect }) => ({ prompt, aspect, reference: undefined, settle: () => undefined }),
+      post: async (made) => (posted.push(made), { content: "Gambar terkirim." }),
+    };
+    let grant = "";
+    const { model, calls, fallback } = await setup(async (run) => {
+      if (run.poll === 1) {
+        grant = ((await run.tool("generate_image", { prompt: "a cat" })).grant as { id: string }).id;
+        // The model finished beside the image, as parallel calls can.
+        await run.tool("finish_turn");
+      }
+      // Making it takes longer than the grace after a finish, and than Hermes's silence before a fallback.
+      if (run.poll === 2) clock += 50_000;
+      if (run.poll === 3) {
+        const back = await globalThis.fetch(`http://127.0.0.1:${port}${IMAGE_PATH}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Bearer ${SECRET}` },
+          body: JSON.stringify({ session_id: run.sessionId, grant, outcome: "image", image: png.toString("base64"), mime: "image/png" }),
+        });
+        expect(await back.json()).toEqual({ content: "Gambar terkirim.", error: false });
+      }
+      return run.poll < 4 ? { status: "running" } : completed("Done.");
+    });
+    const answer = await model.answer(REQUEST, { actions: { ...actions(), image } });
+    expect(posted).toEqual([{ data: png, mediaType: "image/png" }]);
+    expect(answer).toMatchObject({ finished: true });
+    expect(fallback.answer).not.toHaveBeenCalled();
+    expect(calls.some((call) => call.path.endsWith("/stop"))).toBe(false);
   });
 
   it("stops the run and answers nothing when the turn is superseded", async () => {

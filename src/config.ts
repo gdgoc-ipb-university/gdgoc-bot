@@ -138,6 +138,11 @@ export interface HermesConfig {
   bridgeSecret: string;
   /** `EXOSAI_API_KEY`: ExosAI answers when Hermes can't. */
   fallbackKey: string;
+  /**
+   * `CHAT_IMAGE_DAILY_LIMIT` (#251, ADR 0033): images the whole server may have made per WIB day
+   * through Hermes's `gogo-image` plugin. 0, the default, keeps image generation off.
+   */
+  imageDailyLimit: number;
 }
 
 export const DEFAULT_HERMES_API_URL = "http://127.0.0.1:8642";
@@ -445,6 +450,11 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   if (!Number.isInteger(chimeDailyLimit) || chimeDailyLimit < 0 || chimeDailyLimit > 1_000) {
     problems.push("CHAT_CHIME_DAILY_LIMIT is not a whole number from 0 to 1000");
   }
+  const imageLimit = optional("CHAT_IMAGE_DAILY_LIMIT");
+  const imageDailyLimit = imageLimit !== undefined ? Number(imageLimit) : 0;
+  if (!Number.isInteger(imageDailyLimit) || imageDailyLimit < 0 || imageDailyLimit > 1_000) {
+    problems.push("CHAT_IMAGE_DAILY_LIMIT is not a whole number from 0 to 1000");
+  } else if (imageDailyLimit > 0 && provider !== "hermes") problems.push("CHAT_IMAGE_DAILY_LIMIT is set without CHAT_PROVIDER=hermes, which makes the images");
   const memoryLogChannelId = snowflake("MEMORY_LOG_CHANNEL_ID", optional("MEMORY_LOG_CHANNEL_ID"));
   const chatWanted = chatChannelIds.length > 0 || dmSwitch === "true";
   // ChatGPT has no key: it signs in, and its model is what it can't answer without.
@@ -503,7 +513,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             chimeDailyLimit,
             memoryLogChannelId,
             ...(provider === "hermes" && hermesOrigin && bridgeSecret && exosaiApiKey
-              ? { hermes: { url: hermesOrigin.origin, bridgePort, bridgeSecret, fallbackKey: exosaiApiKey } }
+              ? { hermes: { url: hermesOrigin.origin, bridgePort, bridgeSecret, fallbackKey: exosaiApiKey, imageDailyLimit } }
               : {}),
           }
         : undefined,

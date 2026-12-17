@@ -89,6 +89,12 @@ describe("statusEmbed", () => {
     expect(values(BUSY)?.[1]).not.toContain("Dijawab terakhir");
   });
 
+  it("counts today's images against the server's cap, only while images are on (#251)", () => {
+    const withImages = values({ ...BUSY, chat: { ...BUSY.chat!, provider: "hermes", lastModel: "gemini-4-neon", images: { made: 3, limit: 40 } } })?.[1]?.split("\n");
+    expect(withImages?.at(-1)).toBe("Gambar · 3/40 dibuat hari ini");
+    expect(values({ ...BUSY, chat: { ...BUSY.chat!, provider: "hermes" } })?.[1]).not.toContain("Gambar");
+  });
+
   it("counts the pauses past ten rather than list them", () => {
     const pauses = Array.from({ length: 13 }, (_, i) => ({ scope: `3000000000000000${String(10 + i)}`, pausedBy: STAFF, pausedAt: AT }));
     const lines = values({ ...QUIET, pauses })?.[3]?.split("\n");

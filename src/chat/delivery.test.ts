@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DELIVERY_TEXT, READING_MS, REACTIONS_PER_TURN, SENDS_PER_TURN, TYPING_MS, createDelivery, sleep, stripMarkers, type DeliveryOptions, type Outlet } from "./delivery.ts";
+import { DELIVERY_TEXT, IMAGE_MARK, READING_MS, REACTIONS_PER_TURN, SENDS_PER_TURN, TYPING_MS, createDelivery, sleep, stripMarkers, type DeliveryOptions, type Outlet } from "./delivery.ts";
 import { createChannelLocks } from "./locks.ts";
 import { ANSWER_LIMIT, allowedLinks, citedKey } from "./reply.ts";
 import { KNOWLEDGE } from "./test-chat.ts";
@@ -14,6 +14,7 @@ function setup(overrides: Partial<DeliveryOptions> = {}) {
   /** Whom each message may ping, in order. */
   const pinged: (readonly string[])[] = [];
   const reacted: { messageId: string; emoji: string }[] = [];
+  const attached: { name: string; size: number; replyTo: string | undefined }[] = [];
   const waits: number[] = [];
   let clock = HEARD;
   let standing = true;
@@ -22,6 +23,10 @@ function setup(overrides: Partial<DeliveryOptions> = {}) {
       sent.push({ content, replyTo });
       pinged.push(pings);
       return `90000000000000000${sent.length}`;
+    }),
+    attach: vi.fn(async ({ data, name }: { data: Buffer; name: string }, replyTo: string | undefined) => {
+      attached.push({ name, size: data.length, replyTo });
+      return "900000000000000099";
     }),
     react: vi.fn(async (messageId: string, emoji: string) => {
       reacted.push({ messageId, emoji });
@@ -49,7 +54,7 @@ function setup(overrides: Partial<DeliveryOptions> = {}) {
     random: () => 0,
     ...overrides,
   });
-  return { delivery, actions: delivery.actions, outlet, sent, pinged, reacted, waits, typing, supersede: () => (standing = false), later: (ms: number) => (clock += ms) };
+  return { delivery, actions: delivery.actions, outlet, sent, pinged, reacted, attached, waits, typing, supersede: () => (standing = false), later: (ms: number) => (clock += ms) };
 }
 
 describe("createDelivery", () => {
@@ -240,6 +245,27 @@ describe("createDelivery", () => {
     expect(delivery.actions.finish()).toEqual({ content: DELIVERY_TEXT.finished, end: true });
     expect(delivery.acted()).toBe(true);
   });
+
+  it("posts a made image as a reply to the message being answered, without typing, and keeps it as an image (#251)", async () => {
+    const { delivery, attached, waits } = setup();
+    const data = Buffer.from("png bytes");
+    expect(await delivery.image({ data, mediaType: "image/png" }, open())).toEqual({ content: DELIVERY_TEXT.imagePosted });
+    expect(attached).toEqual([{ name: "gogo.png", size: data.length, replyTo: "800000000000000002" }]);
+    expect(waits).toEqual([]);
+    expect(delivery.delivered().messages).toEqual([{ text: IMAGE_MARK, id: "900000000000000099", replyTo: "800000000000000002" }]);
+    expect(delivery.acted()).toBe(true);
+  });
+
+  it("posts no image for a superseded turn, and says when Discord refused one (#251)", async () => {
+    const superseded = setup();
+    superseded.supersede();
+    expect(await superseded.delivery.image({ data: Buffer.from("x"), mediaType: "image/webp" }, open())).toEqual({ content: DELIVERY_TEXT.superseded, error: true, end: true });
+    expect(superseded.attached).toEqual([]);
+    const refused = setup();
+    vi.mocked(refused.outlet.attach).mockRejectedValueOnce(new Error("Request entity too large"));
+    expect(await refused.delivery.image({ data: Buffer.from("x"), mediaType: "image/jpeg" }, open())).toEqual({ content: DELIVERY_TEXT.imageFailed, error: true });
+    expect(refused.delivery.acted()).toBe(false);
+  });
 });
 
 describe("the creator's one ping (#155)", () => {
@@ -302,6 +328,7 @@ describe("a delivery's channel", () => {
         order.push(name);
         return undefined;
       },
+      attach: async () => undefined,
       react: async () => {},
     });
     const base = { targets: new Map(), answering: "1", heardAt: 0, current: () => true, links: LINKS, wait: async () => true };

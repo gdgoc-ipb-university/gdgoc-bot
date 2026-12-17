@@ -54,6 +54,8 @@ export const STATUS_TEXT = {
     model ? `Model terakhir: \`${model.replace(/`/g, "")}\`` : "Belum ada jawaban sejak bot menyala",
   /** With Hermes (#236): which engine gave the last answer, and why ExosAI did. */
   lastEngine: (fallback: FallbackReason | undefined) => (fallback ? `Dijawab terakhir oleh ExosAI, cadangan: ${FALLBACKS[fallback]}` : "Dijawab terakhir oleh Hermes"),
+  /** With images on (#251): the server's images today against its cap. */
+  images: (made: number, limit: number) => `Gambar · ${made}/${limit} dibuat hari ini`,
   automatic: "Pengumuman dan pengingat",
   automaticState: (announcements: boolean, reminders: boolean) => `Pengumuman ${onOff(announcements)}, pengingat ${onOff(reminders)}`,
   paused: "Jeda",
@@ -86,6 +88,7 @@ export function statusEmbed(status: BotStatus): APIEmbed {
         ...(chat.restingUntil !== undefined ? [STATUS_TEXT.resting(chat.restingUntil)] : []),
         STATUS_TEXT.lastModel(chat.lastModel),
         ...(chat.provider === "hermes" && chat.lastModel !== undefined ? [STATUS_TEXT.lastEngine(chat.lastFallback)] : []),
+        ...(chat.images ? [STATUS_TEXT.images(chat.images.made, chat.images.limit)] : []),
       ]
     : [STATUS_TEXT.chatOff];
   const pauseLines = pauses.slice(0, MAX_PAUSES).map(STATUS_TEXT.pause);

@@ -1,5 +1,5 @@
 import { ANSWER_LIMIT, INCOMPLETE_CODE, WITHHELD, cleanAnswer, droppedLinks, type AllowedLinks } from "./reply.ts";
-import { MESSAGE_LIMIT, type ReactInput, type SendInput, type ToolResult, type TurnActions } from "./tools.ts";
+import { MESSAGE_LIMIT, type MadeImage, type ReactInput, type SendInput, type ToolResult, type TurnActions } from "./tools.ts";
 
 /**
  * What code keeps when the model sends its own messages (#155): one delivery per turn, which
@@ -38,12 +38,19 @@ export const DELIVERY_TEXT = {
   sendFailed: "Tidak terkirim: Discord menolak pesan itu.",
   untagged: (name: string) => `Terkirim, dengan nama ${name} tanpa menandainya: pembuatmu hanya boleh ditandai sekali per giliran, dan tidak saat kamu ikut nimbrung tanpa dipanggil.`,
   reactFailed: "Tidak dipasang: Discord menolak reaksi itu.",
+  imagePosted: "Gambar terkirim sebagai balasan pesannya. Kalau perlu, tambahkan satu pesan singkat lewat send_message tanpa mengulang prompt, lalu panggil finish_turn.",
+  imageFailed: "Gambar tidak terkirim: Discord menolaknya. Bilang singkat gambarnya gagal dikirim.",
 };
+
+/** What stands for an image the turn posted (#251), in the exchange the next question sees: the prompt's own mark for an image. */
+export const IMAGE_MARK = "[gambar]";
 
 /** Where a turn posts: its channel, thread or DM, and nowhere else. */
 export interface Outlet {
   /** Posts one message, quote-replying `replyTo` when given, pinging nobody but `pings`; the id Discord gave it. */
   send(content: string, replyTo: string | undefined, pings?: readonly string[]): Promise<string | undefined>;
+  /** Posts one image as a file, quote-replying `replyTo`, pinging nobody; the id Discord gave it. */
+  attach(file: { data: Buffer; name: string }, replyTo: string | undefined): Promise<string | undefined>;
   react(messageId: string, emoji: string): Promise<void>;
 }
 
@@ -159,6 +166,22 @@ export function createDelivery(options: DeliveryOptions) {
     return Math.min(TYPING_MS.max, Math.max(TYPING_MS.min, (text.length / rate) * 1000));
   }
 
+  /** Waits, once a turn, until the writer has finished and the channel is free; false when a wait ended early. */
+  async function hold(signal: AbortSignal): Promise<boolean> {
+    if (!readied) {
+      if (options.ready && !(await options.ready(signal))) return false;
+      readied = true;
+    }
+    if (!release) {
+      try {
+        release = await options.lock(signal);
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
   /**
    * Posts `text` once the writer has finished, the channel is free and it has been typed: the
    * first after the reading pause, each next one after the last. Waits end on `signal`; the post
@@ -167,17 +190,7 @@ export function createDelivery(options: DeliveryOptions) {
   async function post(text: string, replyTo: string | undefined, signal: AbortSignal, mayTag = false): Promise<ToolResult> {
     // Words are certain now: the bot shows itself typing while it waits for the writer and the channel too.
     typing?.start();
-    if (!readied) {
-      if (options.ready && !(await options.ready(signal))) return stopped();
-      readied = true;
-    }
-    if (!release) {
-      try {
-        release = await options.lock(signal);
-      } catch {
-        return stopped();
-      }
-    }
+    if (!(await hold(signal))) return stopped();
     const until = (lastAt ?? heardAt + READING_MS) + typingMs(text);
     if (!(await wait(Math.max(0, until - now()), signal))) return stopped();
     if (!current()) return superseded();
@@ -258,6 +271,24 @@ export function createDelivery(options: DeliveryOptions) {
       if (!current() || !claim()) return false;
       // Code's own line, the model's plain text among them, never tags anyone (#155).
       return !(await post(text, replyTo, signal)).error;
+    },
+    /**
+     * Posts an image the turn had made (#251) as a reply to the message being answered, checked
+     * like a message but without typing: making it took long enough. Never cut short once posting.
+     */
+    async image({ data, mediaType }: MadeImage, signal: AbortSignal): Promise<ToolResult> {
+      if (!current() || !claim()) return superseded();
+      if (!(await hold(signal))) return stopped();
+      if (!current()) return superseded();
+      let id: string | undefined;
+      try {
+        id = await outlet.attach({ data, name: `gogo.${mediaType.slice("image/".length)}` }, answering);
+      } catch {
+        return failed(DELIVERY_TEXT.imageFailed);
+      }
+      lastAt = now();
+      messages.push({ text: IMAGE_MARK, id, replyTo: answering });
+      return { content: DELIVERY_TEXT.imagePosted };
     },
     /** What the turn delivered, in order. */
     delivered: () => ({ messages: [...messages], reactions: [...reactions] }),
