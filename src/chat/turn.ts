@@ -35,7 +35,7 @@ const THEN_SEND = " Kirim jawabanmu lewat send_message.";
 /** After `finish_turn` where nothing can be sent, as in a digest. */
 const FINISHED = "Giliran selesai.";
 /** A call past the turn's calls or time: not run, and the turn ends. */
-const SPENT = "Tidak dijalankan: giliran ini sudah sampai batasnya. Giliran selesai.";
+export const SPENT = "Tidak dijalankan: giliran ini sudah sampai batasnya. Giliran selesai.";
 /**
  * `finish_turn` beside a message refused for something the model can fix, such as a link it may not
  * give (#157): the turn goes on, so the message can be sent again.

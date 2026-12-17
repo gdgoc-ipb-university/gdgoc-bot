@@ -3,9 +3,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import type { Logger } from "../log.ts";
 import type { AnswerOptions } from "./gemini.ts";
+import { IMAGE_TEXT, OUTCOME_TEXT } from "./images.ts";
 import type { ModelRequest } from "./prompt.ts";
-import { FINISH_TOOL, MEMORY_TOOL, NOTE_TOOL, REACT_TOOL, READ_TOOL, SEARCH_TOOL, SEND_TOOL, SITE_TOOL, THREAD_TOOL } from "./tools.ts";
-import { CLOSED_TOOL, ENDED, NOT_FINISHED, named, newTurn, runRound, type TurnTools } from "./turn.ts";
+import { FINISH_TOOL, IMAGE_OUTCOMES, IMAGE_TOOL, MEMORY_TOOL, NOTE_TOOL, REACT_TOOL, READ_TOOL, SEARCH_TOOL, SEND_TOOL, SITE_TOOL, THREAD_TOOL, generateImageInput, malformed, type ImageGrant, type ImageOutcome, type MadeImage } from "./tools.ts";
+import { CLOSED_TOOL, ENDED, MAX_CALLS, NOT_FINISHED, SPENT, named, newTurn, runRound, type TurnTools } from "./turn.ts";
 
 /**
  * The loopback endpoint Hermes's `gogo-tools` plugin forwards Gogo's tool calls to (#234,
@@ -14,16 +15,34 @@ import { CLOSED_TOOL, ENDED, NOT_FINISHED, named, newTurn, runRound, type TurnTo
  * use and its expiry. A call names only the turn id, the tool and its arguments; the handlers,
  * checks and caps are the ones every other provider runs (`turn.ts`). Nothing of the capability
  * goes to Hermes, and arguments and results are never logged.
+ *
+ * `generate_image` (#251, ADR 0033) takes two calls. The tool call reserves an image within the
+ * chat's caps and answers with a single-use grant: the prompt, shape and reference it approved.
+ * Hermes's `gogo-image` makes the image, and `gogo-tools` brings back the grant, the outcome and
+ * the image to `IMAGE_PATH`, where the chat posts it from memory. Nothing else makes one.
  */
 
 /** Never another interface: only Hermes on the same host may call. */
 export const BRIDGE_HOST = "127.0.0.1";
 export const BRIDGE_PATH = "/hermes/tool";
+/** Where `gogo-tools` brings back a granted image, beside the tool calls. */
+export const IMAGE_PATH = "/hermes/image";
 /** A turn's capability lasts this long after it opens, whatever the turn does. */
 export const CAPABILITY_TTL_MS = 2 * 60_000;
 export const TURN_ID_PREFIX = "gogo-turn-";
 /** Larger than any tool's arguments: a message is at most 2,000 characters. */
 const BODY_LIMIT = 64 * 1024;
+/** The largest image the chat posts, under the upload limit of a server without boosts. */
+export const IMAGE_BYTES = 10 * 1024 * 1024;
+/** Its base64 and the JSON around it. */
+const IMAGE_BODY_LIMIT = Math.ceil(IMAGE_BYTES / 3) * 4 + 64 * 1024;
+/** What the model would read while its image is being made; `gogo-tools` answers it with the outcome instead. */
+const IMAGE_GRANTED = "Gambar sedang dibuat.";
+const IMAGE_TYPES: Record<MadeImage["mediaType"], (bytes: Buffer) => boolean> = {
+  "image/png": (bytes) => bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+  "image/jpeg": (bytes) => bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff])),
+  "image/webp": (bytes) => bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP",
+};
 
 /** What one turn may do, kept only in the bot's memory. */
 export interface Capability {
@@ -44,6 +63,8 @@ export interface BridgeTurn {
   tools: TurnTools;
   /** Whether a call ended the turn: `finish_turn`, a superseded turn, or its limits. */
   ended(): boolean;
+  /** Whether an image it was granted is still being made (#251). */
+  making(): boolean;
   /** Ends the turn: every later call is refused as unknown. */
   close(): void;
 }
@@ -72,7 +93,7 @@ export interface BridgeOptions {
 }
 
 /** Why a call was refused, as the endpoint answers it. */
-export type Refusal = "unauthorized" | "bad_request" | "unknown_turn" | "expired_turn" | "finished_turn" | "tool_not_allowed";
+export type Refusal = "unauthorized" | "bad_request" | "unknown_turn" | "expired_turn" | "finished_turn" | "tool_not_allowed" | "unknown_grant";
 
 interface Live {
   turn: BridgeTurn;
@@ -86,6 +107,8 @@ interface Live {
   /** The turn's calls, one at a time, in the order they came. */
   queue: Promise<unknown>;
   calls: number;
+  /** The image it was granted, at most one (#251), until its outcome comes back. */
+  image?: { id: string; grant: ImageGrant; settled: boolean };
 }
 
 /** The tools a turn may use: what its request and actions allow, the rest refused before any handler runs. */
@@ -101,8 +124,18 @@ export function allowedTools(request: ModelRequest, options: AnswerOptions | und
     ...(actions?.thread ? [THREAD_TOOL.name] : []),
     ...(actions?.site ? [SITE_TOOL.name] : []),
     ...(actions?.search ? [SEARCH_TOOL.name] : []),
+    ...(actions?.image ? [IMAGE_TOOL.name] : []),
   ];
   return new Set(allowed);
+}
+
+/** The image `gogo-tools` brought back, when it's one of the types the chat posts and within its size. */
+export function madeImage(data: unknown, mediaType: unknown): MadeImage | undefined {
+  if (typeof data !== "string" || typeof mediaType !== "string" || !Object.hasOwn(IMAGE_TYPES, mediaType)) return undefined;
+  if (data.length > Math.ceil(IMAGE_BYTES / 3) * 4) return undefined;
+  const bytes = Buffer.from(data, "base64");
+  const type = mediaType as MadeImage["mediaType"];
+  return bytes.length > 0 && IMAGE_TYPES[type](bytes) ? { data: bytes, mediaType: type } : undefined;
 }
 
 export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Bridge {
@@ -129,9 +162,73 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
     return [status, { error: reason, ...(content ? { content } : {}) }];
   };
 
-  async function call(authorization: string | undefined, body: unknown): Promise<[number, Record<string, unknown>]> {
+  const authorized = (authorization: string | undefined) => {
     const token = authorization?.startsWith("Bearer ") ? authorization.slice(7) : undefined;
-    if (token === undefined || !timingSafeEqual(digest(token), expected)) return refuse("unauthorized");
+    return token !== undefined && timingSafeEqual(digest(token), expected);
+  };
+
+  /**
+   * `generate_image`'s call (#251): one image a turn, counted within the turn's calls, reserved
+   * within the chat's caps. The grant counts as the turn acting, so Hermes's silent fallback
+   * doesn't answer while the image is being made.
+   */
+  async function reserve(live: Live, input: unknown): Promise<[number, Record<string, unknown>]> {
+    const tools = live.turn.tools;
+    if (tools.calls >= MAX_CALLS || live.signal.aborted) {
+      live.ended = true;
+      return [200, { content: SPENT, error: true }];
+    }
+    tools.calls++;
+    const wanted = generateImageInput(input);
+    if (typeof wanted === "string") return [200, { ...malformed(IMAGE_TOOL.name, wanted) }];
+    const image = live.options?.actions?.image;
+    if (!image) return [200, { content: CLOSED_TOOL, error: true }];
+    if (live.image) return [200, { content: IMAGE_TEXT.oneOnly, error: true }];
+    const reserved = await image.reserve(wanted);
+    if ("content" in reserved) return [200, { content: reserved.content, error: reserved.error === true }];
+    tools.acted++;
+    const id = randomBytes(16).toString("hex");
+    live.image = { id, grant: reserved, settled: false };
+    const { prompt, aspect, reference } = reserved;
+    return [200, { content: IMAGE_GRANTED, error: false, grant: { id, prompt, aspect, ...(reference ? { reference } : {}) } }];
+  }
+
+  /** A granted image coming back (#251): counted by its outcome, and posted when it's one. Once per grant. */
+  async function deliver(authorization: string | undefined, body: unknown): Promise<[number, Record<string, unknown>]> {
+    if (!authorized(authorization)) return refuse("unauthorized");
+    const outcomes: readonly unknown[] = IMAGE_OUTCOMES;
+    if (!isRecord(body) || typeof body.session_id !== "string" || typeof body.grant !== "string" || !outcomes.includes(body.outcome)) return refuse("bad_request");
+    const outcome = body.outcome as ImageOutcome;
+    const live = turns.get(body.session_id);
+    const held = live?.image;
+    if (!live || !held || held.settled || held.id !== body.grant) return refuse("unknown_grant", IMAGE_TOOL.name);
+    held.settled = true;
+    held.grant.settle(outcome);
+    if (outcome !== "image") return [200, { content: OUTCOME_TEXT[outcome], error: true }];
+    const made = madeImage(body.image, body.mime);
+    if (!made) {
+      log.warn("hermes bridge refused an image it can't post", { mime: typeof body.mime === "string" ? body.mime : undefined });
+      return [200, { content: IMAGE_TEXT.failed, error: true }];
+    }
+    const image = live.options?.actions?.image;
+    if (!image) return [200, { content: CLOSED_TOOL, error: true }];
+    // In the turn's order, after the calls before it, and only while the turn lasts.
+    const run = live.queue.then(async (): Promise<[number, Record<string, unknown>]> => {
+      if (!turns.has(live.turn.id)) return refuse("unknown_turn", IMAGE_TOOL.name);
+      if (now() >= live.turn.capability.expiresAt) {
+        drop(live.turn.id);
+        return refuse("expired_turn", IMAGE_TOOL.name);
+      }
+      const result = await image.post(made, live.signal);
+      if (!result.error) live.turn.tools.delivered++;
+      return [200, { content: result.content, error: result.error === true }];
+    });
+    live.queue = run.catch(() => undefined);
+    return run;
+  }
+
+  async function call(authorization: string | undefined, body: unknown): Promise<[number, Record<string, unknown>]> {
+    if (!authorized(authorization)) return refuse("unauthorized");
     if (!isRecord(body) || typeof body.session_id !== "string" || typeof body.tool !== "string" || (body.args !== undefined && !isRecord(body.args))) {
       return refuse("bad_request");
     }
@@ -158,6 +255,7 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
       if (late) return refuse(late, tool);
       // A finish while a refused message waits to be sent again keeps the turn going, as in one round (turn.ts).
       if (tool === FINISH_TOOL.name && live.refused) return [200, { content: NOT_FINISHED, error: true }];
+      if (tool === IMAGE_TOOL.name) return reserve(live, input);
       const { results, ended } = await runRound([{ id: String(++live.calls), name: tool, input }], live.turn.tools, live.options, live.signal);
       const [result] = results;
       if (!result) return [200, { content: ENDED, error: true }];
@@ -172,17 +270,24 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
 
   const handle = (request: IncomingMessage, response: ServerResponse) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    if (path !== BRIDGE_PATH) return send(response, 404, { error: "not_found" });
+    if (path !== BRIDGE_PATH && path !== IMAGE_PATH) return send(response, 404, { error: "not_found" });
+    const limit = path === IMAGE_PATH ? IMAGE_BODY_LIMIT : BODY_LIMIT;
     if (request.method !== "POST") {
       response.setHeader("allow", "POST");
       return send(response, 405, { error: "method_not_allowed" });
     }
     if (!/^application\/json\b/i.test(request.headers["content-type"] ?? "")) return send(response, 415, { error: "unsupported_media_type" });
+    // An image's body is large: nobody without the secret gets to make the bot hold one.
+    if (path === IMAGE_PATH && !authorized(request.headers.authorization)) {
+      send(response, ...refuse("unauthorized"));
+      request.resume();
+      return;
+    }
     const chunks: Buffer[] = [];
     let size = 0;
     request.on("data", (chunk: Buffer) => {
       size += chunk.length;
-      if (size > BODY_LIMIT) {
+      if (size > limit) {
         send(response, 413, { error: "too_large" });
         request.destroy();
         return;
@@ -190,14 +295,14 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
       chunks.push(chunk);
     });
     request.on("end", () => {
-      if (size > BODY_LIMIT) return;
+      if (size > limit) return;
       let body: unknown;
       try {
         body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       } catch {
         return send(response, ...refuse("bad_request"));
       }
-      call(request.headers.authorization, body).then(
+      (path === IMAGE_PATH ? deliver : call)(request.headers.authorization, body).then(
         ([status, payload]) => send(response, status, payload),
         (error: unknown) => {
           log.error("hermes bridge failed", { error });
@@ -234,6 +339,7 @@ export function createBridge({ secret, log, now = Date.now }: BridgeOptions): Br
           capability,
           tools: newTurn(request),
           ended: () => live.ended,
+          making: () => live.image !== undefined && !live.image.settled,
           close: () => drop(id),
         },
       };
