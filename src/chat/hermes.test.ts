@@ -182,6 +182,7 @@ describe("the hermes provider's fallback to ExosAI (#236)", () => {
 
   it.each([
     ["signin", "Error code: HTTP 401: invalid_grant, reconnect the Google AI Ultra plan"],
+    ["plan", "This Google Account doesn't have an active Google AI Ultra plan. Upgrade to Google AI Ultra or switch to a Gemini API key."],
     ["quota", "HTTP 429: monthly quota allowance reached"],
   ] as const)("after a failed run (%s) answers through ExosAI and rests Hermes, then tries it again", async (reason, error) => {
     const { model, calls, fallback } = await setup(async () => ({ status: "failed", error, output: error }));
@@ -195,7 +196,7 @@ describe("the hermes provider's fallback to ExosAI (#236)", () => {
     expect(calls.filter((call) => call.path === "/v1/runs")).toHaveLength(2);
     expect(fallback.answer).toHaveBeenCalledTimes(3);
     // The reason is logged, never Hermes's text.
-    expect(lines.join("")).not.toMatch(/invalid_grant|monthly/);
+    expect(lines.join("")).not.toMatch(/invalid_grant|monthly|Google Account/);
   });
 
   it("rests Hermes when its API server refuses the key", async () => {
@@ -302,6 +303,15 @@ describe("the hermes provider's fallback to ExosAI (#236)", () => {
     expect(watch.answered).toHaveBeenCalledOnce();
   });
 
+  it("tells the alerts of a lost plan as its own incident, once per run that fails", async () => {
+    const watch = { failed: vi.fn(), answered: vi.fn() };
+    const { model } = await setup(async () => ({ status: "failed", error: "HTTP 403: {\"detail\":{\"code\":\"3p_delegated_access_policy_denied\"}}" }), undefined, { watch });
+    expect((await model.answer(REQUEST, options())).fallback).toBe("plan");
+    // Resting: no second run, so no second report.
+    await model.answer(REQUEST, options());
+    expect(watch.failed).toHaveBeenCalledExactlyOnceWith({ kind: "plan", status: undefined, type: "plan" });
+  });
+
   it("passes ExosAI's own failure on", async () => {
     const { model, fallback } = await setup(async () => completed("x"), () => Response.json({}, { status: 429 }));
     fallback.answer.mockRejectedValueOnce(new ModelError("quota", "answered 429", { provider: "exosai", status: 429 }));
@@ -318,5 +328,66 @@ describe("failureReason", () => {
     expect(failureReason("Provider rate-limited: too many requests")).toBe("quota");
     expect(failureReason("HTTP 503: The model is overloaded")).toBe("failed");
     expect(failureReason("")).toBe("failed");
+  });
+
+  /** How Hermes 1.0.4 words a terminal rejection: its own copy, then the provider's summary. */
+  const signedOut = (said: string) => `OpenAI Codex rejected your sign-in, so the model can't be reached. Sign in again: \`hermes auth add openai-codex --type oauth\`.\n\nProvider said: ${said}`;
+  const rejected = (said: string) => `OpenAI Codex rejected the request and retrying won't help. Pick another model with /model, or check the details in \`/srv/gogo-hermes/logs/agent.log\`.\n\nProvider said: ${said}`;
+
+  it.each([
+    "This Google Account doesn't have an active Google AI Ultra plan. Upgrade to Google AI Ultra or switch to a Gemini API key.",
+    "This Google Account doesn’t have an active Google AI Ultra plan.",
+    "The account does not have an active ChatGPT subscription",
+    "No active seat for this user",
+    "Your ChatGPT Business plan has ended",
+    "The seat was cancelled by the workspace admin",
+    "HTTP 403: {\"detail\":{\"code\":\"3p_delegated_access_policy_denied\"}}",
+    "HTTP 403: {\"detail\":{\"code\":\"codex_workspace_access_denied\"}}",
+    "HTTP 403: {\"detail\":{\"code\":\"invalid_workspace_selected\"}}",
+    "HTTP 403: {\"error\":{\"code\":\"access_program_not_enabled\"}}",
+    "HTTP 429: {\"error\":{\"type\":\"usage_not_included\"}}",
+    "HTTP 401: Your workspace has been deactivated.",
+    "HTTP 401: {\"detail\":{\"code\":\"deactivated_workspace\"}}",
+    "HTTP 403: This account is deactivated",
+    "HTTP 403: {\"error\":{\"code\":\"account_deactivated\"}}",
+    "HTTP 403: Your plan does not include this model",
+    "HTTP 403: This model requires a subscription",
+    "HTTP 400: The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account.",
+  ])("tells a lost plan, seat or workspace access, even under Hermes's sign-in copy: %s", (said) => {
+    expect(failureReason(said)).toBe("plan");
+    expect(failureReason(signedOut(said))).toBe("plan");
+    expect(failureReason(rejected(said))).toBe("plan");
+  });
+
+  it.each([
+    "HTTP 429: The usage limit has been reached",
+    "The usage limit has been reached",
+    "usage_limit_reached",
+    "You've hit your usage limit. Try again at 3:00 PM.",
+    "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), or try again at 3:00 PM.",
+    "Codex usage limit reached.",
+    "Codex provider quota exhausted (429). Credentials are still valid; retry after the usage limit resets.",
+    "HTTP 429: You've reached your spend limit. Contact your administrator for more access.",
+  ])("counts Codex's usage limits as a quota, not a lost plan: %s", (text) => {
+    expect(failureReason(text)).toBe("quota");
+  });
+
+  it.each([
+    ["failed", "Provider returned an empty response"],
+    ["failed", "Request timed out."],
+    ["failed", "There is no active session for this run"],
+    ["failed", "The plan step was skipped"],
+    ["failed", "Plugin gogo-image deactivated"],
+    ["failed", "invalid_prompt: Request blocked."],
+    ["failed", "OpenAI Codex's safety filter refused this request, so the model didn't answer. That message has been left out of this conversation, so you're not stuck — just ask something else and you can keep going."],
+    ["failed", "This request was blocked due to a misalignment policy violation."],
+    ["failed", "OpenAI Codex refused this request because of a policy on your account (its data/privacy settings, or a block the model's upstream provider placed on the account), so the model didn't answer and retrying won't help."],
+    ["signin", "HTTP 401: Your authentication token has expired. Please try signing in again."],
+    ["signin", "HTTP 401: {\"detail\":\"Failed to extract accountId from token\"}"],
+  ] as const)("leaves other failures alone (%s): %s", (reason, said) => {
+    expect(failureReason(said)).toBe(reason);
+    // Hermes's copy adds nothing that reads as a lost plan.
+    expect(failureReason(rejected(said))).not.toBe("plan");
+    expect(failureReason(signedOut(said))).toBe("signin");
   });
 });
