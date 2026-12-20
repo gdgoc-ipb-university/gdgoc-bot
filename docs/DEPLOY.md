@@ -300,10 +300,11 @@ The bot's environment file holds `HERMES_API_KEY`, `HERMES_BRIDGE_SECRET` and `E
 - `unreachable`: the service is down.
 - `rejected`: the API key differs between the two files.
 - `signin`: the sign-in failed.
+- `plan`: the plan behind the model ended or no longer allows it: the seat or its plan ended, the workspace refused third-party or Codex access (such as `3p_delegated_access_policy_denied`), the account or workspace was deactivated, or the model isn't in the plan. Google's "doesn't have an active Google AI Ultra plan" is one (ADR 0035). Signing in again won't help: point `model.provider` and `model.default` in `/srv/gogo-hermes/config.yaml` at a model and provider Hermes can still use, then `sudo systemctl restart gogo-hermes-prod`, or roll back (above).
 - `quota`: a rate or usage limit. The seat's Codex limits are shared with images, search and Aldio's own Codex use.
-- `timeout` or `failed`. An error text the bot doesn't recognise is `failed`, and posts nothing: Google's "doesn't have an active Google AI Ultra plan" was one (ADR 0035).
+- `timeout` or `failed`. An error text the bot doesn't recognise is `failed`, and posts nothing.
 
-After `signin`, `quota` or `rejected`, turns go straight to ExosAI for 5 minutes before Hermes is tried again. A failed sign-in posts once to `#incident-report` through `INCIDENT_WEBHOOK_URL`, and again only after Hermes has answered in between. When Hermes answers again, the bot posts that it recovered.
+After `signin`, `plan`, `quota` or `rejected`, turns go straight to ExosAI for 5 minutes before Hermes is tried again. A failed sign-in or a lost plan posts once to `#incident-report` through `INCIDENT_WEBHOOK_URL`, and again only after Hermes has answered in between. When Hermes answers again, the bot posts that it recovered.
 
 **Signing in again.** The chat, images and search share Hermes's one `openai-codex` sign-in, which Hermes refreshes by itself. After `signin`, see Signing in to Codex again, below. The bot tries Hermes again within 5 minutes.
 

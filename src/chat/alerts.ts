@@ -14,8 +14,8 @@ import type { Logger } from "../log.ts";
 
 /**
  * A failure someone has to look at: the key or the sign-in, Anthropic's billing, the ChatGPT
- * plan's limit, plan usage not allowed for the account or workspace, a rate limit or overload
- * that lasts, or the connection.
+ * plan's limit or the plan behind Hermes's model ending, plan usage not allowed for the account
+ * or workspace, a rate limit or overload that lasts, or the connection.
  */
 export type IncidentKind = "key" | "billing" | "plan" | "eligibility" | "busy" | "connection";
 
@@ -38,8 +38,9 @@ export interface ChatWatch {
 export type AlertProvider = "anthropic" | "chatgpt" | "hermes";
 
 /**
- * Providers whose alert posts once per outage, not again after the cooldown: Hermes's sign-in
- * lasts 7 days and ExosAI answers meanwhile (#236), so one post until Hermes answers again is enough.
+ * Providers whose alert posts once per outage, not again after the cooldown: a lost sign-in or
+ * plan stays lost until someone acts, and ExosAI answers meanwhile (#236), so one post until
+ * Hermes answers again is enough.
  */
 const ONCE_PER_OUTAGE = new Set<AlertProvider>(["hermes"]);
 
@@ -113,9 +114,14 @@ const TEXT: Record<AlertProvider, Partial<Record<IncidentKind, Text>>> = {
   },
   hermes: {
     key: {
-      what: "Hermes could not sign in to the Google AI Ultra plan: the sign-in expired (Google asks for it every 7 days), was revoked, or the pilot ended (9 January 2027).",
-      check: "the production Hermes profile's sign-in on the bot's host, and sign in again there (#237). Until then ExosAI answers members; this posts once until Hermes answers again.",
+      what: "Hermes could not sign in to its model's plan: the sign-in expired or was revoked.",
+      check: "the production Hermes profile's sign-in on the bot's host, and sign in again as in docs/DEPLOY.md (\"Signing in to Codex again\"). Until then ExosAI answers members; this posts once until Hermes answers again.",
       after: "the sign-in problem",
+    },
+    plan: {
+      what: "The plan behind Hermes's model ended or no longer allows it: the seat or its plan ended, the workspace refused access, or the account or workspace was deactivated (plan ended).",
+      check: "the seat's plan and workspace. Signing in again won't help: move Hermes to another model or provider, or roll the chat back, as in docs/DEPLOY.md (\"Chat through Hermes on the Codex plan\"). Until then ExosAI answers members; this posts once until Hermes answers again.",
+      after: "the plan ending",
     },
   },
 };
@@ -200,6 +206,6 @@ export function alertMessage(provider: AlertProvider, incident: Incident, at: nu
 
 /** One line once the provider answers again. */
 export function recoveredMessage(provider: AlertProvider, kinds: readonly IncidentKind[], at: number): string {
-  const answered = provider === "chatgpt" ? "OpenAI" : provider === "hermes" ? "Hermes on the Ultra plan" : NAMES[provider];
+  const answered = provider === "chatgpt" ? "OpenAI" : NAMES[provider];
   return `**Gogo alert** · chat (${NAMES[provider]}) · recovered: ${answered} answered again at ${incidentTime(at)}, after ${kinds.map((kind) => TEXT[provider][kind]?.after ?? kind).join(" and ")}.`;
 }
