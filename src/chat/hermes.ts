@@ -1,13 +1,14 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Logger } from "../log.ts";
-import type { ChatWatch } from "./alerts.ts";
+import type { ChatWatch, IncidentKind } from "./alerts.ts";
 import type { Bridge, BridgeTurn } from "./bridge.ts";
 import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { ModelRequest } from "./prompt.ts";
 import { TURN_BUDGET_MS } from "./turn.ts";
 
 /**
- * The chat's model through a production Hermes Agent on the Google AI Ultra plan (#236, ADR 0032).
+ * The chat's model through a production Hermes Agent, on the plan its profile signs in to (#236,
+ * ADR 0032; the Codex seat since ADR 0035).
  * Only the model call goes to Hermes: each turn opens a capability on the bot's loopback endpoint
  * (#234), runs on `POST /v1/runs` with the turn id as its `session_id`, and Hermes's `gogo-tools`
  * plugin forwards every tool call back to the bot. The run is polled to its end, stopped at the
@@ -16,12 +17,12 @@ import { TURN_BUDGET_MS } from "./turn.ts";
  * quote the member.
  */
 
-/** Why ExosAI answered instead: Hermes busy (its immediate 429), unreachable, signed out, out of quota, too slow, or failed otherwise. */
-export type FallbackReason = "busy" | "unreachable" | "rejected" | "signin" | "quota" | "timeout" | "failed";
+/** Why ExosAI answered instead: Hermes busy (its immediate 429), unreachable, signed out, its plan gone, out of quota, too slow, or failed otherwise. */
+export type FallbackReason = "busy" | "unreachable" | "rejected" | "signin" | "plan" | "quota" | "timeout" | "failed";
 
 /** A run that hasn't started a message or reaction by then gives the turn to ExosAI, which has time left to answer. */
 export const HERMES_SILENT_MS = 45_000;
-/** After a failed sign-in, an API key Hermes rejected, or the plan's quota, turns go straight to ExosAI for this long. */
+/** After a failed sign-in, a lost plan, an API key Hermes rejected, or a spent quota, turns go straight to ExosAI for this long. */
 export const HERMES_REST_MS = 5 * 60_000;
 /** A run that keeps going after the turn ended, its calls refused, is stopped after this. */
 const ENDED_GRACE_MS = 10_000;
@@ -41,7 +42,7 @@ export interface HermesOptions {
   /** ExosAI, which answers when Hermes can't. */
   fallback: ChatModel;
   log: Logger;
-  /** Told of a failed sign-in, which posts once to the incident channel, and of each answer from Hermes. */
+  /** Told of a failed sign-in or a lost plan, each posting once to the incident channel, and of each answer from Hermes. */
   watch?: ChatWatch | undefined;
   /** Replaced in tests. */
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
@@ -65,12 +66,37 @@ class Unanswered extends Error {
   }
 }
 
-/** What a failed run's error text says, by Google's words for a lost sign-in and a spent quota. Never logged. */
+/**
+ * The plan, seat or workspace access behind Hermes's model is gone: Google's "doesn't have an active
+ * … plan", a plan or seat that ended, a deactivated account or workspace, the Codex backend's codes
+ * for a seat or workspace without access, and the account walls Hermes itself treats as permanent.
+ */
+const PLAN_LOST = new RegExp(
+  [
+    String.raw`n[o'’]t have an? active\b[^.\n]{0,40}?\b(?:plan|subscription|seat)\b`,
+    String.raw`\bno active (?:plan|subscription|seat)\b`,
+    String.raw`\b(?:plan|subscription|seat) (?:has |was |is )?(?:ended|expired|cancell?ed|inactive)\b`,
+    String.raw`\b(?:account|workspace|organi[sz]ation)\b[^.\n]{0,20}\bdeactivated\b|_deactivated\b|\bdeactivated_`,
+    "3p_delegated_access|usage_not_included|codex_workspace_access_denied|invalid_workspace_selected|access_program_not_enabled",
+    "plan does not include|requires a subscription|not supported when using codex with a chatgpt account",
+  ].join("|"),
+  "i",
+);
+
+/**
+ * What a failed run's error text says, by Google's and the Codex backend's words. A lost plan comes
+ * before a lost sign-in: Hermes words a refused Codex request as "Sign in again", which won't help
+ * there. Never logged.
+ */
 export function failureReason(text: string): FallbackReason {
+  if (PLAN_LOST.test(text)) return "plan";
   if (/invalid_grant|invalid_dpop_proof|reconnect|sign[ -]?in|authenticat|unauthori[sz]ed|\b40[13]\b|permission|not eligible/i.test(text)) return "signin";
-  if (/\b429\b|quota|rate[ -]?limit|resource[ _]?exhausted|too many requests/i.test(text)) return "quota";
+  if (/\b429\b|quota|rate[ -]?limit|resource[ _]?exhausted|too many requests|usage[ _]limit/i.test(text)) return "quota";
   return "failed";
 }
+
+/** The failures someone has to fix on the host, and the incident each posts. */
+const INCIDENTS: Partial<Record<FallbackReason, IncidentKind>> = { signin: "key", plan: "plan" };
 
 export function createHermes(options: HermesOptions): HermesModel {
   const { url, apiKey, bridge, fallback, log, watch, fetch = globalThis.fetch, now = Date.now } = options;
@@ -186,9 +212,10 @@ export function createHermes(options: HermesOptions): HermesModel {
         } catch (error) {
           if (!(error instanceof Unanswered)) throw error;
           reason = error.reason;
-          // Busy, a timeout or a lost connection pass by themselves; a lost sign-in needs someone on the host.
-          if (reason === "signin") watch?.failed({ kind: "key", status: undefined, type: "signin" });
-          if (reason === "signin" || reason === "quota" || reason === "rejected") resting = { until: now() + HERMES_REST_MS, reason };
+          // Busy, a timeout or a lost connection pass by themselves; a lost sign-in or plan needs someone on the host.
+          const incident = INCIDENTS[reason];
+          if (incident) watch?.failed({ kind: incident, status: undefined, type: reason });
+          if (incident || reason === "quota" || reason === "rejected") resting = { until: now() + HERMES_REST_MS, reason };
           log.warn("hermes did not answer, so exosai answers", { reason, resting: resting !== undefined || undefined });
         } finally {
           turn.close();

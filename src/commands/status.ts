@@ -32,8 +32,9 @@ const FALLBACKS: Record<FallbackReason, string> = {
   busy: "Hermes sedang penuh",
   unreachable: "Hermes tidak bisa dihubungi",
   rejected: "Hermes menolak HERMES_API_KEY",
-  signin: "login Google AI Ultra gagal",
-  quota: "kuota Google AI Ultra habis",
+  signin: "login Hermes ke paket model gagal",
+  plan: "paket model Hermes berakhir",
+  quota: "kuota paket model Hermes habis",
   timeout: "Hermes terlalu lama",
   failed: "Hermes gagal menjawab",
 };

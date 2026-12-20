@@ -167,7 +167,7 @@ describe("the alerts on the ChatGPT plan (#211)", () => {
 });
 
 describe("the alerts on Hermes (#236)", () => {
-  it("posts a failed sign-in once per outage, past the cooldown, then again after Hermes answered", async () => {
+  function hermes() {
     let clock = START;
     const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
       void url;
@@ -177,15 +177,21 @@ describe("the alerts on Hermes (#236)", () => {
     const log = createLogger({ level: "error", write: () => undefined });
     const alerts = createChatAlerts({ provider: "hermes", post: createIncidentPoster(WEBHOOK, log, fetcher), log, now: () => clock });
     const posts = () => fetcher.mock.calls.map(([, init]) => (JSON.parse(init?.body as string) as { content: string }).content);
+    const wait = (ms: number) => void (clock += ms);
+    return { alerts, posts, wait };
+  }
+
+  it("posts a failed sign-in once per outage, past the cooldown, then again after Hermes answered", async () => {
+    const { alerts, posts, wait } = hermes();
     const signin: Incident = { kind: "key", status: undefined, type: "signin" };
     alerts.failed(signin);
-    clock += 3 * ALERT_COOLDOWN_MS;
+    wait(3 * ALERT_COOLDOWN_MS);
     alerts.failed(signin);
     await alerts.settled();
     expect(posts()).toHaveLength(1);
     expect(posts()[0]?.split("\n").slice(0, 3)).toEqual([
       "**Gogo alert** · chat (Hermes)",
-      "Hermes could not sign in to the Google AI Ultra plan: the sign-in expired (Google asks for it every 7 days), was revoked, or the pilot ended (9 January 2027).",
+      "Hermes could not sign in to its model's plan: the sign-in expired or was revoked.",
       "Status: no response signin",
     ]);
     expect(posts()[0]).toContain("Until then ExosAI answers members");
@@ -193,8 +199,27 @@ describe("the alerts on Hermes (#236)", () => {
     alerts.failed(signin);
     await alerts.settled();
     expect(posts()).toHaveLength(3);
-    expect(posts()[1]).toBe("**Gogo alert** · chat (Hermes) · recovered: Hermes on the Ultra plan answered again at 23 Nov 2026, 00:40:05 WIB, after the sign-in problem.");
+    expect(posts()[1]).toBe("**Gogo alert** · chat (Hermes) · recovered: Hermes answered again at 23 Nov 2026, 00:40:05 WIB, after the sign-in problem.");
     expect(posts()[2]).toContain("could not sign in");
+  });
+
+  it("posts a lost plan once per outage, pointing away from signing in again, then that Hermes recovered", async () => {
+    const { alerts, posts, wait } = hermes();
+    const plan: Incident = { kind: "plan", status: undefined, type: "plan" };
+    alerts.failed(plan);
+    wait(3 * ALERT_COOLDOWN_MS);
+    alerts.failed(plan);
+    await alerts.settled();
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0]?.split("\n").slice(0, 3)).toEqual([
+      "**Gogo alert** · chat (Hermes)",
+      "The plan behind Hermes's model ended or no longer allows it: the seat or its plan ended, the workspace refused access, or the account or workspace was deactivated (plan ended).",
+      "Status: no response plan",
+    ]);
+    expect(posts()[0]).toContain("Check: the seat's plan and workspace. Signing in again won't help: move Hermes to another model or provider, or roll the chat back, as in docs/DEPLOY.md");
+    alerts.answered();
+    await alerts.settled();
+    expect(posts()[1]).toBe("**Gogo alert** · chat (Hermes) · recovered: Hermes answered again at 23 Nov 2026, 00:40:05 WIB, after the plan ending.");
   });
 });
 
