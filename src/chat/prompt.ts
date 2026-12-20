@@ -340,7 +340,7 @@ export function neutralize(text: string): string {
 export const SENT_TO: Record<ChatProvider, string> = {
   exosai: "Pesan dan konteks dikirim lewat ExosAI ke DeepSeek dengan nama tampilan, tanpa username/ID; email dan nomor disamarkan.",
   hermes:
-    "Pesan dan konteks dikirim lewat Hermes ke Google Gemini, dengan paket Google AI Ultra milik pengurus, dengan nama tampilan, tanpa username/ID; email dan nomor disamarkan. Google boleh mencatat, meninjau, dan memakai pesan itu untuk meningkatkan modelnya, jadi jangan kirim data pribadi. Kalau Gemini tidak bisa menjawab, pesannya dikirim lewat ExosAI ke DeepSeek.",
+    "Pesan dan konteks dikirim lewat Hermes ke GPT dari OpenAI, di akun ChatGPT Business yang dipakai GDGoC atas izin pemilik workspace, dengan nama tampilan, tanpa username/ID; email dan nomor disamarkan. Bawaannya OpenAI tidak melatih model dengan data bisnis; lama simpan diatur workspace. Hermes di server GDGoC simpan jawaban maks 7 hari, gambar maks 1 jam. Cadangan: ExosAI ke DeepSeek.",
   gemini:
     "Pesan yang menyebut atau membalas kamu, dan DM ke kamu, dikirim ke Google Gemini untuk dijawab, dengan nama tampilan Discord pengirimnya tapi tanpa username atau ID, dan email, nomor HP, serta angka panjang disamarkan dulu. Di tier gratis Google boleh memakai dan meninjau pesan itu untuk meningkatkan produknya, jadi jangan kirim data pribadi.",
   openrouter:
@@ -694,7 +694,7 @@ const INTERNET: Record<NonNullable<PromptInput["searching"]> | "off", string> = 
 };
 
 /** What leaves for the web when Gogo searches through Hermes (#269), for an honest answer when asked. */
-const SEARCH_SENT = "Kalau kamu mencari di internet, yang dikirim hanya kata kunci yang kamu tulis sendiri, lewat Hermes ke OpenAI, dan hasilnya kembali ke Gemini; tidak pernah nama, id Discord, atau pesan orang lain.";
+const SEARCH_SENT = "Kalau kamu mencari di internet, yang dikirim hanya kata kunci yang kamu tulis sendiri, lewat Hermes ke OpenAI, dan hasilnya kembali ke GPT; tidak pernah nama, id Discord, atau pesan orang lain.";
 
 /**
  * How Gogo searches through Hermes (#269, ADR 0034): the web rules of #157 for the compact prompt,
