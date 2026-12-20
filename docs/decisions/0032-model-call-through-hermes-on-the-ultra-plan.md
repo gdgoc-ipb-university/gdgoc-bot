@@ -1,6 +1,6 @@
 # 0032. Gogo's model call goes through Hermes on the Google AI Ultra plan, with ExosAI as the fallback
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [0035](0035-chat-on-gpt-through-hermes-on-the-codex-plan.md) (the model and the plan: Google ended the Ultra plan on 21 December 2026, and Hermes runs `gpt-6.2-sol` through its Codex sign-in)
 - Date: 2026-12-17
 - Links: #231 (E21), #232 (spike and decision), #233, decided by Aldio (Web Tech)
 
