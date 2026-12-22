@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
+import { ALERT_COOLDOWN_MS, createChatAlerts } from "./alerts.ts";
 import { BRIDGE_PATH, IMAGE_PATH, TURN_ID_PREFIX, createBridge, type Bridge } from "./bridge.ts";
 import { ModelError, type AnswerOptions, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import { HERMES_REST_MS, createHermes, failureReason, type HermesOptions } from "./hermes.ts";
@@ -183,6 +184,7 @@ describe("the hermes provider's fallback to ExosAI (#236)", () => {
   it.each([
     ["signin", "Error code: HTTP 401: invalid_grant, reconnect the Google AI Ultra plan"],
     ["plan", "This Google Account doesn't have an active Google AI Ultra plan. Upgrade to Google AI Ultra or switch to a Gemini API key."],
+    ["billing", "HTTP 400: Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."],
     ["quota", "HTTP 429: monthly quota allowance reached"],
   ] as const)("after a failed run (%s) answers through ExosAI and rests Hermes, then tries it again", async (reason, error) => {
     const { model, calls, fallback } = await setup(async () => ({ status: "failed", error, output: error }));
@@ -196,7 +198,7 @@ describe("the hermes provider's fallback to ExosAI (#236)", () => {
     expect(calls.filter((call) => call.path === "/v1/runs")).toHaveLength(2);
     expect(fallback.answer).toHaveBeenCalledTimes(3);
     // The reason is logged, never Hermes's text.
-    expect(lines.join("")).not.toMatch(/invalid_grant|monthly|Google Account/);
+    expect(lines.join("")).not.toMatch(/invalid_grant|monthly|Google Account|credit balance/);
   });
 
   it("rests Hermes when its API server refuses the key", async () => {
@@ -312,6 +314,40 @@ describe("the hermes provider's fallback to ExosAI (#236)", () => {
     expect(watch.failed).toHaveBeenCalledExactlyOnceWith({ kind: "plan", status: undefined, type: "plan" });
   });
 
+  it("posts one alert for a billing outage however long it lasts, then one that Hermes recovered (#291)", async () => {
+    const posts: string[] = [];
+    const watch = createChatAlerts({ provider: "hermes", post: async (content) => (posts.push(content), true), log: createLogger({ level: "error", write: () => undefined }), now: () => clock });
+    let status: Record<string, unknown> = { status: "failed", error: "HTTP 400: Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits." };
+    const { model, calls } = await setup(async () => status, undefined, { watch });
+
+    expect(await model.answer(REQUEST, options())).toEqual({ ...EXOSAI, fallback: "billing" });
+    await watch.settled();
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toContain("the credits ran out or a spend limit was reached");
+    // Neither the provider's own words nor the member's.
+    expect(posts[0]).not.toMatch(/credit balance is too low|Plans & Billing|Tech League/);
+
+    // Resting: ExosAI answers, and Hermes isn't asked.
+    clock += HERMES_REST_MS - 1;
+    expect(await model.answer(REQUEST, options())).toEqual({ ...EXOSAI, fallback: "billing" });
+    expect(calls.filter((call) => call.path === "/v1/runs")).toHaveLength(1);
+
+    // Asked again after the rest, and past the other providers' cooldown, it still fails: no second post.
+    clock += ALERT_COOLDOWN_MS;
+    expect((await model.answer(REQUEST, options())).fallback).toBe("billing");
+    expect(calls.filter((call) => call.path === "/v1/runs")).toHaveLength(2);
+    await watch.settled();
+    expect(posts).toHaveLength(1);
+
+    clock += HERMES_REST_MS;
+    status = completed("Halo.");
+    expect((await model.answer(REQUEST, options())).fallback).toBeUndefined();
+    await model.answer(REQUEST, options());
+    await watch.settled();
+    expect(posts).toHaveLength(2);
+    expect(posts[1]).toMatch(/recovered: Hermes answered again at .+, after the billing problem\.$/);
+  });
+
   it("passes ExosAI's own failure on", async () => {
     const { model, fallback } = await setup(async () => completed("x"), () => Response.json({}, { status: 429 }));
     fallback.answer.mockRejectedValueOnce(new ModelError("quota", "answered 429", { provider: "exosai", status: 429 }));
@@ -359,6 +395,9 @@ describe("failureReason", () => {
     expect(failureReason(rejected(said))).toBe("plan");
   });
 
+  /** Hermes 1.0.4's own copy around what it takes for a billing failure on its `anthropic` provider. */
+  const outOfCredits = (said: string) => `Billing or credits exhausted: ${said}\n\nanthropic reported that your Claude subscription usage is exhausted for claude-sonnet-5-6 (included quota + extra-usage credits).\nOptions: wait for the billing cycle to reset, or add extra usage at https://claude.ai/settings/usage\nYou can also switch to an Anthropic API key or another provider with /model <model> --provider <provider>.`;
+
   it.each([
     "HTTP 429: The usage limit has been reached",
     "The usage limit has been reached",
@@ -367,9 +406,45 @@ describe("failureReason", () => {
     "You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), or try again at 3:00 PM.",
     "Codex usage limit reached.",
     "Codex provider quota exhausted (429). Credentials are still valid; retry after the usage limit resets.",
-    "HTTP 429: You've reached your spend limit. Contact your administrator for more access.",
-  ])("counts Codex's usage limits as a quota, not a lost plan: %s", (text) => {
+  ])("counts Codex's usage limits, which reset by themselves, as a quota: %s", (text) => {
     expect(failureReason(text)).toBe("quota");
+    // Hermes calls some of them a billing failure too.
+    expect(failureReason(outOfCredits(text))).toBe("quota");
+  });
+
+  it.each([
+    // Anthropic's documented messages, as Hermes 1.0.4 passes them on: `HTTP <status>: <error.message>`.
+    "HTTP 400: Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
+    "HTTP 400: You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.",
+    "HTTP 400: You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.",
+    "HTTP 429: You have reached your API usage limits: your organization has crossed its monthly API usage threshold, set based on your organization's API tier. You will regain access on 2027-01-01 at 00:00 UTC.",
+    // Documented statuses, types and codes whose message isn't: Hermes shows the body when it finds no message.
+    "HTTP 402: Payment required",
+    "HTTP 402: Check your payment details.",
+    "Error code: 402 - {'type': 'error', 'error': {'type': 'billing_error'}}",
+    "HTTP 429: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"details\":{\"error_code\":\"enforced_spend_limit_reached\"}}}",
+    // Codex's, for a limit an administrator set: unlike its usage limits, someone has to raise it.
+    "HTTP 429: You've reached your spend limit. Contact your administrator for more access.",
+  ])("tells that the provider won't bill (#291): %s", (said) => {
+    expect(failureReason(said)).toBe("billing");
+    expect(failureReason(outOfCredits(said))).toBe("billing");
+  });
+
+  it.each([
+    ["quota", "HTTP 429: This request would exceed your organization's rate limit of 50,000 input tokens per minute."],
+    ["quota", "HTTP 429: Number of request tokens has exceeded your per-minute rate limit"],
+    ["failed", "HTTP 529: Overloaded"],
+    ["failed", "HTTP 400: max_tokens: 402 is less than the thinking budget"],
+    // A Claude subscription's extra usage: Anthropic also words a content refusal this way, so Hermes doesn't trust it either.
+    ["failed", "HTTP 400: You're out of extra usage. Add more at claude.ai/settings/usage and keep going."],
+    ["plan", "HTTP 402: {\"detail\":{\"code\":\"deactivated_workspace\"}}"],
+    ["signin", "HTTP 401: invalid x-api-key"],
+    // Hermes 1.0.4's copy for a refused API key.
+    ["signin", "Anthropic rejected your API key, so the model can't be reached. Update it in Settings → Providers, or run `hermes setup` in a terminal.\n\nProvider said: HTTP 401: invalid x-api-key"],
+    ["signin", "HTTP 403: Your API key does not have permission to use the specified resource."],
+    ["signin", "Provider authentication failed: No Anthropic credentials found. Run 'hermes auth add anthropic' to sign in, or set ANTHROPIC_TOKEN / ANTHROPIC_API_KEY."],
+  ] as const)("doesn't take other failures for billing (%s): %s", (reason, said) => {
+    expect(failureReason(said)).toBe(reason);
   });
 
   it.each([
