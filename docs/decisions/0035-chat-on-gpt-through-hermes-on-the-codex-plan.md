@@ -1,6 +1,6 @@
 # 0035. Gogo's chat runs on gpt-6.2-sol through Hermes on the Codex plan
 
-- Status: Accepted
+- Status: Accepted; superseded in part by [0036](0036-chat-on-claude-through-hermes-on-the-anthropic-api.md) (the chat model: Hermes runs `claude-sonnet-5-6` on Anthropic's API since 22 December 2026)
 - Date: 2026-12-21
 - Links: #231 (E21), decided by Aldio (Web Tech); supersedes in part [0032](0032-model-call-through-hermes-on-the-ultra-plan.md) (the model and the plan); the seat of [0033](0033-image-generation-through-hermes-on-the-codex-plan.md) and [0034](0034-web-search-through-hermes-on-the-codex-plan.md); /privasi and /ketentuan in gdgoc-ipb-university/gdgoc-web#920
 
