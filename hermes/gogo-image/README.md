@@ -32,6 +32,6 @@ The headers are Hermes's own for Codex (`originator: hermes-agent`, `User-Agent:
 
 ## Install
 
-Copy this folder to `$HERMES_HOME/plugins/image_gen/gogo-image/` of the production Hermes profile and enable it with `hermes plugins enable image_gen/gogo-image`. It needs Hermes's Codex sign-in (`hermes auth add openai-codex`, #252). Production runs at `low`: set `GOGO_IMAGE_QUALITY=low` in the profile's environment ([DEPLOY](../../docs/DEPLOY.md#chat-through-hermes-on-the-codex-plan)). On the Codex seat, low took 24.6 s and medium 83 s, past the plugin's 75 s limit (#248). `medium` or `high` there change the quality; anything else is `low`.
+Copy this folder to `$HERMES_HOME/plugins/image_gen/gogo-image/` of the production Hermes profile and enable it with `hermes plugins enable image_gen/gogo-image`. It needs Hermes's Codex sign-in (`hermes auth add openai-codex`, #252). Production runs at `low`: set `GOGO_IMAGE_QUALITY=low` in the profile's environment ([DEPLOY](../../docs/DEPLOY.md#chat-through-hermes)). On the Codex seat, low took 24.6 s and medium 83 s, past the plugin's 75 s limit (#248). `medium` or `high` there change the quality; anything else is `low`.
 
 Its tests run with `python3 -m unittest discover -s hermes`, against a local stub, without Hermes.
