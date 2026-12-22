@@ -268,7 +268,7 @@ Before starting: a release with #211's stack is on Mitya, and the Mac has a chec
 
 ## Chat through Hermes
 
-With `CHAT_PROVIDER=hermes` only the model call leaves the bot: each turn goes to a production Hermes Agent 1.0.4 on Mitya ([ADR 0032](decisions/0032-model-call-through-hermes-on-the-ultra-plan.md), #231). Hermes runs `claude-sonnet-5-6` on Anthropic's API since 22 December 2026 ([ADR 0036](decisions/0036-chat-on-claude-through-hermes-on-the-anthropic-api.md)). Images and web search stay on OpenAI, through Hermes's `openai-codex` sign-in on a Codex seat, with the workspace owner's agreement. The bot's alerts still call this section "Chat through Hermes on the Codex plan". Hermes's `gogo-tools` plugin forwards every tool call back to the bot, which runs it with its usual checks. When Hermes can't answer, the same turn goes to ExosAI. The profile was set up in #237 and checked in #238.
+With `CHAT_PROVIDER=hermes` only the model call leaves the bot: each turn goes to a production Hermes Agent 1.0.4 on Mitya ([ADR 0032](decisions/0032-model-call-through-hermes-on-the-ultra-plan.md), #231). Hermes runs `claude-sonnet-5-6` on Anthropic's API since 22 December 2026 ([ADR 0036](decisions/0036-chat-on-claude-through-hermes-on-the-anthropic-api.md)). Images and web search stay on OpenAI, through Hermes's `openai-codex` sign-in on a Codex seat, with the workspace owner's agreement. Hermes's `gogo-tools` plugin forwards every tool call back to the bot, which runs it with its usual checks. When Hermes can't answer, the same turn goes to ExosAI. The profile was set up in #237 and checked in #238.
 
 **What runs on Mitya.** System units under the `gogo-hermes-prod` account, apart from the bot's user units and from Gogo Private's `gogo-hermes`:
 
@@ -308,12 +308,13 @@ The bot's environment file holds `HERMES_API_KEY`, `HERMES_BRIDGE_SECRET` and `E
 - `busy`: Hermes was already running its 4 turns.
 - `unreachable`: the service is down.
 - `rejected`: the API key differs between the two files.
-- `signin`: Anthropic refused the API key (401 or 403). Check `ANTHROPIC_API_KEY` in `/srv/gogo-hermes/.env`, and the key in the Anthropic Console. The alert still says a plan's sign-in failed and points to Signing in to Codex again, which doesn't help here.
+- `signin`: the provider refused Hermes's credentials (401 or 403), or Hermes has none. Check `ANTHROPIC_API_KEY` in `/srv/gogo-hermes/.env`, and the key in the Anthropic Console. Signing in to Codex again, below, helps only after a rollback to Codex.
+- `billing`: the provider won't bill the requests: the credit balance is too low, or a spend limit was reached, the one set in the Anthropic Console or the usage tier's. Add credits under Billing in the Anthropic Console, or raise the limit under [Spend limits](https://platform.claude.com/spending/spend-limits).
 - `plan`: with a model on a plan, as on Codex, the plan behind the model ended or no longer allows it: the seat or its plan ended, the workspace refused third-party or Codex access (such as `3p_delegated_access_policy_denied`), the account or workspace was deactivated, or the model isn't in the plan. Google's "doesn't have an active Google AI Ultra plan" is one (ADR 0035). Signing in again won't help: point `model.provider` and `model.default` in `/srv/gogo-hermes/config.yaml` at a model and provider Hermes can still use, then `sudo systemctl restart gogo-hermes-prod`, or roll back (above).
-- `quota`: a rate limit, or a spend limit reached in the Anthropic Console. It posts nothing.
-- `timeout` or `failed`. An error text the bot doesn't recognise is `failed`, and posts nothing. Anthropic's low credit balance and overload are `failed`, and so is a missing `anthropic` package.
+- `quota`: a rate limit, or a plan's usage limit such as Codex's, which resets by itself. It posts nothing.
+- `timeout` or `failed`. An error text the bot doesn't recognise is `failed`, and posts nothing. Anthropic's overload is `failed`, and so is a missing `anthropic` package.
 
-After `signin`, `plan`, `quota` or `rejected`, turns go straight to ExosAI for 5 minutes before Hermes is tried again. A failed sign-in or a lost plan posts once to `#incident-report` through `INCIDENT_WEBHOOK_URL`, and again only after Hermes has answered in between. When Hermes answers again, the bot posts that it recovered.
+After `signin`, `billing`, `plan`, `quota` or `rejected`, turns go straight to ExosAI for 5 minutes before Hermes is tried again. `signin`, `billing` and `plan` each post once to `#incident-report` through `INCIDENT_WEBHOOK_URL`, and again only after Hermes has answered in between. When Hermes answers again, the bot posts that it recovered.
 
 **The Codex sign-in** is now only for images and search, which share Hermes's one `openai-codex` sign-in. Hermes refreshes it by itself. When an image or a search logs `signin`, see Signing in to Codex again, below.
 

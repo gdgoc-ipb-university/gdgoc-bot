@@ -82,9 +82,12 @@ describe("statusEmbed", () => {
   });
 
   it("says with Hermes which engine answered last, and why ExosAI did (#236)", () => {
-    const hermes = (lastFallback: "busy" | undefined) => values({ ...BUSY, chat: { ...BUSY.chat!, provider: "hermes", lastModel: lastFallback ? "deepseek-v4.1-flash:free" : "gemini-4-neon", lastFallback } })?.[1]?.split("\n");
+    const hermes = (lastFallback: "busy" | "signin" | "quota" | "billing" | undefined) => values({ ...BUSY, chat: { ...BUSY.chat!, provider: "hermes", lastModel: lastFallback ? "deepseek-v4.1-flash:free" : "gemini-4-neon", lastFallback } })?.[1]?.split("\n");
     expect(hermes(undefined)?.slice(-2)).toEqual(["Model terakhir: `gemini-4-neon`", "Dijawab terakhir oleh Hermes"]);
     expect(hermes("busy")?.at(-1)).toBe("Dijawab terakhir oleh ExosAI, cadangan: Hermes sedang penuh");
+    expect(hermes("billing")?.at(-1)).toBe("Dijawab terakhir oleh ExosAI, cadangan: saldo atau batas biaya model Hermes habis");
+    // They happen on an API key as well as on a plan (#291).
+    for (const reason of ["signin", "quota", "billing"] as const) expect(hermes(reason)?.at(-1)).not.toContain("paket");
     // Other providers don't say it.
     expect(values(BUSY)?.[1]).not.toContain("Dijawab terakhir");
   });

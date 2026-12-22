@@ -2,18 +2,18 @@ import { incidentTime, type IncidentPoster } from "../incident.ts";
 import type { Logger } from "../log.ts";
 
 /**
- * Tells the Core Team's incident channel when the chat's calls to Anthropic (#86) or to the
- * ChatGPT plan (#211) fail in a way a person must fix: the key or the sign-in, the billing or
- * the plan, or a rate limit, overload or connection problem that lasts. Each kind posts at most
- * once per cooldown, and the next answer after a post says the chat recovered, once. In memory:
- * a restart forgets what was posted.
+ * Tells the Core Team's incident channel when the chat's calls to Anthropic (#86), to the
+ * ChatGPT plan (#211) or through Hermes (#236) fail in a way a person must fix: the key or the
+ * sign-in, the billing or the plan, or a rate limit, overload or connection problem that lasts.
+ * Each kind posts at most once per cooldown, and the next answer after a post says the chat
+ * recovered, once. In memory: a restart forgets what was posted.
  *
  * A post carries fixed text, the provider's status and error type or code, and the time: never
  * what a member wrote, a name, the key or a token.
  */
 
 /**
- * A failure someone has to look at: the key or the sign-in, Anthropic's billing, the ChatGPT
+ * A failure someone has to look at: the key or the sign-in, the provider's billing, the ChatGPT
  * plan's limit or the plan behind Hermes's model ending, plan usage not allowed for the account
  * or workspace, a rate limit or overload that lasts, or the connection.
  */
@@ -38,9 +38,9 @@ export interface ChatWatch {
 export type AlertProvider = "anthropic" | "chatgpt" | "hermes";
 
 /**
- * Providers whose alert posts once per outage, not again after the cooldown: a lost sign-in or
- * plan stays lost until someone acts, and ExosAI answers meanwhile (#236), so one post until
- * Hermes answers again is enough.
+ * Providers whose alert posts once per outage, not again after the cooldown: a refused key, a lost
+ * plan or spent credits stay so until someone acts, and ExosAI answers meanwhile (#236), so one
+ * post until Hermes answers again is enough.
  */
 const ONCE_PER_OUTAGE = new Set<AlertProvider>(["hermes"]);
 
@@ -112,15 +112,21 @@ const TEXT: Record<AlertProvider, Partial<Record<IncidentKind, Text>>> = {
       after: "the timeouts or lost connections",
     },
   },
+  // The bot can't see which provider or model Hermes runs, so no text states it.
   hermes: {
     key: {
-      what: "Hermes could not sign in to its model's plan: the sign-in expired or was revoked.",
-      check: "the production Hermes profile's sign-in on the bot's host, and sign in again as in docs/DEPLOY.md (\"Signing in to Codex again\"). Until then ExosAI answers members; this posts once until Hermes answers again.",
-      after: "the sign-in problem",
+      what: "The provider behind Hermes's model doesn't accept Hermes's credentials: the API key is missing, rejected or disabled, or a plan's sign-in expired or was revoked.",
+      check: "the API key in `/srv/gogo-hermes/.env` on the bot's host, and that it is still active in the Anthropic Console, or with whichever provider Hermes uses now. Only if Hermes is back on a plan such as Codex, sign in again as in docs/DEPLOY.md (\"Signing in to Codex again\"). Until then ExosAI answers members; this posts once until Hermes answers again.",
+      after: "the key or sign-in problem",
+    },
+    billing: {
+      what: "The provider behind Hermes's model won't bill the chat's requests: the credits ran out or a spend limit was reached.",
+      check: "the credit balance under Billing and the spend limits in the Anthropic Console, or the billing page of whichever provider Hermes uses now. Until then ExosAI answers members; this posts once until Hermes answers again.",
+      after: "the billing problem",
     },
     plan: {
       what: "The plan behind Hermes's model ended or no longer allows it: the seat or its plan ended, the workspace refused access, or the account or workspace was deactivated (plan ended).",
-      check: "the seat's plan and workspace. Signing in again won't help: move Hermes to another model or provider, or roll the chat back, as in docs/DEPLOY.md (\"Chat through Hermes on the Codex plan\"). Until then ExosAI answers members; this posts once until Hermes answers again.",
+      check: "the seat's plan and workspace. Signing in again won't help: move Hermes to another model or provider, or roll the chat back, as in docs/DEPLOY.md (\"Chat through Hermes\"). Until then ExosAI answers members; this posts once until Hermes answers again.",
       after: "the plan ending",
     },
   },
