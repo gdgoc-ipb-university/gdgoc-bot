@@ -181,7 +181,7 @@ describe("the alerts on Hermes (#236)", () => {
     return { alerts, posts, wait };
   }
 
-  it("posts a failed sign-in once per outage, past the cooldown, then again after Hermes answered", async () => {
+  it("posts refused credentials once per outage, past the cooldown, then again after Hermes answered", async () => {
     const { alerts, posts, wait } = hermes();
     const signin: Incident = { kind: "key", status: undefined, type: "signin" };
     alerts.failed(signin);
@@ -191,16 +191,18 @@ describe("the alerts on Hermes (#236)", () => {
     expect(posts()).toHaveLength(1);
     expect(posts()[0]?.split("\n").slice(0, 3)).toEqual([
       "**Gogo alert** · chat (Hermes)",
-      "Hermes could not sign in to its model's plan: the sign-in expired or was revoked.",
+      "The provider behind Hermes's model doesn't accept Hermes's credentials: the API key is missing, rejected or disabled, or a plan's sign-in expired or was revoked.",
       "Status: no response signin",
     ]);
+    // The key first; the Codex sign-in only for a plan (#291).
+    expect(posts()[0]).toMatch(/Check: the API key in `\/srv\/gogo-hermes\/\.env`.+Anthropic Console.+Only if Hermes is back on a plan such as Codex, sign in again/);
     expect(posts()[0]).toContain("Until then ExosAI answers members");
     alerts.answered();
     alerts.failed(signin);
     await alerts.settled();
     expect(posts()).toHaveLength(3);
-    expect(posts()[1]).toBe("**Gogo alert** · chat (Hermes) · recovered: Hermes answered again at 23 Nov 2026, 00:40:05 WIB, after the sign-in problem.");
-    expect(posts()[2]).toContain("could not sign in");
+    expect(posts()[1]).toBe("**Gogo alert** · chat (Hermes) · recovered: Hermes answered again at 23 Nov 2026, 00:40:05 WIB, after the key or sign-in problem.");
+    expect(posts()[2]).toContain("doesn't accept Hermes's credentials");
   });
 
   it("posts a lost plan once per outage, pointing away from signing in again, then that Hermes recovered", async () => {
@@ -216,10 +218,19 @@ describe("the alerts on Hermes (#236)", () => {
       "The plan behind Hermes's model ended or no longer allows it: the seat or its plan ended, the workspace refused access, or the account or workspace was deactivated (plan ended).",
       "Status: no response plan",
     ]);
-    expect(posts()[0]).toContain("Check: the seat's plan and workspace. Signing in again won't help: move Hermes to another model or provider, or roll the chat back, as in docs/DEPLOY.md");
+    expect(posts()[0]).toContain("Check: the seat's plan and workspace. Signing in again won't help: move Hermes to another model or provider, or roll the chat back, as in docs/DEPLOY.md (\"Chat through Hermes\").");
     alerts.answered();
     await alerts.settled();
     expect(posts()[1]).toBe("**Gogo alert** · chat (Hermes) · recovered: Hermes answered again at 23 Nov 2026, 00:40:05 WIB, after the plan ending.");
+  });
+
+  it("points at Billing and the spend limits when the provider won't bill, without naming it as Hermes's provider (#291)", async () => {
+    const { alerts, posts } = hermes();
+    alerts.failed({ kind: "billing", status: undefined, type: "billing" });
+    await alerts.settled();
+    const [what, , , check] = posts()[0]?.split("\n").slice(1) ?? [];
+    expect(what).toBe("The provider behind Hermes's model won't bill the chat's requests: the credits ran out or a spend limit was reached.");
+    expect(check).toMatch(/Billing and the spend limits in the Anthropic Console, or .+whichever provider Hermes uses.+ExosAI answers members/);
   });
 });
 
