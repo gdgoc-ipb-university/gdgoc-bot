@@ -1,7 +1,7 @@
 import type { Logger } from "../log.ts";
 import { toSiteFact, type CommunityFact, type SiteFact as StoredSiteFact, type Store } from "../store/store.ts";
 import type { ChangeBy, FactChange, Queued, TeacherChange } from "../store/sync.ts";
-import { SiteApiError, isTransient } from "./api.ts";
+import { createBackoff } from "./backoff.ts";
 import type { FactPush, FactResult, GogoSync, SiteChannel, SiteChanges, SiteFact, TeacherResult } from "./gogo.ts";
 
 /**
@@ -14,8 +14,6 @@ import type { FactPush, FactResult, GogoSync, SiteChannel, SiteChanges, SiteFact
 
 /** Between rounds while all is well. */
 export const SYNC_INTERVAL_MS = 60_000;
-/** The longest wait between rounds while the site fails. */
-export const SYNC_MAX_BACKOFF_MS = 10 * 60_000;
 /** The site takes at most this many changes per push. */
 export const FACT_PUSH_LIMIT = 100;
 export const TEACHER_PUSH_LIMIT = 50;
@@ -93,9 +91,7 @@ export function createSyncLoop({ store, site, log, now = Date.now, teacherName =
   let timer: NodeJS.Timeout | undefined;
   let running: Promise<boolean> | undefined;
   let stopped = false;
-  let delay = SYNC_INTERVAL_MS;
-  /** Failures that need a person are logged once until a round succeeds. */
-  let reported: string | undefined;
+  const backoff = createBackoff({ name: "site sync", interval: SYNC_INTERVAL_MS, log });
   /** Whether to queue what the site never got, after the next pull: at start, and after a new store or a full outbox. */
   let requeue = true;
   /** The full outbox is logged once until it empties. */
@@ -380,24 +376,11 @@ export function createSyncLoop({ store, site, log, now = Date.now, teacherName =
         if (sync.outboxSize() === 0) overflowing = false;
         await afterRound?.();
         sync.setSyncState(SYNC_STATE.lastSync, String(now()));
-        if (reported) log.info("site sync works again");
-        reported = undefined;
-        delay = SYNC_INTERVAL_MS;
+        backoff.worked();
         return true;
       } catch (error) {
         sync.release();
-        if (!(error instanceof SiteApiError)) {
-          log.error("site sync failed", { error });
-        } else if (isTransient(error) && error.kind !== "unavailable") {
-          // Down or busy: the outbox waits, and the next round comes later.
-          log.warn("site sync could not reach the site", { kind: error.kind, status: error.status, endpoint: error.endpoint, outbox: sync.outboxSize() });
-        } else if (reported !== error.kind) {
-          // A wrong key, a missing route, a bad request or a site without the key needs a person.
-          reported = error.kind;
-          log.error("site sync needs someone to look", { kind: error.kind, status: error.status, endpoint: error.endpoint, error });
-        }
-        const asked = error instanceof SiteApiError ? (error.retryAfterMs ?? 0) : 0;
-        delay = Math.min(Math.max(delay * 2, asked), SYNC_MAX_BACKOFF_MS);
+        backoff.failed(error, { outbox: sync.outboxSize() });
         return false;
       } finally {
         running = undefined;
@@ -410,7 +393,7 @@ export function createSyncLoop({ store, site, log, now = Date.now, teacherName =
     if (stopped) return;
     timer = setTimeout(() => {
       void round().then(schedule);
-    }, delay);
+    }, backoff.delay());
     timer.unref();
   }
 

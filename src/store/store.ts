@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { DM_MIGRATION, createDmStore, type DmStore } from "./dms.ts";
 import { SYNC_MIGRATION, createSyncStore, type ChangeBy, type SiteFactFields, type SyncStore } from "./sync.ts";
 
 /** Next to posts.json and the updater's state on the VM: ~/.local/state/gdgoc-bot/store.db. */
@@ -102,6 +103,8 @@ export const MIGRATIONS: readonly string[] = [
    ALTER TABLE community_facts ADD COLUMN taught_as TEXT CHECK (taught_as IN ('staff', 'trusted'));`,
   // 8 (#129): the website sync's ids, versions, outbox, state and daily counts.
   SYNC_MIGRATION,
+  // 9 (gdgoc-web#929): the DM inbox's outbox, notices and sent replies.
+  DM_MIGRATION,
 ];
 
 export type AnnouncementKind = "event" | "task";
@@ -372,6 +375,8 @@ export interface Store {
   purgeMarks(now: number): number;
   /** The website sync's outbox, state and counts (#129). */
   sync: SyncStore;
+  /** The DM inbox (gdgoc-web#929). */
+  dms: DmStore;
   close(): void;
 }
 
@@ -718,6 +723,7 @@ function statements(db: DatabaseSync): Store {
       sync.clear();
     },
     sync,
+    dms: createDmStore(db),
     mark: (key, now) => (selectMark.get(key, now) as { value: number } | undefined)?.value,
     setMark: (key, value, expiresAt) => void upsertMark.run({ key, value, expiresAt }),
     addMark: (key, by, expiresAt, now) => (addToMark.get({ key, by, expiresAt, now }) as { value: number }).value,
