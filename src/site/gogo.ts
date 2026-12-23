@@ -1,5 +1,6 @@
 import { SiteApiError, parseRetryAfter, type SiteApiErrorKind } from "./api.ts";
 import { ShapeError, array, boolean, day, nullable, number, object, oneOf, optional, string, type Check, type Checked } from "./shape.ts";
+import type { DmEvent, DmResult } from "../store/dms.ts";
 import type { ActivityCounts, ChangeBy, SiteFactFields } from "../store/sync.ts";
 
 /**
@@ -74,6 +75,11 @@ const responses = {
     teachers: number,
     ...stamped,
   }),
+  dms: object({
+    replies: array(object({ id: string, userId: string, text: string })),
+    takeovers: array(object({ userId: string, until: number })),
+    ...stamped,
+  }),
   imported: object({ error: oneOf("already_imported"), facts: array(object({ ref: string, id: string })) }),
 };
 
@@ -121,6 +127,8 @@ export interface GogoSync {
   pushTeachers(changes: readonly TeacherPush[]): Promise<Checked<typeof responses.teachers>>;
   channels(channels: readonly ChannelReport[]): Promise<Checked<typeof responses.channels>>;
   activity(days: readonly ActivityDay[]): Promise<Checked<typeof responses.activity>>;
+  /** DM events and what became of staff replies (gdgoc-web#929); the replies waiting and the conversations staff hold come back. */
+  dms(push: { events: readonly DmEvent[]; results: readonly DmResult[] }): Promise<Checked<typeof responses.dms>>;
   /** The one-time import; a second call's 409 comes back as the site's ref-to-id map. */
   import(body: ImportBody): Promise<ImportAnswer>;
 }
@@ -197,6 +205,7 @@ export function createGogoSync({ url, key, fetch = globalThis.fetch, timeoutMs =
     pushTeachers: (list) => call("teachers", { method: "POST", body: { changes: list } }, oneEach(responses.teachers, list.length)),
     channels: (list) => call("channels", { method: "POST", body: { channels: list } }, responses.channels),
     activity: (days) => call("activity", { method: "POST", body: { days } }, responses.activity),
+    dms: (push) => call("dms", { method: "POST", body: push }, responses.dms),
     import: (body) =>
       call<ImportAnswer>(
         "import",

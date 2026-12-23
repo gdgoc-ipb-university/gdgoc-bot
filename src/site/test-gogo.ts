@@ -1,5 +1,6 @@
 import { SiteApiError } from "./api.ts";
 import type { ChannelReport, FactPush, FactResult, GogoSync, ImportAnswer, ImportBody, SiteChannel, SiteFact as CheckedFact, SiteTeacher, TeacherPush, TeacherResult } from "./gogo.ts";
+import type { DmEvent, DmResult } from "../store/dms.ts";
 import type { SiteFactFields } from "../store/sync.ts";
 
 /**
@@ -20,6 +21,8 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
   const channelSettings = new Map<string, SiteChannel>();
   let channelsConfigured = false;
   const calls: { endpoint: string; body?: unknown }[] = [];
+  /** The DM inbox (gdgoc-web#929): what the site has of each message, the replies waiting, their outcomes, and what staff hold. */
+  const dms = { messages: new Map<string, DmEvent>(), replies: [] as { id: string; userId: string; text: string }[], results: [] as DmResult[], takeovers: [] as { userId: string; until: number }[] };
   const reported = { channels: [] as ChannelReport[][], activity: [] as unknown[] };
   /** Versions the current push wrote, which count as the bot's own. */
   let ownVersions = new Set<number>();
@@ -146,6 +149,20 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
       reported.activity.push(days);
       return { days: days.length, skipped: [], ...stamp() };
     },
+    async dms({ events, results }) {
+      fail("dms");
+      calls.push({ endpoint: "dms", body: { events, results } });
+      for (const event of events) {
+        const known = dms.messages.get(event.id);
+        // Stored once per message id; an edit or a delete only of one the site has.
+        if (event.op === "message" ? !known : known !== undefined) dms.messages.set(event.id, event);
+      }
+      for (const result of results) {
+        dms.results.push(result);
+        dms.replies = dms.replies.filter((reply) => reply.id !== result.id);
+      }
+      return done("dms", { replies: [...dms.replies], takeovers: [...dms.takeovers], ...stamp() });
+    },
     async import(body: ImportBody): Promise<ImportAnswer> {
       fail("import");
       calls.push({ endpoint: "import", body });
@@ -170,6 +187,7 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
     facts,
     teachers,
     calls,
+    dms,
     reported,
     /** Staff on the page. */
     page: {
