@@ -98,6 +98,11 @@ export interface ChatConfig {
   channelIds: readonly string[];
   dms: boolean;
   /**
+   * `CHAT_DM_INBOX` (gdgoc-web#929): sends DMs to the website's inbox, where moderators read and answer them, after
+   * telling each person once. Off by default, and only while the site's /privasi says so.
+   */
+  dmInbox?: boolean;
+  /**
    * Reads every message in the chat channels, when Discord allows it (ADR 0007), to follow
    * their conversations. Off, it reads only messages for the bot.
    */
@@ -415,6 +420,9 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
   const chatChannelIds = idList("CHAT_CHANNEL_IDS");
   const dmSwitch = optional("CHAT_DMS")?.toLowerCase() ?? "false";
   if (dmSwitch !== "true" && dmSwitch !== "false") problems.push("CHAT_DMS is not true or false");
+  const inboxSwitch = optional("CHAT_DM_INBOX")?.toLowerCase() ?? "false";
+  if (inboxSwitch !== "true" && inboxSwitch !== "false") problems.push("CHAT_DM_INBOX is not true or false");
+  if (inboxSwitch === "true" && !siteSyncKey) problems.push("CHAT_DM_INBOX is set without SITE_SYNC_KEY");
   const followSwitch = optional("CHAT_FOLLOW")?.toLowerCase() ?? "true";
   if (followSwitch !== "true" && followSwitch !== "false") problems.push("CHAT_FOLLOW is not true or false");
   const webSwitch = optional("CHAT_WEB")?.toLowerCase() ?? "true";
@@ -518,6 +526,7 @@ export function loadConfig(env: Readonly<Record<string, string | undefined>>): C
             thinkingLevel: thinkingLevel as ThinkingLevel,
             channelIds: chatChannelIds,
             dms: dmSwitch === "true",
+            dmInbox: inboxSwitch === "true",
             follow: followSwitch === "true",
             web: webSwitch === "true",
             dailyLimit,

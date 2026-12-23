@@ -51,7 +51,7 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   // Reading every message in the chat channels needs an intent that Discord refuses unless the Developer Portal allows it.
   const reads = config.chat?.follow && config.chat.channelIds.length > 0 ? await messageContentAllowed(rest, log) : false;
   // One client, so the commands, the announcements and the reminders share its cache.
-  const client = options.client ?? createClient({ messageContent: reads });
+  const client = options.client ?? createClient({ messageContent: reads, dmInbox: config.chat?.dms === true && config.chat.dmInbox === true });
   const siteApi = options.siteApi ?? (config.siteApi && createSiteApi(config.siteApi));
   const startedAt = Date.now();
 

@@ -15,6 +15,7 @@ import type { ActivityCounts } from "../store/sync.ts";
 import type { PublicChannel } from "./channels.ts";
 import { ROAST_OPT_OUT_MS, roastWish } from "./roast.ts";
 import { createBuffer, type Seen } from "./buffer.ts";
+import type { Inbox } from "./inbox.ts";
 import { ModelError, type ChatModel, type ModelAnswer } from "./gemini.ts";
 import type { FallbackReason } from "./hermes.ts";
 import { createImageActions, createImageCaps } from "./images.ts";
@@ -189,6 +190,8 @@ export interface ChatOptions {
   channels?: () => readonly PublicChannel[];
   /** Told of each change the chat makes to the community memory, for the memory log channel (#118). */
   factChanged?: (change: NonNullable<Applied["changed"]>) => void;
+  /** The website's DM inbox (gdgoc-web#929): told of Gogo's answers in DMs, and says where staff answer instead. */
+  inbox?: Pick<Inbox, "answered" | "takenOver">;
   /** How the chat waits while it paces its messages (#155); replaced in tests and the eval. */
   wait?: (ms: number, signal: AbortSignal) => Promise<boolean>;
 }
@@ -237,7 +240,7 @@ interface Burst {
  * with the display name of who wrote it, never their username or id.
  */
 export function createChat(options: ChatOptions) {
-  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, staffRoleIds = [], memberRoleId, creatorId, factChanged, wait = sleep } = options;
+  const { config, guildId, siteUrl, siteApi, store, model, knowledge, reads = false, log, now = Date.now, notesOpen = true, fetchImage = fetch, staffRoleIds = [], memberRoleId, creatorId, factChanged, wait = sleep, inbox } = options;
   const limits = createLimits();
   /** One turn at a time posts in a channel, thread or DM (#155). */
   const locks = createChannelLocks();
@@ -520,10 +523,15 @@ export function createChat(options: ChatOptions) {
     return where === "dm" || message.mentions.users.has(botId) || message.mentions.repliedUser?.id === botId || mentionsBotRole(message);
   }
 
+  /** Whether staff answer this DM instead of Gogo, for now. */
+  const heldByStaff = (message: Message) => !message.inGuild() && inbox?.takenOver(message.author.id) === true;
+
   /** Posts a line of code's own as a reply, such as a limit or a failure. */
   async function reply(message: Message, content: string): Promise<void> {
+    if (heldByStaff(message)) return;
     const posted: unknown = await message.reply({ content, ...pinging([]), failIfNotExists: false });
     keepOwn(message, idOf(posted), content, message.id);
+    if (!message.inGuild()) inbox?.answered(message, idOf(posted), content);
   }
 
   /**
@@ -651,6 +659,10 @@ export function createChat(options: ChatOptions) {
       else throw new Error("the channel takes no messages");
       const id = idOf(posted);
       keepOwn(message, id, kept, replyTo);
+      if (!message.inGuild()) {
+        if ("content" in body) inbox?.answered(message, id, body.content);
+        else inbox?.answered(message, id, "", body.files.map(({ name }) => ({ name, type: `image/${name.split(".").at(-1) ?? "png"}` })));
+      }
       return id;
     };
     return {
@@ -1062,6 +1074,7 @@ export function createChat(options: ChatOptions) {
       triages: config.triageDailyLimit > 0,
       provider: config.provider,
       limits: { perPerson: config.userDailyLimit, daily: config.dailyLimit },
+      dmInbox: inbox !== undefined,
       decides: deciding,
       asker: named(message.author.id),
       member,
@@ -1156,7 +1169,7 @@ export function createChat(options: ChatOptions) {
       targets,
       answering: message.id,
       heardAt: startedAt,
-      current: () => !burst.superseded && !stopping.signal.aborted,
+      current: () => !burst.superseded && !stopping.signal.aborted && !heldByStaff(message),
       links,
       compactCode: exosaiShaped(config.provider),
       fetches: config.provider === "anthropic",
@@ -1504,6 +1517,10 @@ export function createChat(options: ChatOptions) {
       // Without the message content intent, a message that isn't for the bot arrives without text.
       // A message with only an image, a sticker or a GIF is a message too (#110).
       if (!where || (!message.content && mediaOf(message).length === 0)) return;
+      if (heldByStaff(message)) {
+        log.info("chat left a DM to staff");
+        return;
+      }
       const forBot = isForBot(message, where);
       // "Jangan ledek aku": no teasing for them, kept in the store, until they take it back (#127 review).
       const wish = keepsFacts ? roastWish(message.content) : undefined;
@@ -1652,6 +1669,7 @@ export function createChat(options: ChatOptions) {
             triages: config.triageDailyLimit > 0,
             provider: config.provider,
             limits: { perPerson: config.userDailyLimit, daily: config.dailyLimit },
+            dmInbox: inbox !== undefined,
             creatorId,
             ...(keepsNotes && notesOpen ? { memory: { mode: "mati" as const, note: undefined, dm: false, tool: false } } : {}),
             facts,
