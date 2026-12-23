@@ -34,11 +34,12 @@ export async function messageContentAllowed(rest: Pick<REST, "get">, log: Logger
   return false;
 }
 
-export function createClient(options: { messageContent?: boolean } = {}): Client {
+export function createClient(options: { messageContent?: boolean; dmInbox?: boolean } = {}): Client {
   return new Client({
     intents: options.messageContent ? [...INTENTS, GatewayIntentBits.MessageContent] : INTENTS,
-    // DM channels are not cached, so discord.js needs partial channels to emit DMs.
-    partials: [Partials.Channel],
+    // DM channels are not cached, so discord.js needs partial channels to emit DMs. With partial messages it also tells of
+    // edits and deletes of messages it no longer holds, which the DM inbox follows (gdgoc-web#929).
+    partials: options.dmInbox ? [Partials.Channel, Partials.Message] : [Partials.Channel],
     // Nothing the bot sends pings @everyone, a role or a member unless it says so explicitly.
     allowedMentions: { parse: [] },
   });

@@ -1,4 +1,4 @@
-import { ApplicationFlags, IntentsBitField } from "discord.js";
+import { ApplicationFlags, IntentsBitField, Partials } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
 import { INTENTS, createClient, messageContentAllowed } from "./client.ts";
 import { createLogger } from "./log.ts";
@@ -13,6 +13,17 @@ describe("createClient", () => {
     } finally {
       await client.destroy();
     }
+  });
+});
+
+describe("partials", () => {
+  it.each([
+    [false, [Partials.Channel]],
+    [true, [Partials.Channel, Partials.Message]],
+  ])("take in messages the bot no longer holds only with the DM inbox: %s", async (dmInbox, partials) => {
+    const client = createClient({ dmInbox });
+    expect(client.options.partials).toEqual(partials);
+    await client.destroy();
   });
 });
 

@@ -1,10 +1,16 @@
-import { DiscordAPIError, RESTJSONErrorCodes } from "discord.js";
-import { describe, expect, it, vi } from "vitest";
+import { EventEmitter } from "node:events";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DiscordAPIError, Events, RESTJSONErrorCodes, type Client } from "discord.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
 import { openStore } from "../store/store.ts";
 import { ChannelType, PermissionFlagsBits, type Guild } from "discord.js";
 import { SiteApiError } from "../site/api.ts";
-import { REPORT_INTERVAL_MS, activityDays, channelReport, createSiteReports, memoryLogLine, sweepLeavers } from "./start.ts";
+import { fakeGogoSite } from "../site/test-gogo.ts";
+import { REPORT_INTERVAL_MS, activityDays, channelReport, createSiteReports, memoryLogLine, startChat, sweepLeavers } from "./start.ts";
+import { CHAT_CONFIG, IDS, fakeMessage, fakeModel } from "./test-chat.ts";
 
 const GUILD = "222222222222222222";
 const STAYED = "555555555555555555";
@@ -131,5 +137,86 @@ describe("createSiteReports (#129)", () => {
     reports.channelsChanged();
     await reports.send();
     expect(site.channels).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("the DM inbox (gdgoc-web#929)", () => {
+  beforeEach(() => void vi.useFakeTimers({ now: Date.UTC(2026, 11, 25, 3) }));
+  afterEach(() => void vi.useRealTimers());
+
+  async function setup(config: Partial<typeof CHAT_CONFIG>) {
+    const site = fakeGogoSite();
+    const { model } = fakeModel(["Halo juga!"]);
+    const sent: string[] = [];
+    const channel = { id: IDS.dm, send: async ({ content }: { content: string }) => (sent.push(content), { id: `20000000000000000${sent.length}` }), messages: { fetch: async () => new Map() } };
+    const client = Object.assign(new EventEmitter(), {
+      user: { id: IDS.bot, displayName: "Gogo" },
+      guilds: { cache: new Map() },
+      isReady: () => true,
+      users: { createDM: async () => channel },
+    });
+    const chat = await startChat({
+      client: client as unknown as Client,
+      config: { ...CHAT_CONFIG, ...config },
+      guildId: IDS.guild,
+      siteUrl: "https://www.example.com",
+      siteApi: undefined,
+      model,
+      syncSite: site.site,
+      storeFile: join(await mkdtemp(join(tmpdir(), "chat-")), "store.db"),
+      log: createLogger({ write: () => {} }),
+      wait: async (_ms, signal) => !signal.aborted,
+    });
+    client.emit(Events.ClientReady);
+    const write = async (id: string, content: string) => {
+      const fake = fakeMessage({ dm: true, mention: false, content, id, replyId: `${id.slice(0, -1)}9` });
+      Object.assign(fake.raw.channel, { send: channel.send, messages: channel.messages });
+      client.emit(Events.MessageCreate, fake.message);
+      await vi.advanceTimersByTimeAsync(5_000);
+      return { ...fake, answers: fake.replies.map((reply) => reply.content) };
+    };
+    return { site, sent, client, chat, write };
+  }
+
+  it("tells someone first, then answers, and from then on sends both sides, edits and deletes to the site", async () => {
+    const { site, sent, client, chat, write } = await setup({ dms: true, dmInbox: true });
+    expect((await write("100000000000000010", "Pertama")).answers).toEqual(["Halo juga!"]);
+    expect(sent).toHaveLength(1);
+    const next = await write("300000000000000010", "Kedua");
+    expect(next.answers).toEqual(["Halo juga!"]);
+    expect(sent).toHaveLength(1);
+    client.emit(Events.MessageUpdate, { partial: true, content: null }, Object.assign(next.raw, { content: "Kedua, diubah", editedTimestamp: Date.now(), partial: false }));
+    // An update without its text says nothing.
+    client.emit(Events.MessageUpdate, { partial: true, content: null }, { ...next.raw, content: null, partial: true });
+    client.emit(Events.MessageDelete, { id: next.message.id, channelId: IDS.dm, partial: true });
+    await vi.advanceTimersByTimeAsync(10_000);
+    const events = site.calls.filter((call) => call.endpoint === "dms").flatMap(({ body }) => (body as { events: { op: string; author?: string; text?: string }[] }).events);
+    expect(events.map(({ op, author, text }) => [op, author, text])).toEqual([
+      ["message", "person", "Kedua"], ["message", "gogo", "Halo juga!"], ["edit", undefined, "Kedua, diubah"], ["delete", undefined, undefined],
+    ]);
+    chat?.stop();
+  });
+
+  it("sends staff's reply as Gogo and leaves the person's next message to staff, whose text still reaches the site", async () => {
+    const { site, sent, chat, write } = await setup({ dms: true, dmInbox: true });
+    await write("100000000000000010", "Pertama");
+    site.dms.replies.push({ id: "balasan-1", userId: IDS.author, text: "Ini pengurus" });
+    site.dms.takeovers = [{ userId: IDS.author, until: Date.now() + 60_000 }];
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sent.at(-1)).toBe("Ini pengurus");
+    expect((await write("300000000000000010", "Makasih kak")).answers).toEqual([]);
+    expect([...site.dms.messages.values()]).toMatchObject([{ author: "person", text: "Makasih kak" }]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect((await write("300000000000000020", "Gogo?")).answers).toEqual(["Halo juga!"]);
+    chat?.stop();
+  });
+
+  it.each([{ dms: true }, { dms: false, dmInbox: true }])("tells nobody and sends nothing with %o", async (config) => {
+    const { site, sent, chat, write } = await setup(config);
+    await write("100000000000000010", "Pertama");
+    await write("300000000000000010", "Kedua");
+    expect(sent).toEqual([]);
+    expect(site.calls.some((call) => call.endpoint === "dms")).toBe(false);
+    chat?.stop();
   });
 });
