@@ -57,3 +57,4 @@ Records are not edited after they are accepted, except to mark them superseded. 
 | [0034](0034-web-search-through-hermes-on-the-codex-plan.md) | Gogo searches the web with gpt-6-luna through Hermes on the Codex plan, open to everyone with a members-only switch, capped per person and per day | 2026-12-17 |
 | [0035](0035-chat-on-gpt-through-hermes-on-the-codex-plan.md) | Gogo's chat runs on gpt-6.2-sol through Hermes on the Codex plan, after Google ended the Ultra plan; the chat model superseded by [0036](0036-chat-on-claude-through-hermes-on-the-anthropic-api.md) | 2026-12-21 |
 | [0036](0036-chat-on-claude-through-hermes-on-the-anthropic-api.md) | Gogo's chat runs on Claude Sonnet 5.6 through Hermes on the Anthropic API; images and web search stay on the Codex plan | 2026-12-22 |
+| [0037](0037-dms-in-the-website-inbox.md) | DMs with Gogo go to the website's inbox, after a notice, and staff answer there as Gogo | 2026-12-24 |

@@ -5,6 +5,7 @@ import type { MemoryTeachers } from "../commands/ingatan.ts";
 import type { CommunityFacts, MemoryChange } from "./facts.ts";
 import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
+import { createInbox } from "./inbox.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, exosaiShaped, supportsWeb, usesTools, type ChatConfig, type SiteApiConfig } from "../config.ts";
 import { createGogoSync, type GogoSync } from "../site/gogo.ts";
 import { createSyncLoop, type SyncLoop } from "../site/sync.ts";
@@ -162,10 +163,17 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   // Where and how the chat reads: the site's settings once staff saved them, only in public channels, else CHAT_CHANNEL_IDS;
   // a private channel the settings never set, like a staff test channel, stays with CHAT_CHANNEL_IDS (#143).
   const policy = channelPolicy(config.channelIds, () => syncLoop?.channels(), (channelId) => publicIds.has(channelId));
-  const chat = createChat({ ...options, store, model, knowledge, factChanged, channels: () => channels, policy });
+  // The website's DM inbox (gdgoc-web#929): only with its switch, DMs on, and the site to send them to.
+  const inbox = site && config.dms && config.dmInbox ? createInbox({ store, site, log, siteUrl: options.siteUrl, open: (userId) => client.users.createDM(userId) }) : undefined;
+  if (config.dmInbox && !config.dms) log.info("the dm inbox is off: CHAT_DMS isn't true");
+  const chat = createChat({ ...options, store, model, knowledge, factChanged, channels: () => channels, policy, inbox });
   syncLoop?.start();
   if (syncLoop) log.info("site sync on");
-  const listener = (message: Message) => void chat.handle(message);
+  // Staff's replies need Discord, so the inbox starts once connected.
+  const startInbox = () => inbox?.start();
+  client.once(Events.ClientReady, startInbox);
+  // Someone's first DM gets the inbox's notice before the answer.
+  const listener = (message: Message) => void (inbox && !message.inGuild() ? inbox.received(message).then(() => chat.handle(message)) : chat.handle(message));
   client.on(Events.MessageCreate, listener);
   // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
   const typing = ({ channel, user, startedTimestamp }: ClientEvents[Events.TypingStart][0]) => {
@@ -173,8 +181,16 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   };
   client.on(Events.TypingStart, typing);
   // A turn answering a message that's edited or deleted is dropped (#155); reading its channels, the chat keeps edits and forgets what's deleted.
-  const edited = (...[before, message]: ClientEvents[Events.MessageUpdate]) => chat.edit(message, before);
-  const deleted = (message: ClientEvents[Events.MessageDelete][0]) => chat.forget(message.channelId, [message.id]);
+  const edited = (...[before, message]: ClientEvents[Events.MessageUpdate]) => {
+    // With partial messages, Discord may tell of an update without the message's text.
+    if (message.partial) return;
+    chat.edit(message, before);
+    inbox?.edited(message);
+  };
+  const deleted = (message: ClientEvents[Events.MessageDelete][0]) => {
+    chat.forget(message.channelId, [message.id]);
+    inbox?.deleted(message.channelId, message.id);
+  };
   const purged = (...[messages, channel]: ClientEvents[Events.MessageBulkDelete]) => chat.forget(channel.id, [...messages.keys()]);
   client.on(Events.MessageUpdate, edited);
   client.on(Events.MessageDelete, deleted);
@@ -203,6 +219,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     channelIds: config.channelIds,
     reads: options.reads ?? false,
     dms: config.dms,
+    dmInbox: inbox !== undefined,
     dailyLimit: config.dailyLimit,
     incidentAlerts: alerting !== undefined && options.incidentWebhookUrl !== undefined,
     communityMemory: usesTools(config.provider),
@@ -226,6 +243,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       clearInterval(timer);
       clearInterval(sweep);
       syncLoop?.stop();
+      inbox?.stop();
+      client.off(Events.ClientReady, startInbox);
       client.off(Events.ClientReady, sweepNow);
       client.off(Events.ClientReady, readChannels);
       client.off(Events.ChannelCreate, channelChanged);

@@ -203,6 +203,7 @@ describe("loadConfig", () => {
       GEMINI_THINKING_LEVEL: "secret-looking-7",
       CHAT_CHANNEL_IDS: "888888888888888881,#bot-testing",
       CHAT_DMS: "on",
+      CHAT_DM_INBOX: "yes",
       CHAT_FOLLOW: "maybe",
       CHAT_WEB: "members",
       CHAT_DAILY_LIMIT: "0",
@@ -246,6 +247,7 @@ describe("loadConfig", () => {
       "GEMINI_THINKING_LEVEL is not one of minimal, low, medium, high, auto",
       "CHAT_CHANNEL_IDS is not a comma-separated list of Discord ids",
       "CHAT_DMS is not true or false",
+      "CHAT_DM_INBOX is not true or false",
       "CHAT_FOLLOW is not true or false",
       "CHAT_WEB is not true or false",
       "CHAT_DAILY_LIMIT is not a whole number from 1 to 10000",
@@ -269,6 +271,14 @@ describe("loadConfig", () => {
     expect(problemsOf({ ...site, SITE_API_KEY: key, SITE_SYNC_KEY: key })).toEqual(["SITE_SYNC_KEY is the same as SITE_API_KEY"]);
     // A problem names the variable, never its value.
     expect(problemsOf({ ...site, SITE_SYNC_KEY: "secret-looking-sync" }).join(" ")).not.toContain("secret-looking-sync");
+  });
+
+  it("keeps the DM inbox off unless asked for, which needs the site sync (gdgoc-web#929)", () => {
+    const site = { ...valid, SITE_API_URL: "https://example-deployment.convex.site", SITE_API_KEY: "read-key", GEMINI_API_KEY: "gemini-key", CHAT_DMS: "true" };
+    const sync = { SITE_SYNC_KEY: "s".repeat(32) };
+    expect(loadConfig({ ...site, ...sync }).chat?.dmInbox).toBe(false);
+    expect(loadConfig({ ...site, ...sync, CHAT_DM_INBOX: "True" }).chat?.dmInbox).toBe(true);
+    expect(problemsOf({ ...site, CHAT_DM_INBOX: "true" })).toEqual(["CHAT_DM_INBOX is set without SITE_SYNC_KEY"]);
   });
 
   it("reads the incident webhook, a Discord webhook URL only", () => {
@@ -303,6 +313,7 @@ describe("loadConfig", () => {
         thinkingLevel: DEFAULT_GEMINI_THINKING_LEVEL,
         channelIds: [channel],
         dms: false,
+        dmInbox: false,
         follow: true,
         web: true,
         dailyLimit: DEFAULT_CHAT_DAILY_LIMIT,

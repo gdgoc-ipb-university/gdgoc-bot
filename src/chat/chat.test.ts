@@ -32,6 +32,7 @@ function base(
     channels?: Parameters<typeof createChat>[0]["channels"];
     policy?: Parameters<typeof createChat>[0]["policy"];
     factChanged?: Parameters<typeof createChat>[0]["factChanged"];
+    inbox?: Parameters<typeof createChat>[0]["inbox"];
     /** The fake timers' clock, for waits that run on timers. */
     clock?: () => number;
     /** Another chat's store, as after a restart. */
@@ -63,6 +64,7 @@ function base(
     channels: options.channels,
     policy: options.policy,
     factChanged: options.factChanged,
+    inbox: options.inbox,
     log,
     now: current,
     // Pacing has tests of its own; here messages go out at once.
@@ -2331,5 +2333,63 @@ describe("its creator (#155)", () => {
     const asked = tooled(["Halo!"]);
     await asked.send({ author: { id: CREATOR_ID }, names: { nickname: null, globalName: "Aldio" } });
     expect(asked.requests[0]?.turns.at(-1)?.text).toContain('dari="Aldio" pembuat="ya" sekarang="ya"');
+  });
+});
+
+describe("the website's DM inbox (gdgoc-web#929)", () => {
+  const dm = { dm: true, mention: false, content: "Aku mau cerita soal tugasku" };
+  function inboxed(options: Parameters<typeof setup>[0] = {}) {
+    const held = new Set<string>();
+    const answered = vi.fn();
+    return { held, answered, ...setup({ ...options, config: { dms: true, ...options.config }, inbox: { answered, takenOver: (userId) => held.has(userId) } }) };
+  }
+
+  it("is told what Gogo answers in a DM and to which message, fixed lines included, and nothing from a channel", async () => {
+    const { send, answered } = inboxed({ answers: ["Cerita aja!", new ModelError("timeout", "too slow")] });
+    const first = await send({ ...dm, replyId: "910000000000000001" });
+    expect(answered.mock.calls).toEqual([[first.message, "910000000000000001", "Cerita aja!"]]);
+    const second = await send({ ...dm, replyId: "910000000000000002" });
+    expect(answered.mock.calls.at(-1)).toEqual([second.message, "910000000000000002", CHAT_TEXT.overloaded]);
+    await send({});
+    expect(answered).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves a DM to staff while they hold it, others' DMs and the channels as before, and answers again once handed back", async () => {
+    const { held, send, answer, entries } = inboxed({ answers: ["Oke!"] });
+    held.add(IDS.author);
+    expect(said(await send(dm))).toEqual([]);
+    expect(answer).not.toHaveBeenCalled();
+    expect(entries().some((entry) => entry.msg === "chat left a DM to staff")).toBe(true);
+    expect(said(await send({ ...dm, author: { id: IDS.other } }))).toEqual(["Oke!"]);
+    expect(said(await send({}))).toEqual(["Oke!"]);
+    held.clear();
+    expect(said(await send(dm))).toEqual(["Oke!"]);
+  });
+
+  it.each([
+    ["an answer", ["Jawaban yang telat"]],
+    ["a message of its own", [{ text: "", calls: [{ send: { content: "Jawaban yang telat" } }] }]],
+    ["a failure line", [new ModelError("unavailable", "down")]],
+  ] as [string, FakeAnswer[]][])("drops %s it was writing when staff stepped in", async (_, answers) => {
+    const { held, send, answer, pause, answered } = inboxed({ answers, config: { provider: "anthropic", dms: true } });
+    const release = pause();
+    const sending = send(dm);
+    await vi.waitFor(() => expect(answer).toHaveBeenCalledOnce());
+    held.add(IDS.author);
+    release();
+    const fake = await sending;
+    expect(fake.replies).toEqual([]);
+    expect(answered).not.toHaveBeenCalled();
+  });
+
+  it("tells the model that moderators can read DMs, only while the inbox is on", async () => {
+    for (const provider of ["anthropic", "hermes"] as const) {
+      const on = inboxed({ config: { provider, dms: true } });
+      await on.send(dm);
+      expect(on.requests[0]?.system).toContain("moderator bisa membacanya dan membalas sebagai kamu");
+      const off = setup({ config: { provider, dms: true } });
+      await off.send(dm);
+      expect(off.requests[0]?.system).not.toContain("moderator bisa membacanya");
+    }
   });
 });
