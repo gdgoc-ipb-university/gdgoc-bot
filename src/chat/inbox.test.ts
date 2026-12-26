@@ -1,4 +1,4 @@
-import { DiscordAPIError, MessageFlags, RESTJSONErrorCodes, type Message, type MessageCreateOptions } from "discord.js";
+import { DiscordAPIError, MessageFlags, MessageReferenceType, RESTJSONErrorCodes, type Message, type MessageCreateOptions } from "discord.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
 import { SiteApiError } from "../site/api.ts";
@@ -199,6 +199,24 @@ describe("the outbox", () => {
     expect(site.dms.messages.size).toBe(60);
     expect(store.dms.outboxSize()).toBe(0);
     for (const { body } of site.calls.slice(before)) expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(256 * 1024);
+  });
+
+  it("says which message a reply answers by its id alone, and nothing for a forward (gdgoc-web#939)", async () => {
+    const { dm, site, inbox } = setup();
+    const secret = dm.write("Rahasia sebelum pemberitahuan");
+    await inbox.received(secret);
+    const refer = (content: string, type: MessageReferenceType | undefined, messageId = secret.id) =>
+      Object.assign(dm.write(content), { reference: { channelId: IDS.dm, guildId: undefined, messageId, type } });
+    const reply = refer("Yang ini", MessageReferenceType.Default);
+    await inbox.received(reply);
+    await inbox.received(refer("Tanpa jenis", undefined, reply.id));
+    await inbox.received(refer("Diteruskan", MessageReferenceType.Forward));
+    await inbox.received(dm.write("Biasa"));
+    inbox.answered(reply, dm.id(), "Oke!", reply.id);
+    await inbox.round();
+    const { events } = site.calls.at(-1)?.body as { events: { text: string; replyTo?: string }[] };
+    expect(events.map(({ text, replyTo }) => [text, replyTo])).toEqual([["Yang ini", secret.id], ["Tanpa jenis", reply.id], ["Diteruskan", undefined], ["Biasa", undefined], ["Oke!", reply.id]]);
+    expect(JSON.stringify(site.calls)).not.toContain("ahasia");
   });
 
   it("follows edits and deletes, not a link's preview, and only in a DM that had the notice", async () => {
