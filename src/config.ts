@@ -36,7 +36,7 @@ export interface Config {
   memberCommandsPublic: boolean;
   /** The Member role the site gives linked members; unset, /profil can't tell who has it. */
   memberRoleId: string | undefined;
-  /** `CREATOR_DISCORD_ID`: whoever made and maintains Gogo, the one person its chat may tag (#155); unset, it names them and tags nobody. */
+  /** `CREATOR_DISCORD_ID`: whoever made and maintains Gogo, whom its chat may tag even outside the conversation (#155); unset, it only names them. */
   creatorId: string | undefined;
   announce: AnnounceConfig;
   remind: RemindConfig;

@@ -36,6 +36,11 @@ export function createBuffer(size = BUFFER_SIZE) {
       else if (seen) this.forget(conversation, [id]);
     },
 
+    /** What it keeps of a message, if it does. */
+    text(conversation: string, id: string): string | undefined {
+      return conversations.get(conversation)?.find((other) => other.id === id)?.text;
+    },
+
     forget(conversation: string, ids: readonly string[]): void {
       const kept = conversations.get(conversation)?.filter((seen) => !ids.includes(seen.id));
       if (kept) conversations.set(conversation, kept);

@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { DELIVERY_TEXT, IMAGE_MARK, READING_MS, REACTIONS_PER_TURN, SENDS_PER_TURN, TYPING_MS, createDelivery, sleep, stripMarkers, type DeliveryOptions, type Outlet } from "./delivery.ts";
 import { createChannelLocks } from "./locks.ts";
-import { ANSWER_LIMIT, allowedLinks, citedKey } from "./reply.ts";
+import { ANSWER_LIMIT, allowedLinks, citedKey, cleanAnswer } from "./reply.ts";
+import { createRoster } from "./tags.ts";
 import { KNOWLEDGE } from "./test-chat.ts";
 
 const LINKS = allowedLinks("https://www.example.com", KNOWLEDGE, undefined);
@@ -280,10 +281,11 @@ describe("createDelivery", () => {
 
 describe("the creator's one ping (#155)", () => {
   const CREATOR_ID = "689108865857355930";
-  const creator = (pings = true) => ({ id: CREATOR_ID, name: "Aldio", may: () => pings });
+  const creator = { id: CREATOR_ID, name: "Aldio" };
+  const mayTag = () => true;
 
   it("tags the creator once a turn, keeps every other mention inert, and names them after", async () => {
-    const { actions, sent, pinged } = setup({ creator: creator() });
+    const { actions, sent, pinged } = setup({ creator, mayTag });
     expect(await actions.send({ content: "Lapor ke <@!689108865857355930> ya, bukan <@555555555555555555>." }, open())).toEqual({ content: DELIVERY_TEXT.sent });
     const again = await actions.send({ content: "Sekali lagi <@689108865857355930> <@689108865857355930>" }, open());
     expect(again).toEqual({ content: DELIVERY_TEXT.untagged("Aldio") });
@@ -292,10 +294,10 @@ describe("the creator's one ping (#155)", () => {
   });
 
   it("only names them where the turn may not tag, as joining in, and in code's own lines", async () => {
-    const chime = setup({ creator: creator(false) });
+    const chime = setup({ creator, mayTag: () => false });
     await chime.actions.send({ content: "Coba tanya <@689108865857355930>." }, open());
     expect([chime.sent[0]?.content, chime.pinged[0]]).toEqual(["Coba tanya Aldio.", []]);
-    const plain = setup({ creator: creator() });
+    const plain = setup({ creator, mayTag });
     await plain.delivery.say("Coba tanya <@689108865857355930>.", undefined, open());
     expect([plain.sent[0]?.content, plain.pinged[0]]).toEqual(["Coba tanya Aldio.", []]);
   });
@@ -309,22 +311,79 @@ describe("the creator's one ping (#155)", () => {
   it("answers a repeat with its first result, tagged or not, and asks whether it may as each message goes out", async () => {
     let may = true;
     const tagged = vi.fn();
-    const { actions, sent, pinged } = setup({ creator: { id: CREATOR_ID, name: "Aldio", may: () => may, tagged } });
+    const { actions, sent, pinged } = setup({ creator, mayTag: () => may, tagged });
     const first = await actions.send({ content: "Halo <@689108865857355930>" }, open());
     expect(await actions.send({ content: "Halo <@689108865857355930>" }, open())).toBe(first);
     expect(tagged).toHaveBeenCalledOnce();
     may = false;
-    const quiet = setup({ creator: { id: CREATOR_ID, name: "Aldio", may: () => may } });
+    const quiet = setup({ creator, mayTag: () => may });
     await quiet.actions.send({ content: "Halo <@689108865857355930>" }, open());
     expect([sent, pinged, quiet.pinged]).toEqual([[{ content: "Halo <@689108865857355930>", replyTo: undefined }], [[CREATOR_ID]], [[]]]);
   });
 
   it("tags again only once a message that tagged went out", async () => {
-    const { actions, outlet, pinged } = setup({ creator: creator() });
+    const { actions, outlet, pinged } = setup({ creator, mayTag });
     vi.mocked(outlet.send).mockRejectedValueOnce(new Error("Missing Permissions"));
     await actions.send({ content: "Halo <@689108865857355930>" }, open());
     await actions.send({ content: "Halo lagi <@689108865857355930>" }, open());
     expect(pinged.at(-1)).toEqual([CREATOR_ID]);
+  });
+});
+
+describe("tagging people by name (#298)", () => {
+  const [BUDI, RINA, SARI] = ["555555555555555551", "555555555555555552", "555555555555555553"] as const;
+  const people = [
+    { id: BUDI, name: "Budi" },
+    { id: RINA, name: "Rina" },
+    { id: SARI, name: "Sari" },
+  ];
+  const named = (overrides: Partial<DeliveryOptions> = {}) => setup({ roster: createRoster({ people, reserved: ["Gogo"], clean: (text) => cleanAnswer(text, LINKS) }), mayTag: () => true, ...overrides });
+
+  it("tags at most two people a turn, each once, and names the rest in a message that still goes out", async () => {
+    const { actions, delivery, sent, pinged, outlet } = named();
+    expect(await actions.send({ content: "@Budi situsnya sudah jalan, @Budi" }, open())).toEqual({ content: DELIVERY_TEXT.untagged("@Budi") });
+    expect(await actions.send({ content: "@Budi @Rina @Sari cek ya" }, open())).toEqual({ content: DELIVERY_TEXT.untagged("@Budi, @Sari") });
+    expect(sent.map((each) => each.content)).toEqual([`<@${BUDI}> situsnya sudah jalan, @Budi`, `@Budi <@${RINA}> @Sari cek ya`]);
+    expect(pinged).toEqual([[BUDI], [RINA]]);
+    // What's remembered has names, never ids.
+    expect(delivery.delivered().messages.map((each) => each.text)).toEqual(["@Budi situsnya sudah jalan, @Budi", "@Budi @Rina @Sari cek ya"]);
+    expect(vi.mocked(outlet.send).mock.calls.map((call) => call[3])).toEqual(["@Budi situsnya sudah jalan, @Budi", "@Budi @Rina @Sari cek ya"]);
+  });
+
+  it("counts the creator among the two", async () => {
+    const creator = { id: "689108865857355930", name: "Aldio" };
+    const { actions, sent, pinged } = named({ creator });
+    await actions.send({ content: `<@${creator.id}> @Budi @Rina` }, open());
+    expect([sent[0]?.content, pinged[0]]).toEqual([`<@${creator.id}> <@${BUDI}> @Rina`, [creator.id, BUDI]]);
+  });
+
+  it("asks whether each person may be tagged, and tells once a message that tagged them went out", async () => {
+    const tagged = vi.fn();
+    const { actions, sent, outlet } = named({ mayTag: (id) => id !== BUDI, tagged });
+    vi.mocked(outlet.send).mockRejectedValueOnce(new Error("Missing Permissions"));
+    await actions.send({ content: "@Rina gagal" }, open());
+    expect(tagged).not.toHaveBeenCalled();
+    await actions.send({ content: "@Budi @Rina" }, open());
+    expect(sent.map((each) => each.content)).toEqual([`@Budi <@${RINA}>`]);
+    expect(tagged.mock.calls).toEqual([[RINA]]);
+  });
+
+  it("never tags in a line of code's own, by an id the model wrote, or a stand-in it wrote", async () => {
+    const { actions, delivery, sent, pinged } = named();
+    await delivery.say("@Budi, sudah bisa.", undefined, open());
+    await actions.send({ content: `Halo <@${BUDI}> dan \uFDD0<@&${RINA}> @everyone` }, open());
+    expect(sent.map((each) => each.content)).toEqual(["@Budi, sudah bisa.", "Halo dan everyone"]);
+    expect(pinged).toEqual([[], []]);
+  });
+
+  it("answers a repeat with its first result, and goes out with names when the mention wouldn't fit", async () => {
+    const { actions, sent, pinged } = named();
+    const first = await actions.send({ content: "@Budi halo" }, open());
+    expect(await actions.send({ content: "@Budi halo" }, open())).toBe(first);
+    expect(sent).toHaveLength(1);
+    const long = `@Rina ${"x".repeat(1_990)}`;
+    await actions.send({ content: long }, open());
+    expect([sent[1]?.content, pinged[1]]).toEqual([long, []]);
   });
 });
 

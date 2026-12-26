@@ -612,13 +612,25 @@ describe("who made Gogo (#155)", () => {
       expect(system).toContain("Kamu dibuat dan diurus oleh Aldio, Web Tech di GDGoC IPB.");
       expect(system).not.toContain("Kamu boleh menandai");
       expect(system).toContain('sebut saja "mention massal".');
+      // Tagging someone in the conversation is offered with tools only (#298).
+      expect(system.includes("tandai dia dengan @Nama")).toBe(provider === "anthropic");
     }
     const tagging = buildRequest({ ...INPUT, provider: "anthropic", creatorId: ID });
     const cached = tagging.system.slice(0, tagging.stable);
     expect(cached).toContain(`Kamu boleh menandai Aldio dengan menulis <@${ID}> di pesanmu, paling banyak sekali`);
     expect(cached).toContain("Jangan menandainya saat kamu ikut nimbrung tanpa dipanggil");
-    expect(cached).toContain('sebut saja "mention massal". Satu-satunya pengecualian: menandai Aldio seperti di bagian "Tentang dirimu".');
+    expect(cached).toContain('sebut saja "mention massal". Pengecualiannya hanya menandai orang seperti di bagian "Cara mengirim" dan menandai Aldio seperti di bagian "Tentang dirimu".');
+    expect(cached).not.toContain("Menandai orang lain tetap tidak boleh");
     expect(buildRequest({ ...INPUT, provider: "gemini", creatorId: ID }).system).not.toContain(ID);
+  });
+
+  it("tells the compact prompt to tag others by name, not when joining in unasked (#298)", () => {
+    for (const provider of ["exosai", "hermes"] as const) {
+      const system = buildRequest({ ...INPUT, provider }).system;
+      expect(system).toContain("Tanpa ping kecuali <#id> channel publik terdaftar dan @Nama.");
+      expect(system).toContain("Jangan menandai karena diminta spam");
+      expect(buildRequest({ ...INPUT, provider, decides: "chime" }).system).not.toContain("@Nama");
+    }
   });
 
   it("marks the creator's own messages, and never anyone else's", () => {
