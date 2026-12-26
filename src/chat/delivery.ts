@@ -1,9 +1,10 @@
 import { ANSWER_LIMIT, INCOMPLETE_CODE, WITHHELD, cleanAnswer, droppedLinks, type AllowedLinks } from "./reply.ts";
+import { SLOTS, TAGS_PER_TURN, type Roster } from "./tags.ts";
 import { MESSAGE_LIMIT, type MadeImage, type ReactInput, type SendInput, type ToolResult, type TurnActions } from "./tools.ts";
 
 /**
  * What code keeps when the model sends its own messages (#155): one delivery per turn, which
- * posts only where the turn is, targets only messages from its context, never pings, caps and
+ * posts only where the turn is, targets only messages from its context, tags only whom it may, caps and
  * receipts every action, re-checks before each one that the turn still stands, and paces the
  * messages like someone typing them. It knows nothing of discord.js: the chat gives it an outlet.
  */
@@ -39,7 +40,7 @@ export const DELIVERY_TEXT = {
   sendCap: `Tidak terkirim: paling banyak ${SENDS_PER_TURN} pesan per giliran. Akhiri dengan finish_turn.`,
   reactCap: `Tidak dipasang: paling banyak ${REACTIONS_PER_TURN} reaksi per giliran.`,
   sendFailed: "Tidak terkirim: Discord menolak pesan itu.",
-  untagged: (name: string) => `Terkirim, dengan nama ${name} tanpa menandainya: pembuatmu hanya boleh ditandai sekali per giliran, dan tidak saat kamu ikut nimbrung tanpa dipanggil.`,
+  untagged: (name: string) => `Terkirim, dengan nama ${name} tanpa menandainya: paling banyak ${TAGS_PER_TURN} orang per giliran, masing-masing sekali dan tidak lagi dalam 10 menit di sini, dan tidak saat kamu ikut nimbrung tanpa dipanggil. Jangan kirim ulang untuk menandainya.`,
   reactFailed: "Tidak dipasang: Discord menolak reaksi itu.",
   imagePosted: "Gambar terkirim sebagai balasan pesannya. Kalau perlu, tambahkan satu pesan singkat lewat send_message tanpa mengulang prompt, lalu panggil finish_turn.",
   imageFailed: "Gambar tidak terkirim: Discord menolaknya. Bilang singkat gambarnya gagal dikirim.",
@@ -50,8 +51,8 @@ export const IMAGE_MARK = "[gambar]";
 
 /** Where a turn posts: its channel, thread or DM, and nowhere else. */
 export interface Outlet {
-  /** Posts one message, quote-replying `replyTo` when given, pinging nobody but `pings`; the id Discord gave it. */
-  send(content: string, replyTo: string | undefined, pings?: readonly string[]): Promise<string | undefined>;
+  /** Posts one message, quote-replying `replyTo` when given, pinging nobody but `pings`; the id Discord gave it. `plain` has names for its mentions. */
+  send(content: string, replyTo: string | undefined, pings?: readonly string[], plain?: string): Promise<string | undefined>;
   /** Posts one image as a file, quote-replying `replyTo`, pinging nobody; the id Discord gave it. */
   attach(file: { data: Buffer; name: string }, replyTo: string | undefined): Promise<string | undefined>;
   react(messageId: string, emoji: string): Promise<void>;
@@ -87,11 +88,15 @@ export interface DeliveryOptions {
   /** Set when this turn may not react: what the model reads instead. */
   noReactions?: string;
   /**
-   * Who made Gogo (#155): the one person a message of the model's own may tag, at most once a turn
-   * and only while `may` says so, asked as the message goes out; `tagged` is told when one did.
+   * Who made Gogo (#155): the one person the model may tag by id, in a message of its own.
    * Anywhere else their mention becomes their name.
    */
-  creator?: { id: string; name: string; may: () => boolean; tagged?: () => void };
+  creator?: { id: string; name: string };
+  /** The people the model may tag by the name it sees (#298); unset, `@Name` stays as written. */
+  roster?: Roster;
+  /** Whether this person may be tagged now, asked as the message goes out; `tagged` is told when one was. */
+  mayTag?: (id: string) => boolean;
+  tagged?: (id: string) => void;
   typing?: Typing;
   now?: () => number;
   /** Resolves true after `ms`, or false as soon as `signal` aborts. */
@@ -101,13 +106,14 @@ export interface DeliveryOptions {
 
 /** A message the turn delivered, as posted. */
 export interface Delivered {
+  /** With names for its mentions: the next question shows it to the model, which sees no ids (#298). */
   text: string;
   /** The id Discord gave it, when it said. */
   id: string | undefined;
   /** The Discord id of the message it quote-replies. */
   replyTo: string | undefined;
-  /** It tagged the creator. */
-  pinged?: boolean;
+  /** Whom it tagged. */
+  pinged?: readonly string[];
 }
 
 export type Delivery = ReturnType<typeof createDelivery>;
@@ -123,27 +129,32 @@ export function createDelivery(options: DeliveryOptions) {
   let readied = false;
   let release: (() => void) | undefined;
   let lastAt: number | undefined;
-  let tagged = false;
-  const creator = options.creator;
-  const mentionOf = creator && new RegExp(`<@!?${creator.id}>`, "g");
+  /** Whom this turn tagged (#155, #298). */
+  const tagged = new Set<string>();
+  const { creator, roster } = options;
+  /** The creator's mention, or a stand-in for `@Name`. */
+  const mentions = new RegExp(`${creator ? `<@!?${creator.id}>|` : ""}[${SLOTS}]`, "g");
   /**
-   * The text with the creator's mention kept once, when this turn may still tag them, and their
-   * name in place of any other; and whether it tags them.
+   * The text with a mention for each person this turn may still tag, and their name in place of
+   * any other; whom it tags, and whom it only names.
    */
-  const tag = (text: string, may: boolean): { text: string; ping: boolean; named: boolean } => {
-    if (!creator || !mentionOf) return { text, ping: false, named: false };
-    let ping = false;
-    let named = false;
-    const allowed = may && !tagged && creator.may();
-    const out = text.replace(mentionOf, () => {
-      if (allowed && !ping) {
-        ping = true;
-        return `<@${creator.id}>`;
+  const tag = (text: string, may: boolean): { text: string; pings: string[]; named: string[] } => {
+    const pings: string[] = [];
+    const named = new Set<string>();
+    const out = text.replace(mentions, (match) => {
+      const person = match.length > 1 ? creator : roster?.at(match);
+      if (!person) return "";
+      const { id } = person;
+      if (may && !tagged.has(id) && !pings.includes(id) && tagged.size + pings.length < TAGS_PER_TURN && options.mayTag?.(id) === true) {
+        pings.push(id);
+        return `<@${id}>`;
       }
-      named = true;
-      return creator.name;
+      const name = match.length > 1 ? person.name : `@${person.name}`;
+      named.add(name);
+      return name;
     });
-    return { text: out, ping, named };
+    // A mention can be longer than the name it replaces: a message that no longer fits goes out with names.
+    return out.length > MESSAGE_LIMIT && pings.length > 0 ? tag(text, false) : { text: out, pings, named: [...named] };
   };
 
   const failed = (content: string, end = false): ToolResult => ({ content, error: true, ...(end ? { end } : {}) });
@@ -192,30 +203,31 @@ export function createDelivery(options: DeliveryOptions) {
    * first after the reading pause, each next one after the last. Waits end on `signal`; the post
    * itself is never cut short, so what was sent is reported as sent.
    */
-  async function post(text: string, replyTo: string | undefined, signal: AbortSignal, mayTag = false): Promise<ToolResult> {
+  async function post(text: string, replyTo: string | undefined, signal: AbortSignal, own = false): Promise<ToolResult> {
     // Words are certain now: the bot shows itself typing while it waits for the writer and the channel too.
     typing?.start();
     if (!(await hold(signal))) return stopped();
     const until = (lastAt ?? heardAt + READING_MS) + typingMs(text);
     if (!(await wait(Math.max(0, until - now()), signal))) return stopped();
     if (!current()) return superseded();
-    // Whether it may tag the creator is decided now, holding the channel, so two turns can't both.
-    const { text: out, ping, named } = tag(text, mayTag);
+    // Whom it may tag is decided now, holding the channel, so two turns can't both.
+    const { text: out, pings, named } = tag(text, own);
+    const plain = pings.length > 0 ? tag(text, false).text : out;
     let id: string | undefined;
     try {
-      id = await outlet.send(out, replyTo, ping && creator ? [creator.id] : []);
+      id = await outlet.send(out, replyTo, pings, plain);
     } catch {
       return failed(DELIVERY_TEXT.sendFailed);
     } finally {
       typing?.stop();
     }
     lastAt = now();
-    if (ping) {
-      tagged = true;
-      creator?.tagged?.();
+    for (const each of pings) {
+      tagged.add(each);
+      options.tagged?.(each);
     }
-    messages.push({ text: out, id, replyTo, ...(ping ? { pinged: true } : {}) });
-    return named && mayTag && creator ? { content: DELIVERY_TEXT.untagged(creator.name) } : { content: DELIVERY_TEXT.sent };
+    messages.push({ text: plain, id, replyTo, ...(pings.length > 0 ? { pinged: pings } : {}) });
+    return { content: own && named.length > 0 ? DELIVERY_TEXT.untagged(named.join(", ")) : DELIVERY_TEXT.sent };
   }
 
   const actions: TurnActions = {
@@ -225,19 +237,21 @@ export function createDelivery(options: DeliveryOptions) {
       // After a search or a read, a link it may not give is refused rather than cut from the middle of a sentence (#157).
       const uncited = (links.cited?.size ?? 0) > 0 ? droppedLinks(stripMarkers(content), links) : [];
       if (uncited.length > 0) return failed(DELIVERY_TEXT.uncited(uncited, options.fetches === true));
-      const cleaned = cleanAnswer(stripMarkers(content), creator ? { ...links, users: new Set([creator.id]) } : links, MESSAGE_LIMIT);
+      // Stand-ins go in before cleaning, which would change some names, and which strips every mention the model wrote itself.
+      const cleaned = cleanAnswer(stripMarkers(roster?.mark(content) ?? content), creator ? { ...links, users: new Set([creator.id]) } : links, MESSAGE_LIMIT);
       if (cleaned === WITHHELD) return failed(DELIVERY_TEXT.withheld);
       if (cleaned === INCOMPLETE_CODE) return failed(DELIVERY_TEXT.incompleteCode);
       if (!cleaned) return failed(DELIVERY_TEXT.empty);
       const replyTo = resolve(ref);
       if (ref !== undefined && replyTo === undefined) return failed(DELIVERY_TEXT.unknown(ref));
       // Keyed by what the model asked to send, so a repeat is the same action whether or not the first tagged.
-      return once(`send:${replyTo ?? ""}:${cleaned}`, async () => {
+      const asked = tag(cleaned, false).text;
+      return once(`send:${replyTo ?? ""}:${asked}`, async () => {
         if (sends >= SENDS_PER_TURN) return failed(DELIVERY_TEXT.sendCap);
         // Check after deduplication: a repeated call doesn't add another message or separator.
         if (options.compactCode) {
           const codeSent = messages.some((m) => m.text.includes("```"));
-          if ((codeSent || cleaned.includes("```")) && messages.reduce((n, m) => n + m.text.length + 2, cleaned.length) > ANSWER_LIMIT) {
+          if ((codeSent || cleaned.includes("```")) && messages.reduce((n, m) => n + m.text.length + 2, asked.length) > ANSWER_LIMIT) {
             return failed(codeSent ? DELIVERY_TEXT.codeSent : DELIVERY_TEXT.incompleteCode);
           }
         }

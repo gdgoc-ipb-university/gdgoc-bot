@@ -22,14 +22,15 @@ import { createImageActions, createImageCaps } from "./images.ts";
 import { createSearchActions, createSearchCaps } from "./searches.ts";
 import type { Knowledge } from "./knowledge.ts";
 import { PACIFIC, WIB, createBudget, createLimits, createPersonDaily, nextQuotaDay, quotaDay, type ChatStatus, type QuotaZone } from "./limits.ts";
-import { nameSpeakers } from "./names.ts";
+import { displayName, nameSpeakers } from "./names.ts";
 import { FACT_RETENTION_MS, applyEdit, namesIn, ruleFor, usedFacts, type Applied, type CommunityFacts, type EditBy, type MemoryEdit } from "./facts.ts";
-import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, memoryResult, readResult, siteResult, type Deciding, type LeagueRead, type Said, type SiteData } from "./prompt.ts";
+import { BARE_MENTION, CREATOR, OWN_MESSAGE, REACTIONS, attribute, buildDigest, buildRequest, cleanNote, buildTriage, cleanQuestion, memoryResult, readResult, siteResult, type Deciding, type LeagueRead, type Said, type SiteData } from "./prompt.ts";
 import { INCOMPLETE_CODE, WITHHELD, allowedLinks, citedKey, cleanAnswer, normalize } from "./reply.ts";
 import { linksIn } from "./knowledge.ts";
 import { DELIVERY_TEXT, IMAGE_MARK, createDelivery, sleep, type Outlet, type Typing } from "./delivery.ts";
 import { LEAGUE_SLUGS, READ_LIMIT, THREAD_NAME_LIMIT, type LeagueTrack, type ReadInput, type SearchInput, type SiteInput, type ThreadInput, type ToolResult } from "./tools.ts";
 import { createChannelLocks } from "./locks.ts";
+import { createRoster, type Roster } from "./tags.ts";
 
 /** How long, and how many exchanges, the chat remembers of a channel, thread or DM, from everyone in it. */
 export const MEMORY_MS = 24 * 60 * 60_000;
@@ -76,8 +77,8 @@ export const MEMBERSHIP_MS = 5 * 60_000;
 /** Messages one answer covers at most; a longer run of them starts a new burst, which pays again. */
 export const BURST_LIMIT = 5;
 
-/** After tagging its creator in a channel, thread or DM, the bot names them there rather than tag them again for this long (#155). */
-export const CREATOR_TAG_COOLDOWN_MS = 10 * 60_000;
+/** After tagging someone in a channel, thread or DM, the bot names them there rather than tag them again for this long (#155, #298). */
+export const TAG_COOLDOWN_MS = 10 * 60_000;
 
 /** What the model reads when it tries to react in a channel set to quiet, joining in or answering unasked (#129, #155). */
 export const QUIET_NO_REACTIONS = "Channel ini diatur tenang: jangan beri reaksi sebagai ganti jawaban. Kirim pesan singkat, atau akhiri dengan finish_turn.";
@@ -182,7 +183,7 @@ export interface ChatOptions {
   staffRoleIds?: readonly string[];
   /** `MEMBER_ROLE_ID`: who gets the knowledge's member-only sections in full (#150), and web search (#157); unset, nobody does. */
   memberRoleId?: string;
-  /** `CREATOR_DISCORD_ID`: who made Gogo, the one person a message of its own may tag (#155); unset, nobody. */
+  /** `CREATOR_DISCORD_ID`: who made Gogo, the one person a message of its own may tag without being in the conversation (#155); unset, nobody. */
   creatorId?: string;
   /** Where and how the chat reads (#129): the website's channel settings once staff saved them, else `CHAT_CHANNEL_IDS`. */
   policy?: ChannelPolicy;
@@ -244,8 +245,8 @@ export function createChat(options: ChatOptions) {
   const limits = createLimits();
   /** One turn at a time posts in a channel, thread or DM (#155). */
   const locks = createChannelLocks();
-  /** When each channel, thread or DM last tagged the creator, so asking again and again can't (#155). In memory. */
-  const creatorTagged = new Map<string, number>();
+  /** When each person was last tagged in each channel, thread or DM, so asking again and again can't (#155, #298). In memory. */
+  const taggedAt = new Map<string, number>();
   // The bot counts ExosAI and OpenRouter requests in UTC, and Hermes's with ExosAI's, its fallback; Gemini uses Pacific time.
   const zone: QuotaZone = config.provider === "gemini" ? PACIFIC : config.provider === "openrouter" || exosaiShaped(config.provider) ? "UTC" : WIB;
   const budget = createBudget(store, config.dailyLimit, zone);
@@ -443,8 +444,9 @@ export function createChat(options: ChatOptions) {
     if (!reads || !where || where === "dm" || message.system || message.webhookId) return false;
     const self = message.author.id === message.client.user.id;
     if (message.author.bot && !self) return false;
-    // What it remembers of a message's media is its placeholder, never the image (#110).
-    const text = withPlaceholders(textOf(message), mediaOf(message));
+    // What it remembers of a message's media is its placeholder, never the image (#110). Its own message, already
+    // kept as it was posted, stays so: Discord sends it back with ids for the names it tagged (#298).
+    const text = (self ? buffer.text(message.channelId, message.id) : undefined) ?? withPlaceholders(textOf(message), mediaOf(message));
     if (!text) return false;
     buffer.add(message.channelId, {
       id: message.id,
@@ -550,7 +552,7 @@ export function createChat(options: ChatOptions) {
    * there. Masked as the conversation is, by display name, and kept nowhere: they live in this
    * turn's request only. Never throws: what went wrong is the tool's result.
    */
-  async function readRecent(message: Message, where: Where, burst: Burst, { limit }: ReadInput, signal: AbortSignal): Promise<ToolResult> {
+  async function readRecent(message: Message, where: Where, burst: Burst, roster: Roster | undefined, { limit }: ReadInput, signal: AbortSignal): Promise<ToolResult> {
     const superseded: ToolResult = { content: DELIVERY_TEXT.superseded, error: true, end: true };
     if (burst.superseded) return superseded;
     if (!message.inGuild()) return { content: READ_TEXT.failed, error: true };
@@ -575,6 +577,8 @@ export function createChat(options: ChatOptions) {
       const other = (old: Message) => old.author.id !== botId && (old.author.bot || old.webhookId !== null);
       const named = await nameSpeakers(message, kept.filter((old) => old.author.id !== botId && !other(old)).map((old) => old.author.id));
       const who = (old: Message) => (old.author.id === botId ? undefined : other(old) ? "bot lain" : named(old.author.id));
+      // Named apart from the conversation, someone here may share a name with someone there: then it tags neither (#298).
+      for (const old of kept) if (old.author.id !== botId) roster?.also(attribute(who(old) ?? ""), other(old) ? undefined : old.author.id);
       said = kept.flatMap((old) => {
         const text = withPlaceholders(textOf(old, botId), mediaOf(old));
         if (!text) return [];
@@ -666,7 +670,7 @@ export function createChat(options: ChatOptions) {
       return id;
     };
     return {
-      send: (content, replyTo, pings = []) => post({ content }, pings, content, replyTo),
+      send: (content, replyTo, pings = [], plain = content) => post({ content }, pings, plain, replyTo),
       // From memory: the image is never written anywhere, and nothing keeps it once posted.
       attach: ({ data, name }, replyTo) => post({ files: [{ attachment: data, name }] }, [], IMAGE_MARK, replyTo),
       async react(messageId, emoji) {
@@ -1100,7 +1104,8 @@ export function createChat(options: ChatOptions) {
     });
     // A teacher may teach rules; their facts are a member's like anyone's (#127 review).
     // Names a fact may not hold: everyone the chat sees here, and the members Discord has cached.
-    const names = [...new Set([...[...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)].map(named), ...memberNames(message)])];
+    const speakers = [...turns.map((turn) => turn.speaker), ...seen.filter((other) => !other.self).map((other) => other.author)];
+    const names = [...new Set([...speakers.map(named), ...memberNames(message)])];
     // The creator's mention survives cleaning; only a message of the model's own may tag them (#155).
     // The pages the web brought back this turn may be cited too, as they arrive (#157).
     const cited = new Set<string>();
@@ -1109,6 +1114,19 @@ export function createChat(options: ChatOptions) {
     const given = new Set(allowed.links);
     const links = { ...allowed, links: given, cited, ...(creatorId ? { users: new Set([creatorId]) } : {}) };
     const cite = (found: readonly string[]) => found.forEach((link) => cited.add(citedKey(link)));
+    // Whom a message of the model's own may tag by name (#298): the asker and the speakers above, never
+    // when joining in unasked, and not in a DM, where there's no one else.
+    const creatorMember = creatorId === undefined ? undefined : message.guild?.members.cache.get(creatorId);
+    const roster =
+      where === "dm" || deciding === "chime"
+        ? undefined
+        : createRoster({
+            people: [...new Set([...speakers, message.author.id])].map((id) => ({ id, name: attribute(named(id)) })),
+            creatorId,
+            reserved: [name, name.split(/\s+/)[0] ?? name, CREATOR.name, ...(creatorMember ? [displayName(creatorMember, creatorMember.user) ?? CREATOR.name] : [])],
+            others: names,
+            clean: (text) => cleanAnswer(text, allowed),
+          });
     /**
      * `read_site` (#158): what the turn read of the site, its links already allowed; read again if that
      * failed, and what comes back allowed then. Never throws.
@@ -1177,15 +1195,11 @@ export function createChat(options: ChatOptions) {
       ready: (waiting) => settle(message, burst, startedAt, waiting),
       claim,
       noReactions: quiet && deciding ? QUIET_NO_REACTIONS : undefined,
-      // Never when joining in unasked, and not again soon where it just did (#155).
-      creator: creatorId
-        ? {
-            id: creatorId,
-            name: CREATOR.name,
-            may: () => deciding !== "chime" && (creatorTagged.get(conversation) ?? -Infinity) <= now() - CREATOR_TAG_COOLDOWN_MS,
-            tagged: () => creatorTagged.set(conversation, now()),
-          }
-        : undefined,
+      creator: creatorId ? { id: creatorId, name: CREATOR.name } : undefined,
+      roster,
+      // Never when joining in unasked, and not again soon where it just did (#155, #298).
+      mayTag: (id) => deciding !== "chime" && (taggedAt.get(keyOf(conversation, id)) ?? -Infinity) <= now() - TAG_COOLDOWN_MS,
+      tagged: (id) => taggedAt.set(keyOf(conversation, id), now()),
       typing,
       now,
       wait,
@@ -1219,7 +1233,7 @@ export function createChat(options: ChatOptions) {
         ...(where === "dm"
           ? {}
           : {
-              read: (input: ReadInput, waits: AbortSignal) => readRecent(message, where, burst, input, waits),
+              read: (input: ReadInput, waits: AbortSignal) => readRecent(message, where, burst, roster, input, waits),
               thread: (input: ThreadInput, waits: AbortSignal) => startThread(message, where, burst, deciding, place, input, waits),
             }),
         ...(imageCaps && drawing
@@ -1258,7 +1272,10 @@ export function createChat(options: ChatOptions) {
       if (messages.length === 0) return;
       const answer = messages.map((each) => each.text).join("\n\n");
       count(countedAt(message), deciding === "chime" ? { chimeIns: 1 } : { answers: 1 });
-      if (messages.some((each) => each.pinged)) log.info("chat tagged its creator", { where });
+      const pinged = messages.flatMap((each) => each.pinged ?? []);
+      const tagged = pinged.filter((id) => id !== creatorId).length;
+      if (tagged < pinged.length) log.info("chat tagged its creator", { where });
+      if (tagged > 0) log.info("chat tagged people", { where, tagged });
       try {
         // An answer in a thread it started is that thread's exchange (#156).
         store.addChatTurn({ conversation: place.thread?.channel.id ?? conversation, speaker: message.author.id, askedAt: startedAt, question, answer }, HISTORY_TURNS);
@@ -1610,7 +1627,7 @@ export function createChat(options: ChatOptions) {
       triages.sweep(at);
       chime.sweep(at);
       for (const [key, typedAt] of typed) if (typedAt < at - TYPING_KEPT_MS) typed.delete(key);
-      for (const [conversation, taggedAt] of creatorTagged) if (taggedAt <= at - CREATOR_TAG_COOLDOWN_MS) creatorTagged.delete(conversation);
+      for (const [key, last] of taggedAt) if (last <= at - TAG_COOLDOWN_MS) taggedAt.delete(key);
       buffer.purge(at - MEMORY_MS);
       try {
         const deleted = store.purgeChatTurns(at - MEMORY_MS);
@@ -1730,8 +1747,8 @@ export function createChat(options: ChatOptions) {
 export type Chat = ReturnType<typeof createChat>;
 
 /**
- * No pings (#155): Discord sends a message notifying nobody but `users`, only ever the creator,
- * whom delivery lets a message tag once a turn; and shows links without embeds.
+ * No pings (#155): Discord sends a message notifying nobody but `users`, the people delivery let
+ * it tag (#298); and shows links without embeds.
  */
 function pinging(users: readonly string[]) {
   return { allowedMentions: { parse: [], users: [...users], repliedUser: false }, flags: MessageFlags.SuppressEmbeds } as const;
