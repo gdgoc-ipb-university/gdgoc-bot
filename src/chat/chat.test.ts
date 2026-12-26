@@ -5,7 +5,7 @@ import { SiteApiError } from "../site/api.ts";
 import { EXAMPLE, SERVER_TIME, fakeSiteApi } from "../site/test-examples.ts";
 import { openStore } from "../store/store.ts";
 import { FACT_RETENTION_MS, type MemoryEdit } from "./facts.ts";
-import { CHAT_TEXT, CHAT_TEXT_EN, CREATOR_TAG_COOLDOWN_MS, READ_TEXT, THREAD_TEXT, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
+import { CHAT_TEXT, CHAT_TEXT_EN, TAG_COOLDOWN_MS, READ_TEXT, THREAD_TEXT, DIGEST_AGE_MS, DIGEST_BATCH, DIGEST_MIN, FACT_SAVES_PER_DAY, HISTORY_TURNS, HOLD_CAP_MS, MEMBERSHIP_MS, MEMORY_MS, NOTE_RETENTION_MS, REFILL_LIMIT, TYPING_REPEAT_MS, TYPING_STALE_MS, createChat } from "./chat.ts";
 import { ModelError, type WebUse } from "./gemini.ts";
 import { CHIME_COOLDOWN_MS, CHIME_PAUSE_MS } from "./chime.ts";
 import { channelPolicy } from "./policy.ts";
@@ -14,7 +14,7 @@ import { WIB, nextQuotaDay, quotaDay } from "./limits.ts";
 import { BARE_MENTION } from "./prompt.ts";
 import { createExosAI } from "./openrouter.ts";
 import { WITHHELD } from "./reply.ts";
-import { CHAT_CONFIG, IDS, KNOWLEDGE, fakeMessage, fakeModel, type FakeAnswer, type FakeMessageOptions } from "./test-chat.ts";
+import { CHAT_CONFIG, IDS, KNOWLEDGE, MEMBERS, fakeMessage, fakeModel, type FakeAnswer, type FakeMessageOptions } from "./test-chat.ts";
 
 function base(
   options: {
@@ -2301,7 +2301,7 @@ describe("its creator (#155)", () => {
     advance(60_000);
     const soon = await send({ content: `<@${IDS.bot}> siapa yang bikin kamu sih?`, author: { id: IDS.other } });
     expect([said(soon), users(soon)]).toEqual([["Tanya Aldio aja."], [[]]]);
-    advance(CREATOR_TAG_COOLDOWN_MS);
+    advance(TAG_COOLDOWN_MS);
     const later = await send({ content: `<@${IDS.bot}> yang bikin kamu siapa?` });
     expect(users(later)).toEqual([[CREATOR_ID]]);
   });
@@ -2333,6 +2333,102 @@ describe("its creator (#155)", () => {
     const asked = tooled(["Halo!"]);
     await asked.send({ author: { id: CREATOR_ID }, names: { nickname: null, globalName: "Aldio" } });
     expect(asked.requests[0]?.turns.at(-1)?.text).toContain('dari="Aldio" pembuat="ya" sekarang="ya"');
+  });
+});
+
+describe("tagging people in the conversation (#298)", () => {
+  const RINA = `<@${IDS.other}>`;
+  const users = (fake: ReturnType<typeof fakeMessage>) => fake.replies.map((reply) => reply.allowedMentions);
+  const only = (...ids: string[]) => ({ parse: [], users: ids, repliedUser: false });
+  const send = (content: string): FakeAnswer => ({ text: "", calls: [{ send: { content } }, { finish: true }] });
+  const tooled = (answers: FakeAnswer[], options: Parameters<typeof base>[0] = {}) => base({ reads: true, ...options, config: { provider: "hermes", ...options.config }, answers });
+  /** Rina asks the room; nobody calls the bot. */
+  const rinaAsks = (chat: ReturnType<typeof base>) => chat.send({ content: "situsnya lagi down ya?", mention: false, author: { id: IDS.other } });
+
+  it("passes an answer on to whoever asked earlier, pinging exactly them, and shows the model no id, then or later", async () => {
+    const chat = tooled([send("Aman kok. @Rina, kalau masih nggak bisa buka, coba lagi ya."), send("Sama-sama.")]);
+    expect(said(await rinaAsks(chat))).toEqual([]);
+    const fake = await chat.send({ content: `<@${IDS.bot}> situsnya aman kan?` });
+    expect(said(fake)).toEqual([`Aman kok. ${RINA}, kalau masih nggak bisa buka, coba lagi ya.`]);
+    expect(users(fake)).toEqual([only(IDS.other)]);
+    // Discord sends the bot its own message back, with the id in it.
+    await chat.chat.handle(fakeMessage({ id: "910000000000000001", content: `Aman kok. ${RINA}, kalau masih nggak bisa buka, coba lagi ya.`, author: { id: IDS.bot, bot: true }, mention: false, at: chat.now() }).message);
+    await chat.send({ content: `<@${IDS.bot}> makasih` });
+    expect(JSON.stringify(chat.requests[1]?.turns)).toContain("Aman kok. @Rina, kalau");
+    for (const request of [...chat.requests, ...chat.triages]) expect(JSON.stringify(request)).not.toMatch(new RegExp(`${IDS.other}|${IDS.author}`));
+  });
+
+  it("keeps the name in the stored exchange where the bot doesn't read the channel", async () => {
+    const chat = tooled([send("Halo."), send("Tanya @Rina aja."), send("Oke.")], { reads: false });
+    await chat.send({ author: { id: IDS.other } });
+    const fake = await chat.send();
+    expect([said(fake), users(fake)]).toEqual([[`Tanya ${RINA} aja.`], [only(IDS.other)]]);
+    await chat.send();
+    expect(chat.requests[2]?.turns.map((turn) => turn.text)).toContain("Tanya @Rina aja.");
+    expect(JSON.stringify(chat.requests)).not.toContain(IDS.other);
+  });
+
+  it("waits 10 minutes before it tags the same person there again, and tags in another channel meanwhile", async () => {
+    const chat = tooled([send("@Rina cek ya.")], { config: { channelIds: [IDS.channel, IDS.otherChannel] } });
+    await rinaAsks(chat);
+    expect(users(await chat.send())).toEqual([only(IDS.other)]);
+    chat.advance(TAG_COOLDOWN_MS - 1);
+    const soon = await chat.send();
+    expect([said(soon), users(soon)]).toEqual([["@Rina cek ya."], [only()]]);
+    await chat.send({ content: "halo semua", mention: false, author: { id: IDS.other }, channelId: IDS.otherChannel });
+    expect(users(await chat.send({ channelId: IDS.otherChannel }))).toEqual([only(IDS.other)]);
+    chat.advance(1);
+    expect(users(await chat.send())).toEqual([only(IDS.other)]);
+  });
+
+  it("tags no one outside the conversation, when joining in, in plain text, or in a DM", async () => {
+    // Rina is in the server, but wrote nothing here.
+    const absent = await tooled([send("@Rina cek ya.")]).send();
+    expect([said(absent), users(absent)]).toEqual([["@Rina cek ya."], [only()]]);
+
+    const chiming = tooled([send("@Budi Santoso, coba lagi.")], { config: { chimeDailyLimit: 30 }, triage: ["[diam]", "[ikut]"] });
+    await chiming.send({ content: "situsnya error", mention: false });
+    const joined = await chiming.send({ content: "iya nih", mention: false, author: { id: IDS.other } });
+    expect([said(joined), users(joined)]).toEqual([["@Budi Santoso, coba lagi."], [only()]]);
+
+    const plain = tooled(["@Rina cek ya."]);
+    await rinaAsks(plain);
+    expect(users(await plain.send())).toEqual([only()]);
+
+    const dm = await tooled([send("@Budi Santoso halo")], { config: { dms: true } }).send({ dm: true, mention: false, content: "halo" });
+    expect(users(dm)).toEqual([only()]);
+  });
+
+  it("tags neither once reading the channel showed someone else by that name", async () => {
+    const earlier = [fakeMessage({ content: "dulu pernah", mention: false, author: { id: "999999999999999994" }, names: { nickname: "Rina", globalName: null } }).message];
+    MEMBERS["999999999999999994"] = { nickname: "Rina", globalName: null };
+    try {
+      const chat = tooled([{ text: "", calls: [{ read: { limit: 5 } }, { send: { content: "@Rina cek ya." } }] }]);
+      await rinaAsks(chat);
+      expect(users(await chat.send({ earlier }))).toEqual([only()]);
+      expect(chat.results[0]?.content).toContain('<dibaca dari="Rina"');
+    } finally {
+      delete MEMBERS["999999999999999994"];
+    }
+  });
+
+  it("tags the creator by the name shown, and never someone else going by it", async () => {
+    const CREATOR_ID = "689108865857355930";
+    const fake = { id: "999999999999999995" };
+    MEMBERS[fake.id] = { nickname: "Aldio", globalName: null };
+    try {
+      const chat = tooled([send("@Aldio tolong cek.")], { creatorId: CREATOR_ID });
+      await chat.send({ content: "halo", mention: false, author: fake });
+      expect(users(await chat.send())).toEqual([only()]);
+
+      MEMBERS[CREATOR_ID] = { nickname: "Aldio", globalName: null };
+      const real = tooled([send("@Aldio tolong cek.")], { creatorId: CREATOR_ID });
+      await real.send({ content: "halo", mention: false, author: { id: CREATOR_ID } });
+      expect(users(await real.send())).toEqual([only(CREATOR_ID)]);
+    } finally {
+      delete MEMBERS[fake.id];
+      delete MEMBERS[CREATOR_ID];
+    }
   });
 });
 

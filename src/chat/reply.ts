@@ -52,7 +52,7 @@ export interface AllowedLinks {
   links: ReadonlySet<string>;
   /** Public channels the answer may mention as `<#id>` (#128). */
   channels?: ReadonlySet<string>;
-  /** People whose mention `<@id>` survives cleaning: only the creator, whom a message of the model's own may tag (#155). */
+  /** People whose mention `<@id>` survives cleaning: only the creator (#155); anyone else is tagged by name (#298, `tags.ts`). */
   users?: ReadonlySet<string>;
   /**
    * The pages a web search or a page read brought back in this turn (#157), as `citedKey` gives
