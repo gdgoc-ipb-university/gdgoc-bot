@@ -141,6 +141,8 @@ export interface GogoSyncOptions {
   fetch?: (url: string, init: RequestInit) => Promise<Response>;
   timeoutMs?: number;
   now?: () => number;
+  /** Aborted when the bot stops: the request in flight and every later one fail as `stopped` rather than hold it up. */
+  stopping?: AbortSignal;
 }
 
 /** A push answers one result per change, in order; fewer or more can't be matched up, so the changes wait. */
@@ -152,12 +154,16 @@ function oneEach<T extends { results: readonly unknown[] }>(check: Check<T>, sen
   };
 }
 
-export function createGogoSync({ url, key, fetch = globalThis.fetch, timeoutMs = GOGO_SYNC_TIMEOUT_MS, now = Date.now }: GogoSyncOptions): GogoSync {
+export function createGogoSync({ url, key, fetch = globalThis.fetch, timeoutMs = GOGO_SYNC_TIMEOUT_MS, now = Date.now, stopping }: GogoSyncOptions): GogoSync {
   async function call<T>(name: string, init: { method: "GET" | "POST"; query?: string; body?: unknown }, check: Check<T>, conflict?: (body: unknown) => T): Promise<T> {
     const endpoint = `/bot/v1/gogo/${name}`;
-    const signal = AbortSignal.timeout(timeoutMs);
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const signal = stopping ? AbortSignal.any([timeout, stopping]) : timeout;
     const fail = (kind: SiteApiErrorKind, detail: string, extra?: ConstructorParameters<typeof SiteApiError>[3]) => new SiteApiError(kind, endpoint, detail, extra);
-    const lost = (cause: unknown) => (signal.aborted ? fail("timeout", `did not answer within ${timeoutMs} ms`, { cause }) : fail("network", "could not be reached", { cause }));
+    const lost = (cause: unknown) => {
+      if (stopping?.aborted) return fail("stopped", "was given up on, as the bot is stopping", { cause });
+      return timeout.aborted ? fail("timeout", `did not answer within ${timeoutMs} ms`, { cause }) : fail("network", "could not be reached", { cause });
+    };
     let response: Response;
     try {
       response = await fetch(url + endpoint + (init.query ?? ""), {

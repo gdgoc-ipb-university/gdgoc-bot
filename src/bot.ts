@@ -1,4 +1,4 @@
-import { Events, REST, Status, type Client } from "discord.js";
+import { Events, REST, Status, type Client, type Interaction } from "discord.js";
 import { startAnnouncements, type Announcements } from "./announce/schedule.ts";
 import { startChat } from "./chat/start.ts";
 import type { ChatModel } from "./chat/gemini.ts";
@@ -30,8 +30,12 @@ export interface BotOptions {
 }
 
 export interface RunningBot {
+  /** Lets what is in flight settle, for at most `STOP_LIMIT_MS`, and closes the stores after it. */
   stop(): Promise<void>;
 }
+
+/** The longest a stop waits for work in flight, such as a message Discord is slow to take; the unit kills it after 20 seconds. */
+export const STOP_LIMIT_MS = 10_000;
 
 /**
  * Starts the health endpoint, registers the slash commands and logs in. Once connected,
@@ -136,7 +140,13 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
 
   // "Cek status" under the #verifikasi post, which no command sent.
   const handle = createInteractionHandler(commands, log, [createVerifyButton({ siteApi })]);
-  client.on(Events.InteractionCreate, (interaction) => void handle(interaction));
+  /** Commands being answered: some read or write a store after they have asked Discord something. */
+  const answering = new Set<Promise<void>>();
+  const onInteraction = (interaction: Interaction) => {
+    const ended = handle(interaction).finally(() => answering.delete(ended));
+    answering.add(ended);
+  };
+  client.on(Events.InteractionCreate, onInteraction);
 
   try {
     const names = await registerCommands({ rest, clientId: config.discordClientId, guildId: config.discordGuildId, commands });
@@ -151,20 +161,33 @@ export async function startBot(options: BotOptions): Promise<RunningBot> {
   } catch (error) {
     await health.close();
     store?.close();
-    chat?.stop();
+    await chat?.stop();
     throw error;
   }
 
   return {
     async stop() {
-      await announcements?.stop();
-      await reminders?.stop();
-      chat?.stop();
+      client.off(Events.InteractionCreate, onInteraction);
+      // Two handles on one file: this one, and the chat's own. The commands use both.
+      const commands = Promise.all(answering);
+      const work = Promise.all([chat?.stop(commands), Promise.all([announcements?.stop(), reminders?.stop(), commands]).then(() => store?.close())]);
+      // Past the limit the stores stay open for the process to end, rather than close under what still runs.
+      if (!(await within(STOP_LIMIT_MS, work))) log.warn("stopping before the work in flight has ended");
       await client.destroy();
       await health.close();
-      store?.close();
     },
   };
+}
+
+/** Whether `work` ended within `ms`; it goes on otherwise. */
+async function within(ms: number, work: Promise<unknown>): Promise<boolean> {
+  const { promise: late, resolve } = Promise.withResolvers<false>();
+  const timer = setTimeout(resolve, ms, false);
+  try {
+    return await Promise.race([work.then(() => true), late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The store, when announcements are on. Off, the log says why, and the rest of the bot runs. */

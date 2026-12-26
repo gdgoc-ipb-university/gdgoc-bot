@@ -207,8 +207,9 @@ export type SiteLeagueCategoryResponse = Checked<typeof responses.leagueCategory
  * - `request`: another status, such as 404.
  * - `timeout`, `network`: no answer in time, or none at all.
  * - `invalid`: the answer isn't the JSON the document describes.
+ * - `stopped`: the bot is stopping and gave the request up, which is nobody's failure.
  */
-export type SiteApiErrorKind = "unauthorized" | "rate_limited" | "unavailable" | "server" | "request" | "timeout" | "network" | "invalid";
+export type SiteApiErrorKind = "unauthorized" | "rate_limited" | "unavailable" | "server" | "request" | "timeout" | "network" | "invalid" | "stopped";
 
 /** Names the endpoint and what went wrong, never the key or a value from the response. */
 export class SiteApiError extends Error {
