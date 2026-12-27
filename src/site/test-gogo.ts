@@ -154,6 +154,7 @@ export function fakeGogoSite(options: { storeId?: string } = {}) {
       calls.push({ endpoint: "dms", body: { events, results } });
       for (const event of events) {
         const known = dms.messages.get(event.id);
+        if (event.op === "reaction") continue;
         // Stored once per message id; an edit or a delete only of one the site has.
         if (event.op === "message" ? !known : known !== undefined) dms.messages.set(event.id, event);
       }
