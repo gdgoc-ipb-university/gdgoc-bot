@@ -2443,9 +2443,9 @@ describe("the website's DM inbox (gdgoc-web#929)", () => {
   it("is told what Gogo answers in a DM and to which message, fixed lines included, and nothing from a channel", async () => {
     const { send, answered } = inboxed({ answers: ["Cerita aja!", new ModelError("timeout", "too slow")] });
     const first = await send({ ...dm, replyId: "910000000000000001" });
-    expect(answered.mock.calls).toEqual([[first.message, "910000000000000001", "Cerita aja!"]]);
+    expect(answered.mock.calls).toEqual([[first.message, "910000000000000001", "Cerita aja!", first.message.id]]);
     const second = await send({ ...dm, replyId: "910000000000000002" });
-    expect(answered.mock.calls.at(-1)).toEqual([second.message, "910000000000000002", CHAT_TEXT.overloaded]);
+    expect(answered.mock.calls.at(-1)).toEqual([second.message, "910000000000000002", CHAT_TEXT.overloaded, second.message.id]);
     await send({});
     expect(answered).toHaveBeenCalledTimes(2);
   });

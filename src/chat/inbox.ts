@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { DiscordAPIError, MessageFlags, RESTJSONErrorCodes, type Collection, type Message, type MessageCreateOptions } from "discord.js";
+import { DiscordAPIError, MessageFlags, MessageReferenceType, RESTJSONErrorCodes, type Collection, type Message, type MessageCreateOptions } from "discord.js";
 import { NO_PINGS } from "../channels.ts";
 import type { Logger } from "../log.ts";
 import { createBackoff } from "../site/backoff.ts";
@@ -67,8 +67,8 @@ export interface Inbox {
   takenOver(userId: string): boolean;
   /** A DM someone wrote: sends the notice if they never had it, and queues what they wrote after it. Never throws. */
   received(message: Message): Promise<void>;
-  /** What Gogo itself answered to a DM. An answer to something from before the notice stays out with it. Never throws. */
-  answered(message: Message, id: string | undefined, text: string, attachments?: DmAttachment[]): void;
+  /** What Gogo itself answered to a DM, as a reply to `replyTo` if given. An answer to something from before the notice stays out with it. Never throws. */
+  answered(message: Message, id: string | undefined, text: string, replyTo?: string, attachments?: DmAttachment[]): void;
   /** An edited message; one from before the notice, or outside a known DM, is ignored. */
   edited(message: Message): void;
   deleted(channelId: string, id: string): void;
@@ -101,6 +101,11 @@ function attachmentsOf(message: Message): DmAttachment[] {
     ...[...message.attachments.values()].map(({ name, contentType }) => ({ name: name.slice(0, FILE_NAME_LIMIT), type: contentType?.slice(0, NAME_LIMIT) ?? null })),
     ...[...message.stickers.values()].map(({ name }) => ({ name: name.slice(0, FILE_NAME_LIMIT), type: "sticker" })),
   ].slice(0, 20);
+}
+
+/** The message someone replied to. A forward references one too; without a type, Discord means a reply. */
+function repliedTo({ reference }: Message): string | undefined {
+  return (reference?.type ?? MessageReferenceType.Default) === MessageReferenceType.Default ? reference?.messageId : undefined;
 }
 
 export function createInbox({ store, site, log, siteUrl, open, now = Date.now }: InboxOptions): Inbox {
@@ -279,17 +284,17 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
       try {
         const notice = await noticeFor(message);
         if (!notice || !later(message.id, notice)) return;
-        queue({ op: "message", id: message.id, author: "person", user: userOf(message), text: message.content.slice(0, TEXT_LIMIT), attachments: attachmentsOf(message) });
+        queue({ op: "message", id: message.id, author: "person", user: userOf(message), text: message.content.slice(0, TEXT_LIMIT), attachments: attachmentsOf(message), replyTo: repliedTo(message) });
       } catch (error) {
         log.error("dm inbox could not keep a message", { error });
       }
     },
 
-    answered(message, id, text, attachments = []) {
+    answered(message, id, text, replyTo, attachments = []) {
       try {
         const notice = dms.notice(message.author.id);
         if (!id || !notice || !later(message.id, notice)) return;
-        queue({ op: "message", id, author: "gogo", user: userOf(message), text: text.slice(0, TEXT_LIMIT), attachments });
+        queue({ op: "message", id, author: "gogo", user: userOf(message), text: text.slice(0, TEXT_LIMIT), attachments, replyTo });
       } catch (error) {
         log.error("dm inbox could not keep a message", { error });
       }

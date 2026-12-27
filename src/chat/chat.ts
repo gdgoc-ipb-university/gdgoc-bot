@@ -533,7 +533,7 @@ export function createChat(options: ChatOptions) {
     if (heldByStaff(message)) return;
     const posted: unknown = await message.reply({ content, ...pinging([]), failIfNotExists: false });
     keepOwn(message, idOf(posted), content, message.id);
-    if (!message.inGuild()) inbox?.answered(message, idOf(posted), content);
+    if (!message.inGuild()) inbox?.answered(message, idOf(posted), content, message.id);
   }
 
   /**
@@ -664,8 +664,8 @@ export function createChat(options: ChatOptions) {
       const id = idOf(posted);
       keepOwn(message, id, kept, replyTo);
       if (!message.inGuild()) {
-        if ("content" in body) inbox?.answered(message, id, body.content);
-        else inbox?.answered(message, id, "", body.files.map(({ name }) => ({ name, type: `image/${name.split(".").at(-1) ?? "png"}` })));
+        if ("content" in body) inbox?.answered(message, id, body.content, replyTo);
+        else inbox?.answered(message, id, "", replyTo, body.files.map(({ name }) => ({ name, type: `image/${name.split(".").at(-1) ?? "png"}` })));
       }
       return id;
     };

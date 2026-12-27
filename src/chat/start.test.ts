@@ -245,6 +245,8 @@ describe("the DM inbox (gdgoc-web#929)", () => {
     expect(events.map(({ op, author, text }) => [op, author, text])).toEqual([
       ["message", "person", "Kedua"], ["message", "gogo", "Halo juga!"], ["edit", undefined, "Kedua, diubah"], ["delete", undefined, undefined],
     ]);
+    // Gogo answers as a reply to their message (gdgoc-web#939).
+    expect(events[1]).toMatchObject({ replyTo: next.message.id });
     await chat?.stop();
   });
 

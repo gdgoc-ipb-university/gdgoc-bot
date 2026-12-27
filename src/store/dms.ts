@@ -12,9 +12,9 @@ export interface DmAttachment {
   type: string | null;
 }
 
-/** What happened in a DM, as the site takes it (gdgoc-web `docs/GOGO.md`). */
+/** What happened in a DM, as the site takes it (gdgoc-web `docs/GOGO.md`). `replyTo` is the id of the message it replies to, never its text. */
 export type DmEvent =
-  | { op: "message"; id: string; author: "person" | "gogo"; user: { id: string; name: string; username: string }; text: string; attachments: DmAttachment[] }
+  | { op: "message"; id: string; author: "person" | "gogo"; user: { id: string; name: string; username: string }; text: string; attachments: DmAttachment[]; replyTo?: string }
   | { op: "edit"; id: string; text: string; attachments: DmAttachment[]; editedAt: number }
   | { op: "delete"; id: string };
 
