@@ -16,7 +16,24 @@ export interface DmAttachment {
 export type DmEvent =
   | { op: "message"; id: string; author: "person" | "gogo"; user: { id: string; name: string; username: string }; text: string; attachments: DmAttachment[]; replyTo?: string }
   | { op: "edit"; id: string; text: string; attachments: DmAttachment[]; editedAt: number }
-  | { op: "delete"; id: string };
+  | { op: "delete"; id: string }
+  | DmReactionEvent;
+
+/** An emoji: `name` is the character, or a custom emoji's name, which Discord leaves out once it's deleted. */
+export interface DmEmoji {
+  id: string | null;
+  name: string;
+  animated: boolean;
+}
+
+/**
+ * A reaction on the message `id` in the DM with `userId` (gdgoc-web#945). `at` is when the bot saw it, later with every
+ * event, so the site can tell one that comes again from a new one. A null `emoji` clears them all.
+ */
+export type DmReactionEvent = { op: "reaction"; id: string; userId: string; at: number } & (
+  | { change: "add" | "remove"; by: "person" | "gogo"; emoji: DmEmoji }
+  | { change: "clear"; emoji: DmEmoji | null }
+);
 
 export type DmFailure = "closed" | "gone" | "refused";
 
@@ -29,8 +46,8 @@ export type DmResult = { id: string } & ({ state: "sent"; messageId: string } | 
 export interface DmStore {
   /** The message that told someone their DMs can be read; nothing up to it is ever sent to the site. */
   notice(userId: string): string | undefined;
-  /** The same by DM channel, for an edit or a delete that doesn't say whose it is. */
-  noticeIn(channelId: string): string | undefined;
+  /** The same by DM channel, with whose it is, for an edit, a delete or a reaction that doesn't say. */
+  personIn(channelId: string): { userId: string; notice: string } | undefined;
   setNotice(userId: string, channelId: string, messageId: string): void;
   queue(event: DmEvent, now: number): void;
   /** The oldest events, at most `limit` and `bytes` of JSON, but always one. */
@@ -79,7 +96,7 @@ export const DM_MIGRATION = `CREATE TABLE dm_people (
 
 export function createDmStore(db: DatabaseSync): DmStore {
   const selectNotice = db.prepare("SELECT notice_id AS id FROM dm_people WHERE user_id = ?");
-  const selectChannel = db.prepare("SELECT notice_id AS id FROM dm_people WHERE channel_id = ?");
+  const selectChannel = db.prepare("SELECT user_id AS userId, notice_id AS notice FROM dm_people WHERE channel_id = ?");
   const insertPerson = db.prepare("INSERT INTO dm_people (user_id, channel_id, notice_id) VALUES (?, ?, ?) ON CONFLICT (user_id) DO NOTHING");
   const insertEvent = db.prepare("INSERT INTO dm_outbox (event, queued_at) VALUES (?, ?)");
   const selectEvents = db.prepare("SELECT id, event FROM dm_outbox ORDER BY id LIMIT ?");
@@ -104,7 +121,7 @@ export function createDmStore(db: DatabaseSync): DmStore {
 
   return {
     notice: (userId) => (selectNotice.get(userId) as { id: string } | undefined)?.id,
-    noticeIn: (channelId) => (selectChannel.get(channelId) as { id: string } | undefined)?.id,
+    personIn: (channelId) => selectChannel.get(channelId) as { userId: string; notice: string } | undefined,
     setNotice: (userId, channelId, messageId) => void insertPerson.run(userId, channelId, messageId),
     queue: (event, now) => void insertEvent.run(JSON.stringify(event), now),
     outbox: (limit, bytes) => {

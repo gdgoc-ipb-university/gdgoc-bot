@@ -1,11 +1,11 @@
-import { DiscordAPIError, Events, RESTJSONErrorCodes, type Client, type ClientEvents, type Message } from "discord.js";
+import { DiscordAPIError, Events, GatewayDispatchEvents, RESTJSONErrorCodes, type Client, type ClientEvents, type Message } from "discord.js";
 import { openStore, type Store } from "../store/store.ts";
 import type { MemberNotes } from "../commands/memori.ts";
 import type { MemoryTeachers } from "../commands/ingatan.ts";
 import type { CommunityFacts, MemoryChange } from "./facts.ts";
 import { NO_PINGS, sendableChannel } from "../channels.ts";
 import { createChat, type ChatOptions, type ChatReport } from "./chat.ts";
-import { createInbox } from "./inbox.ts";
+import { createInbox, type GatewayReaction } from "./inbox.ts";
 import { DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL, exosaiShaped, supportsWeb, usesTools, type ChatConfig, type SiteApiConfig } from "../config.ts";
 import { createGogoSync, type GogoSync } from "../site/gogo.ts";
 import { createSyncLoop, type SyncLoop } from "../site/sync.ts";
@@ -203,6 +203,17 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   client.on(Events.MessageUpdate, edited);
   client.on(Events.MessageDelete, deleted);
   client.on(Events.MessageBulkDelete, purged);
+  // Straight from the gateway: discord.js drops a reaction by someone it hasn't cached, as after every restart, unless it
+  // takes partial users, and those would change what the chat hears, such as typing.
+  const reactions = inbox
+    ? ([
+        [GatewayDispatchEvents.MessageReactionAdd, "add"],
+        [GatewayDispatchEvents.MessageReactionRemove, "remove"],
+        [GatewayDispatchEvents.MessageReactionRemoveAll, "clear"],
+        [GatewayDispatchEvents.MessageReactionRemoveEmoji, "clear"],
+      ] as const).map(([event, change]) => [event, (reaction: GatewayReaction) => inbox.reacted(change, reaction)] as const)
+    : [];
+  for (const [event, listen] of reactions) client.ws.on(event, listen);
   chat.purge();
   // The digest rides the purge's timer, so channels are read before their messages age out (#118).
   const timer = setInterval(() => {
@@ -264,6 +275,7 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       client.off(Events.MessageUpdate, edited);
       client.off(Events.MessageDelete, deleted);
       client.off(Events.MessageBulkDelete, purged);
+      for (const [event, listen] of reactions) client.ws.off(event, listen);
       // A tool call Hermes is waiting on may still write, too.
       await Promise.all([...rounds, ...working, bridge?.close(), others]);
       store.close();

@@ -20,9 +20,12 @@ describe("partials", () => {
   it.each([
     [false, [Partials.Channel]],
     [true, [Partials.Channel, Partials.Message]],
-  ])("take in messages the bot no longer holds only with the DM inbox: %s", async (dmInbox, partials) => {
+  ])("and reactions take in messages the bot no longer holds only with the DM inbox: %s", async (dmInbox, partials) => {
     const client = createClient({ dmInbox });
     expect(client.options.partials).toEqual(partials);
+    // Reactions in DMs too (gdgoc-web#945), and in servers never.
+    expect(client.options.intents.has("DirectMessageReactions")).toBe(dmInbox);
+    expect(client.options.intents.has("GuildMessageReactions")).toBe(false);
     await client.destroy();
   });
 });
