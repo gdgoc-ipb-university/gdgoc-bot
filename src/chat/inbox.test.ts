@@ -5,7 +5,7 @@ import { SiteApiError } from "../site/api.ts";
 import { SYNC_MAX_BACKOFF_MS } from "../site/backoff.ts";
 import { fakeGogoSite } from "../site/test-gogo.ts";
 import { openStore, type Store } from "../store/store.ts";
-import { DM_BATCH_MS, DM_INTERVAL_MS, createInbox, noticeText, type DmChannel } from "./inbox.ts";
+import { DM_BATCH_MS, DM_INTERVAL_MS, OPEN_PAUSE_MS, createInbox, noticeText, staffNoticeText, type DmChannel } from "./inbox.ts";
 import { IDS, fakeMessage, type FakeMessageOptions } from "./test-chat.ts";
 
 const START = Date.UTC(2026, 11, 25, 3);
@@ -71,6 +71,13 @@ function setup(options: { store?: Store; dm?: ReturnType<typeof fakeDm>; site?: 
   return { store, dm, site, inbox, lines };
 }
 const stored = (site: ReturnType<typeof fakeGogoSite>) => [...site.dms.messages.values()].map((event) => (event.op === "message" ? [event.author, event.text] : [event.op]));
+
+/** A store in which they had the notice long ago. */
+function toldStore(): Store {
+  const store = openStore(":memory:");
+  store.dms.setNotice(IDS.author, IDS.dm, "1");
+  return store;
+}
 
 /** Someone who had the notice. */
 async function told(world: ReturnType<typeof setup>) {
@@ -274,7 +281,7 @@ describe("a staff reply", () => {
   const reply = { id: "balasan-1", userId: IDS.author, text: "Halo @everyone, ini pengurus." };
 
   it("goes out once as Gogo, pinging nobody, and is reported in the same round", async () => {
-    const { dm, site, inbox } = setup();
+    const { dm, site, inbox } = setup({ store: toldStore() });
     site.dms.replies.push(reply);
     await inbox.round();
     await inbox.round();
@@ -288,7 +295,7 @@ describe("a staff reply", () => {
     ["seconds", 5_000],
     ["an hour, when Discord no longer knows the nonce", 60 * 60_000],
   ])("isn't sent twice when the bot dies after Discord took it and comes back after %s", async (_, away) => {
-    const dm = fakeDm(), store = openStore(":memory:"), site = fakeGogoSite();
+    const dm = fakeDm(), store = toldStore(), site = fakeGogoSite();
     site.dms.replies.push(reply);
     // Discord has the message, and the bot never hears so.
     dm.failNext({ error: new Error("killed"), delivered: true });
@@ -301,7 +308,7 @@ describe("a staff reply", () => {
   });
 
   it("isn't sent twice when the bot dies, or the answer is lost, between sending and reporting", async () => {
-    const dm = fakeDm(), store = openStore(":memory:"), site = fakeGogoSite();
+    const dm = fakeDm(), store = toldStore(), site = fakeGogoSite();
     site.dms.replies.push(reply);
     const first = setup({ dm, store, site });
     const { send } = dm.channel;
@@ -322,7 +329,7 @@ describe("a staff reply", () => {
   });
 
   it("goes out after a crash before Discord took it, and tells apart two with the same text", async () => {
-    const dm = fakeDm(), store = openStore(":memory:"), site = fakeGogoSite();
+    const dm = fakeDm(), store = toldStore(), site = fakeGogoSite();
     site.dms.replies.push(reply, { ...reply, id: "balasan-2" });
     dm.failNext({ error: new Error("killed"), delivered: false });
     const first = setup({ dm, store, site });
@@ -343,7 +350,7 @@ describe("a staff reply", () => {
     [RESTJSONErrorCodes.UnknownUser, 404, "gone"],
     [RESTJSONErrorCodes.InvalidFormBodyOrContentType, 400, "refused"],
   ])("fails for good on Discord's %i, with a reason and without another try", async (code, status, reason) => {
-    const { dm, site, inbox, lines } = setup();
+    const { dm, site, inbox, lines } = setup({ store: toldStore() });
     site.dms.replies.push(reply);
     dm.failNext({ error: refused(code, status), delivered: false });
     await inbox.round();
@@ -354,10 +361,94 @@ describe("a staff reply", () => {
   });
 
   it("fails for good when the DM can't even be opened", async () => {
-    const { site, inbox } = setup({ open: () => Promise.reject(refused(RESTJSONErrorCodes.UnknownUser, 404)) });
+    const { site, inbox } = setup({ store: toldStore(), open: () => Promise.reject(refused(RESTJSONErrorCodes.UnknownUser, 404)) });
     site.dms.replies.push(reply);
     await inbox.round();
     expect(site.dms.results).toEqual([{ id: reply.id, state: "failed", reason: "gone" }]);
+  });
+});
+
+describe("a chat staff start (gdgoc-web#947)", () => {
+  const first = { id: "balasan-1", userId: IDS.author, text: "Halo, ini pengurus." }, words = staffNoticeText("https://www.example.com");
+
+  it("begins with its notice, then the message, and what the person writes back reaches the site", async () => {
+    const { dm, site, inbox } = setup(), before = dm.write("Dari sebelum pemberitahuan");
+    site.dms.replies.push(first, { ...first, id: "balasan-2", text: "Satu lagi" });
+    await inbox.round();
+    expect(words).toBe("Halo! Pengurus GDGoC IPB mau menghubungi kamu lewat Gogo. Moderator bisa membaca dan membalas chat ini. Selengkapnya: https://www.example.com/privasi#dm-gogo");
+    expect(dm.texts()).toEqual([words, first.text, "Satu lagi"]);
+    expect(dm.payloads[0]).toMatchObject({ allowedMentions: { parse: [] } });
+    inbox.edited(Object.assign(before, { editedTimestamp: Date.now() }));
+    await inbox.received(dm.write("Halo juga"));
+    await inbox.round();
+    expect(dm.texts()).toHaveLength(3);
+    expect(stored(site)).toEqual([["person", "Halo juga"]]);
+  });
+
+  it("gets no second notice when they had one, of either kind", async () => {
+    const wrote = await told(setup());
+    wrote.site.dms.replies.push(first);
+    await wrote.inbox.round();
+    expect(wrote.dm.texts()).toEqual([NOTICE, first.text]);
+  });
+
+  it.each(["person", "staff"])("sends one notice when they write at the same moment, the %s a little earlier", async (earlier) => {
+    const { dm, site, inbox } = setup();
+    site.dms.replies.push(first);
+    const theirs = dm.write("Kebetulan");
+    await Promise.all(earlier === "person" ? [inbox.received(theirs), inbox.round()] : [inbox.round(), vi.advanceTimersByTimeAsync(0).then(() => inbox.received(theirs))]);
+    await inbox.round();
+    expect(dm.texts()).toEqual([earlier === "person" ? NOTICE : words, first.text]);
+    expect(stored(site)).toEqual([]);
+  });
+
+  it.each([
+    [RESTJSONErrorCodes.CannotSendMessagesToThisUser, "closed"],
+    [RESTJSONErrorCodes.CannotSendMessagesToThisUserDueToHavingNoMutualGuilds, "closed"],
+  ])("fails with Discord's %i on the notice, without sending the message, and a retry begins with the notice again", async (code, reason) => {
+    const { dm, site, inbox } = setup();
+    site.dms.replies.push(first);
+    dm.failNext({ error: refused(code), delivered: false });
+    await inbox.round();
+    expect(dm.payloads.map(({ content }) => content)).toEqual([words]);
+    expect(site.dms.results).toEqual([{ id: first.id, state: "failed", reason }]);
+    site.dms.replies.push({ ...first, id: "balasan-2" });
+    await inbox.round();
+    expect(dm.texts()).toEqual([words, first.text]);
+  });
+
+  it("holds the message back while the notice can't be sent for now, and looks for one that did go out", async () => {
+    const { dm, site, inbox } = setup();
+    site.dms.replies.push(first);
+    dm.failNext({ error: new Error("lost"), delivered: true });
+    await inbox.round();
+    expect([dm.texts(), site.dms.results]).toEqual([[words], []]);
+    vi.advanceTimersByTime(60 * 60_000);
+    await inbox.round();
+    expect(dm.texts()).toEqual([words, first.text]);
+  });
+
+  it("finds the notice of the other kind after a crash, rather than send both", async () => {
+    const dm = fakeDm(), store = openStore(":memory:"), site = fakeGogoSite();
+    dm.failNext({ error: new Error("killed"), delivered: true });
+    await setup({ dm, store, site }).inbox.received(dm.write("Halo"));
+    vi.advanceTimersByTime(60 * 60_000);
+    site.dms.replies.push(first);
+    await setup({ dm, store, site }).inbox.round();
+    expect(dm.texts()).toEqual([NOTICE, first.text]);
+  });
+
+  it("waits a minute, and doesn't fail, when Discord says the bot opens DMs too fast", async () => {
+    const dm = fakeDm(), open = vi.fn(async () => dm.channel), { site, inbox } = setup({ dm, open });
+    open.mockRejectedValueOnce(refused(RESTJSONErrorCodes.OpeningDirectMessagesTooFast, 400));
+    site.dms.replies.push(first);
+    await inbox.round();
+    vi.advanceTimersByTime(OPEN_PAUSE_MS - 1);
+    await inbox.round();
+    expect([open.mock.calls.length, site.dms.results]).toEqual([1, []]);
+    vi.advanceTimersByTime(1);
+    await inbox.round();
+    expect(dm.texts()).toEqual([words, first.text]);
   });
 });
 
@@ -382,7 +473,7 @@ describe("a stop (#302)", () => {
   });
 
   it("lets the reply Discord is taking finish and starts no other, and each arrives once after the restart", async () => {
-    const dm = fakeDm(), store = openStore(":memory:"), site = fakeGogoSite();
+    const dm = fakeDm(), store = toldStore(), site = fakeGogoSite();
     site.dms.replies.push({ id: "balasan-1", userId: IDS.author, text: "Satu" }, { id: "balasan-2", userId: IDS.author, text: "Dua" });
     const { inbox } = setup({ dm, store, site });
     const { promise: taken, resolve: take } = Promise.withResolvers<void>();

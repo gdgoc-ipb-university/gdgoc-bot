@@ -211,7 +211,8 @@ export function createGogoSync({ url, key, fetch = globalThis.fetch, timeoutMs =
     pushTeachers: (list) => call("teachers", { method: "POST", body: { changes: list } }, oneEach(responses.teachers, list.length)),
     channels: (list) => call("channels", { method: "POST", body: { channels: list } }, responses.channels),
     activity: (days) => call("activity", { method: "POST", body: { days } }, responses.activity),
-    dms: (push) => call("dms", { method: "POST", body: push }, responses.dms),
+    // The site lets staff start a chat only while the bot says it sends the notice before their message (gdgoc-web#947).
+    dms: (push) => call("dms", { method: "POST", body: { ...push, startsDms: true } }, responses.dms),
     import: (body) =>
       call<ImportAnswer>(
         "import",

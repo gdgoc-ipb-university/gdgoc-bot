@@ -222,7 +222,7 @@ describe("the DM inbox (gdgoc-web#929)", () => {
     client.emit(Events.ClientReady);
     const write = async (id: string, content: string) => {
       const fake = fakeMessage({ dm: true, mention: false, content, id, replyId: `${id.slice(0, -1)}9` });
-      Object.assign(fake.raw.channel, { send: channel.send, messages: channel.messages });
+      Object.assign(fake.raw.channel, channel);
       client.emit(Events.MessageCreate, fake.message);
       await vi.advanceTimersByTimeAsync(5_000);
       return { ...fake, answers: fake.replies.map((reply) => reply.content) };
