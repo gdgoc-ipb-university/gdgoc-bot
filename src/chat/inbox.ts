@@ -4,7 +4,7 @@ import { NO_PINGS } from "../channels.ts";
 import type { Logger } from "../log.ts";
 import { createBackoff } from "../site/backoff.ts";
 import type { GogoSync } from "../site/gogo.ts";
-import { NOTICE_KEY, type DmAttachment, type DmFailure } from "../store/dms.ts";
+import { NOTICE_KEY, type DmAttachment, type DmEmoji, type DmFailure } from "../store/dms.ts";
 import type { Store } from "../store/store.ts";
 
 /**
@@ -72,6 +72,17 @@ export interface Inbox {
   /** An edited message; one from before the notice, or outside a known DM, is ignored. */
   edited(message: Message): void;
   deleted(channelId: string, id: string): void;
+  /** A reaction added, removed or cleared, by either side. In a server, before the notice or outside a known DM, it is ignored. */
+  reacted(change: "add" | "remove" | "clear", reaction: GatewayReaction): void;
+}
+
+/** A reaction event as Discord's gateway sends it. Clearing names nobody, and no emoji when it takes them all. */
+export interface GatewayReaction {
+  guild_id?: string;
+  channel_id: string;
+  message_id: string;
+  user_id?: string;
+  emoji?: { id: string | null; name: string | null; animated?: boolean };
 }
 
 /** An outcome that won't change, or undefined for one worth another try. */
@@ -114,6 +125,7 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
   let takeovers = new Map(JSON.parse(sync.syncState(TAKEOVERS) ?? "[]") as [string, number][]);
   /** The notice being sent to each person, so two messages at once get one. */
   const noticing = new Map<string, Promise<string | undefined>>();
+  let reactedAt = 0;
   let timer: NodeJS.Timeout | undefined;
   let due = Infinity;
   let running: Promise<boolean> | undefined;
@@ -301,15 +313,28 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
     },
 
     edited(message) {
-      const notice = dms.noticeIn(message.channelId);
+      const notice = dms.personIn(message.channelId)?.notice;
       // Discord also "updates" a message when it adds a link's preview, which is no edit.
       if (!notice || message.editedTimestamp === null || !later(message.id, notice)) return;
       queue({ op: "edit", id: message.id, text: message.content.slice(0, TEXT_LIMIT), attachments: attachmentsOf(message), editedAt: message.editedTimestamp });
     },
 
     deleted(channelId, id) {
-      const notice = dms.noticeIn(channelId);
+      const notice = dms.personIn(channelId)?.notice;
       if (notice && later(id, notice)) queue({ op: "delete", id });
+    },
+
+    reacted(change, { guild_id: guildId, channel_id: channelId, message_id: id, user_id: reactor, emoji: raw }) {
+      const dm = guildId === undefined ? dms.personIn(channelId) : undefined;
+      if (!dm || !later(id, dm.notice)) return;
+      const emoji: DmEmoji | null = raw && (raw.id || raw.name) ? { id: raw.id, name: (raw.name ?? "").slice(0, NAME_LIMIT), animated: raw.animated ?? false } : null;
+      const event = { op: "reaction" as const, id, userId: dm.userId };
+      // Two in one millisecond still have an order.
+      const at = Math.max(now(), reactedAt + 1);
+      if (change === "clear") queue({ ...event, at, change, emoji });
+      // A DM has only these two in it.
+      else if (emoji && reactor) queue({ ...event, at, change, by: reactor === dm.userId ? "person" : "gogo", emoji });
+      reactedAt = at;
     },
   };
 }

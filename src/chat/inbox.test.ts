@@ -231,6 +231,43 @@ describe("the outbox", () => {
     const { events } = site.calls.at(-1)?.body as { events: { op: string }[] };
     expect(events).toMatchObject([{ op: "message" }, { op: "edit", id: message.id, text: "Lihat ini" }, { op: "delete", id: message.id }]);
   });
+
+  it("sends both sides' reactions with a rising time, and logs nothing of them (gdgoc-web#945)", async () => {
+    const { dm, site, inbox, lines } = await told(setup());
+    const message = dm.write("Oke?"), on = { channel_id: IDS.dm, message_id: message.id }, like = { id: null, name: "👍" };
+    await inbox.received(message);
+    const at = Date.now(), before = lines.length;
+    inbox.reacted("add", { ...on, user_id: IDS.author, emoji: like });
+    inbox.reacted("add", { ...on, user_id: IDS.bot, emoji: { id: "123456789012345678", name: "pesta", animated: true } });
+    inbox.reacted("remove", { ...on, user_id: IDS.author, emoji: like });
+    // Deleted from its server since, so Discord has no name for it.
+    inbox.reacted("clear", { ...on, emoji: { id: "123456789012345678", name: null } });
+    inbox.reacted("clear", on);
+    await inbox.round();
+    const event = { op: "reaction", id: message.id, userId: IDS.author }, thumb = { id: null, name: "👍", animated: false };
+    expect((site.calls.at(-1)?.body as { events: unknown[] }).events.slice(1)).toEqual([
+      { ...event, at, change: "add", by: "person", emoji: thumb },
+      { ...event, at: at + 1, change: "add", by: "gogo", emoji: { id: "123456789012345678", name: "pesta", animated: true } },
+      { ...event, at: at + 2, change: "remove", by: "person", emoji: thumb },
+      { ...event, at: at + 3, change: "clear", emoji: { id: "123456789012345678", name: "", animated: false } },
+      { ...event, at: at + 4, change: "clear", emoji: null },
+    ]);
+    expect(lines.slice(before).join()).not.toMatch(/👍|pesta/);
+  });
+
+  it("ignores reactions in a server, on the notice or anything before it, and in a DM without one (gdgoc-web#945)", async () => {
+    const { dm, site, inbox, store } = setup(), first = dm.write("Pertama");
+    const reaction = { channel_id: IDS.dm, message_id: first.id, user_id: IDS.author, emoji: { id: null, name: "👍" } };
+    inbox.reacted("add", reaction);
+    await inbox.received(first);
+    const next = dm.write("Kedua");
+    inbox.reacted("add", reaction);
+    inbox.reacted("add", { ...reaction, message_id: store.dms.notice(IDS.author)! });
+    inbox.reacted("add", { ...reaction, message_id: next.id, guild_id: IDS.guild });
+    inbox.reacted("add", { ...reaction, message_id: next.id, channel_id: IDS.channel });
+    await inbox.round();
+    expect(site.calls.at(-1)?.body).toEqual({ events: [], results: [] });
+  });
 });
 
 describe("a staff reply", () => {

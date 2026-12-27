@@ -39,7 +39,7 @@ describe("stopping (#302)", () => {
     process.on("unhandledRejection", unhandled);
     try {
       const lines: string[] = [];
-      const client = Object.assign(new EventEmitter(), { user: { id: IDS.bot, displayName: "Gogo" }, guilds: { cache: new Map() }, isReady: () => true });
+      const client = Object.assign(new EventEmitter(), { user: { id: IDS.bot, displayName: "Gogo" }, guilds: { cache: new Map() }, ws: new EventEmitter(), isReady: () => true });
       const chat = await startChat({
         client: client as unknown as Client,
         config: { ...CHAT_CONFIG, dms: true, dmInbox: true },
@@ -204,6 +204,7 @@ describe("the DM inbox (gdgoc-web#929)", () => {
       user: { id: IDS.bot, displayName: "Gogo" },
       guilds: { cache: new Map() },
       isReady: () => true,
+      ws: new EventEmitter(),
       users: { createDM: async () => channel },
     });
     const chat = await startChat({
@@ -264,10 +265,32 @@ describe("the DM inbox (gdgoc-web#929)", () => {
     await chat?.stop();
   });
 
+  it("sends reactions to the site and answers none (gdgoc-web#945)", async () => {
+    const { site, sent, client, chat, write } = await setup({ dms: true, dmInbox: true });
+    await write("100000000000000010", "Pertama");
+    const { message, answers } = await write("300000000000000010", "Kedua");
+    await vi.advanceTimersByTimeAsync(10_000);
+    const on = { channel_id: IDS.dm, message_id: message.id }, emoji = { id: null, name: "👍" };
+    client.ws.emit("MESSAGE_REACTION_ADD", { ...on, user_id: IDS.author, emoji }, 0);
+    client.ws.emit("MESSAGE_REACTION_ADD", { ...on, user_id: IDS.author, emoji, guild_id: IDS.guild, channel_id: IDS.channel }, 0);
+    client.ws.emit("MESSAGE_REACTION_REMOVE", { ...on, user_id: IDS.bot, emoji }, 0);
+    client.ws.emit("MESSAGE_REACTION_REMOVE_EMOJI", { ...on, emoji }, 0);
+    client.ws.emit("MESSAGE_REACTION_REMOVE_ALL", on, 0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const events = site.calls.filter((call) => call.endpoint === "dms").flatMap(({ body }) => (body as { events: { op: string }[] }).events);
+    expect(events.filter(({ op }) => op === "reaction")).toMatchObject([
+      { change: "add", by: "person" }, { change: "remove", by: "gogo" }, { change: "clear", emoji: { name: "👍" } }, { change: "clear", emoji: null },
+    ]);
+    expect([answers, sent.length]).toEqual([["Halo juga!"], 1]);
+    await chat?.stop();
+    expect(client.ws.eventNames()).toEqual([]);
+  });
+
   it.each([{ dms: true }, { dms: false, dmInbox: true }])("tells nobody and sends nothing with %o", async (config) => {
-    const { site, sent, chat, write } = await setup(config);
+    const { site, sent, client, chat, write } = await setup(config);
     await write("100000000000000010", "Pertama");
     await write("300000000000000010", "Kedua");
+    expect(client.ws.eventNames()).toEqual([]);
     expect(sent).toEqual([]);
     expect(site.calls.some((call) => call.endpoint === "dms")).toBe(false);
     await chat?.stop();

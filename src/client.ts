@@ -36,7 +36,8 @@ export async function messageContentAllowed(rest: Pick<REST, "get">, log: Logger
 
 export function createClient(options: { messageContent?: boolean; dmInbox?: boolean } = {}): Client {
   return new Client({
-    intents: options.messageContent ? [...INTENTS, GatewayIntentBits.MessageContent] : INTENTS,
+    // Reactions in DMs, not privileged, only for the DM inbox (gdgoc-web#945); those in servers are never asked for.
+    intents: [...INTENTS, ...(options.messageContent ? [GatewayIntentBits.MessageContent] : []), ...(options.dmInbox ? [GatewayIntentBits.DirectMessageReactions] : [])],
     // DM channels are not cached, so discord.js needs partial channels to emit DMs. With partial messages it also tells of
     // edits and deletes of messages it no longer holds, which the DM inbox follows (gdgoc-web#929).
     partials: options.dmInbox ? [Partials.Channel, Partials.Message] : [Partials.Channel],
