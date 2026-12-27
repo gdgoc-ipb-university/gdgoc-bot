@@ -21,6 +21,8 @@ export function createBackoff({ name, interval, log }: { name: string; interval:
       delay = interval;
     },
     failed(error: unknown, waiting: Record<string, number>): void {
+      // No round comes after it.
+      if (error instanceof SiteApiError && error.kind === "stopped") return;
       if (!(error instanceof SiteApiError)) {
         log.error(`${name} failed`, { error });
       } else if (isTransient(error) && error.kind !== "unavailable") {

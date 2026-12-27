@@ -194,7 +194,7 @@ A healthy push logs nothing of its own, and the monitor turns green. A `down` pu
 | Update now | `systemctl --user start gdgoc-bot-update.service` |
 | Redeploy the same commit | `rm ~/.local/state/gdgoc-bot/deployed`, then update now |
 | Restart after editing the environment file | `systemctl --user restart gdgoc-bot` |
-| Stop the bot | `systemctl --user stop gdgoc-bot`; add `disable` to keep it off after a reboot. Pause the "Gogo bot" monitor in Kuma first, or it alerts |
+| Stop the bot | `systemctl --user stop gdgoc-bot`; add `disable` to keep it off after a reboot. Pause the "Gogo bot" monitor in Kuma first, or it alerts. It waits up to 10 seconds for work in flight; `stopping before the work in flight has ended` in the log means something, such as Discord, took longer. What the site hasn't taken stays in the store for the next start |
 | See the heartbeat's `down` pushes and failures | `journalctl --user -u gdgoc-bot-heartbeat -n 20 --no-pager` |
 
 - **Unit changes.** A release that changes a file in `deploy/` needs that file installed again, as in step 4, followed by `systemctl --user daemon-reload` and a restart. The update log warns while an installed unit differs from the checkout. `update.sh` itself runs from the checkout, so it needs nothing.

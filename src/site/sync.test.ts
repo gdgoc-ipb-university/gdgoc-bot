@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { applyEdit } from "../chat/facts.ts";
 import { createLogger } from "../log.ts";
 import { openStore } from "../store/store.ts";
@@ -344,6 +344,27 @@ describe("the website sync loop (#129)", () => {
     expect(await loop.round()).toBe(true);
     expect(entries().some((entry) => entry.msg === "site sync works again")).toBe(true);
     expect(SYNC_INTERVAL_MS).toBe(60_000);
+  });
+
+  it("stops only once the round in flight has settled, keeping its change and logging no failure (#302)", async () => {
+    const { store, fake, loop, entries } = setup();
+    await loop.round();
+    learn(store, "Ngumpul tiap Jumat.");
+    const { promise, reject } = Promise.withResolvers<never>();
+    const push = vi.spyOn(fake.site, "pushFacts").mockReturnValueOnce(promise);
+    const round = loop.round();
+    await vi.waitFor(() => expect(push).toHaveBeenCalled());
+    const ended = vi.fn();
+    const stopping = Promise.resolve(loop.stop()).then(ended);
+    await new Promise(setImmediate);
+    expect(ended).not.toHaveBeenCalled();
+    reject(new SiteApiError("stopped", "/bot/v1/gogo/facts", "was given up on"));
+    await stopping;
+    expect(store.sync.outboxSize()).toBe(1);
+    // As the bot does next.
+    store.close();
+    expect(await round).toBe(false);
+    expect(entries().filter(({ level }) => level === "warn" || level === "error")).toEqual([]);
   });
 
   it("sends nothing of members' notes, and never who told a learned fact", async () => {

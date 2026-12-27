@@ -56,7 +56,11 @@ export interface InboxOptions {
 
 export interface Inbox {
   start(): void;
-  stop(): void;
+  /**
+   * Starts no more rounds, and no more staff replies in the one in flight; resolves once that has settled. A reply
+   * Discord is being asked to post is waited for, and reported after the restart.
+   */
+  stop(): Promise<void>;
   /** One round now; false when the site couldn't be reached. Never throws. */
   round(): Promise<boolean>;
   /** Whether staff hold the conversation with this person, so Gogo's own answers stay off. */
@@ -203,6 +207,7 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
   async function deliver(id: string, userId: string, text: string): Promise<boolean> {
     try {
       const channel = await open(userId);
+      if (stopped) return false;
       const outcome = await sendOnce(channel, id, text);
       log.info("dm inbox sent a staff reply", "reason" in outcome ? { failed: outcome.reason } : {});
       return true;
@@ -248,17 +253,22 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
     due = at;
     timer = setTimeout(() => {
       due = Infinity;
-      // What came during the round goes soon after it.
-      void round().then((worked) => schedule(worked && dms.outboxSize() > 0 ? DM_BATCH_MS : backoff.delay()));
+      void round().then((worked) => {
+        // The store may be closed once the last round has settled.
+        if (stopped) return;
+        // What came during the round goes soon after it.
+        schedule(worked && dms.outboxSize() > 0 ? DM_BATCH_MS : backoff.delay());
+      });
     }, ms);
     timer.unref();
   }
 
   return {
     start: () => schedule(0),
-    stop() {
+    async stop() {
       stopped = true;
       clearTimeout(timer);
+      await running;
     },
     round,
 

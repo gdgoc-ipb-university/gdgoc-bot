@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Collection, Events, PermissionFlagsBits, PermissionsBitField, Status, type APIEmbed, type Client } from "discord.js";
 import { describe, expect, it, vi } from "vitest";
-import { readHealth, startBot } from "./bot.ts";
+import { STOP_LIMIT_MS, readHealth, startBot } from "./bot.ts";
 import { CHAT_CONFIG, fakeMessage, fakeModel } from "./chat/test-chat.ts";
 import type { ChatModel } from "./chat/gemini.ts";
 import { fakeInteraction } from "./commands/test-interaction.ts";
@@ -297,6 +297,27 @@ describe("startBot with the chat", () => {
     await bot.stop();
     client.emit(Events.MessageCreate, fakeMessage().message);
     expect(answer).toHaveBeenCalledOnce();
+  });
+
+  it("stops within its limit though Discord never answers, leaving the store open under what still runs (#302)", async () => {
+    const { client, entries, start } = await setup({ config: chatting, chatModel: fakeModel(["Hai!"]).model });
+    const bot = await start();
+    const fake = fakeMessage();
+    fake.raw.reply.mockReturnValue(new Promise(() => {}));
+    client.emit(Events.MessageCreate, fake.message);
+    await vi.waitFor(() => expect(fake.raw.reply).toHaveBeenCalled(), { timeout: 5_000 });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const stopping = bot.stop();
+      await vi.advanceTimersByTimeAsync(STOP_LIMIT_MS - 1);
+      expect(client.destroy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await stopping;
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(client.destroy).toHaveBeenCalledOnce();
+    expect(entries().at(-1)).toMatchObject({ level: "warn", msg: "stopping before the work in flight has ended" });
   });
 
   it("drops an answer whose message is deleted meanwhile, also where it doesn't read every message (#155)", async () => {
