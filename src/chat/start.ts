@@ -60,7 +60,8 @@ export interface RunningChat {
   teachers: MemoryTeachers;
   /** Posts a change to the memory log channel, when `MEMORY_LOG_CHANNEL_ID` is set; /ingatan's say which staff member. */
   memoryLog: ((change: MemoryChange, staffId?: string) => void) | undefined;
-  stop(): void;
+  /** Stops listening at once, and closes the store once what is in flight has settled, and `others`, who use it too. */
+  stop(others?: Promise<unknown>): Promise<void>;
 }
 
 /**
@@ -136,7 +137,8 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   client.on(Events.ChannelDelete, channelChanged);
   client.on(Events.GuildRoleUpdate, roleUpdated);
   // The website sync (#129), only with SITE_SYNC_KEY: it keeps the store in step with the staff page.
-  const site = options.syncSite ?? (options.siteSync ? createGogoSync(options.siteSync) : undefined);
+  const stopping = new AbortController();
+  const site = options.syncSite ?? (options.siteSync ? createGogoSync({ ...options.siteSync, stopping: stopping.signal }) : undefined);
   const reports =
     site &&
     createSiteReports({
@@ -172,8 +174,14 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
   // Staff's replies need Discord, so the inbox starts once connected.
   const startInbox = () => inbox?.start();
   client.once(Events.ClientReady, startInbox);
+  /** What still runs and may write to the store when it ends: messages, digests and the sweep for leavers. */
+  const working = new Set<Promise<unknown>>();
+  const track = (work: Promise<unknown>) => {
+    const ended = work.finally(() => working.delete(ended));
+    working.add(ended);
+  };
   // Someone's first DM gets the inbox's notice before the answer.
-  const listener = (message: Message) => void (inbox && !message.inGuild() ? inbox.received(message).then(() => chat.handle(message)) : chat.handle(message));
+  const listener = (message: Message) => track(inbox && !message.inGuild() ? inbox.received(message).then(() => chat.handle(message)) : chat.handle(message));
   client.on(Events.MessageCreate, listener);
   // Someone typing in a chat channel, its threads or a DM, so a reply waits until they've finished (#92).
   const typing = ({ channel, user, startedTimestamp }: ClientEvents[Events.TypingStart][0]) => {
@@ -202,12 +210,12 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     // The members Discord has cached, whom a fact may not name.
     const members = client.guilds.cache.get(options.guildId)?.members.cache;
     const names = members ? [...members.values()].flatMap((member) => [member.nickname, member.user.globalName, member.user.username].filter((name): name is string => Boolean(name))) : [];
-    void chat.digest(client.user ? { id: client.user.id, name: client.user.displayName, names } : undefined);
+    track(chat.digest(client.user ? { id: client.user.id, name: client.user.displayName, names } : undefined));
   }, PURGE_INTERVAL_MS);
   timer.unref();
   // A member who leaves the server takes their note with them, within a day: checked once connected, then daily.
   // The privileged Server Members intent stays off, so Discord sends no leave event.
-  const sweepNow = () => void sweepLeavers(client, options.guildId, store, log);
+  const sweepNow = () => track(sweepLeavers(client, options.guildId, store, log, stopping.signal));
   client.once(Events.ClientReady, sweepNow);
   const sweep = setInterval(sweepNow, MEMBER_SWEEP_MS);
   sweep.unref();
@@ -238,12 +246,12 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
     facts: chat.facts,
     teachers: store,
     memoryLog: factChanged,
-    stop() {
+    async stop(others) {
+      stopping.abort();
       chat.stop();
       clearInterval(timer);
       clearInterval(sweep);
-      syncLoop?.stop();
-      inbox?.stop();
+      const rounds = [syncLoop?.stop(), inbox?.stop()];
       client.off(Events.ClientReady, startInbox);
       client.off(Events.ClientReady, sweepNow);
       client.off(Events.ClientReady, readChannels);
@@ -256,8 +264,9 @@ export async function startChat(options: StartChatOptions): Promise<RunningChat 
       client.off(Events.MessageUpdate, edited);
       client.off(Events.MessageDelete, deleted);
       client.off(Events.MessageBulkDelete, purged);
+      // A tool call Hermes is waiting on may still write, too.
+      await Promise.all([...rounds, ...working, bridge?.close(), others]);
       store.close();
-      void bridge?.close();
     },
   };
 }
@@ -328,8 +337,10 @@ export function createSiteReports({ site, store, log, channels, limitsToday, isP
   let dirty = true;
   let channelsAt = Number.NEGATIVE_INFINITY;
   let activityAt = Number.NEGATIVE_INFINITY;
-  const failed = (report: string, error: unknown) =>
+  const failed = (report: string, error: unknown) => {
+    if (error instanceof SiteApiError && error.kind === "stopped") return;
     log.warn("could not report to the site", { report, ...(error instanceof SiteApiError ? { kind: error.kind, status: error.status, endpoint: error.endpoint } : { error }) });
+  };
   return {
     channelsChanged: () => void (dirty = true),
     async send(): Promise<void> {
@@ -405,6 +416,7 @@ export async function sweepLeavers(
   guildId: string,
   store: Pick<Store, "noteOwners" | "deleteMemberNote" | "teachers" | "removeTeacher">,
   log: StartChatOptions["log"],
+  stopping?: AbortSignal,
 ): Promise<number> {
   const guild = client.guilds.cache.get(guildId);
   if (!guild) return 0;
@@ -420,6 +432,7 @@ export async function sweepLeavers(
   };
   let deleted = 0;
   for (const userId of store.noteOwners()) {
+    if (stopping?.aborted) break;
     if (!(await left(userId))) continue;
     store.deleteMemberNote(userId);
     deleted++;
@@ -427,6 +440,7 @@ export async function sweepLeavers(
   // A teacher who left stops being one (#127); the rules they taught stay until staff delete them.
   let teachers = 0;
   for (const { userId } of store.teachers()) {
+    if (stopping?.aborted) break;
     if (!(await left(userId))) continue;
     store.removeTeacher(userId, null, "left");
     teachers++;

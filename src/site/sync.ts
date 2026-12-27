@@ -79,7 +79,8 @@ export interface SyncLoopOptions {
 export interface SyncLoop {
   /** Starts queuing changes and runs the first round at once. */
   start(): void;
-  stop(): void;
+  /** Starts no more rounds; resolves once the one in flight has settled, and nothing here touches the store again. */
+  stop(): Promise<void>;
   /** One round now: import if not done, push, pull. Resolves when it's done; never throws. */
   round(): Promise<boolean>;
   /** The pulled channel settings, while staff have configured them; undefined otherwise. */
@@ -402,9 +403,10 @@ export function createSyncLoop({ store, site, log, now = Date.now, teacherName =
       sync.startSyncing();
       void round().then(schedule);
     },
-    stop() {
+    async stop() {
       stopped = true;
-      if (timer) clearTimeout(timer);
+      clearTimeout(timer);
+      await running;
     },
     round,
     channels: () => channels,

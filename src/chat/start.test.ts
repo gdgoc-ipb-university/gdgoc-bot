@@ -17,6 +17,57 @@ const STAYED = "555555555555555555";
 const LEFT = "666666666666666666";
 const UNSURE = "777777777777777777";
 
+describe("stopping (#302)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("gives up the requests to the site at once, closes the store after them, and keeps what the site hasn't taken", async () => {
+    const storeFile = join(await mkdtemp(join(tmpdir(), "chat-")), "store.db");
+    const before = openStore(storeFile);
+    before.sync.startSyncing();
+    before.sync.setSyncState("imported", "true");
+    before.sync.queueFact({ op: "touch", ref: "ref-1", siteId: null, lastUsedAt: 1 });
+    before.dms.queue({ op: "delete", id: "300000000000000010" }, Date.now());
+    before.close();
+    const pending: { signal: AbortSignal; fail: (cause: unknown) => void }[] = [];
+    vi.stubGlobal("fetch", (_url: string, { signal }: { signal: AbortSignal }) => {
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal.addEventListener("abort", () => reject(signal.reason));
+      pending.push({ signal, fail: reject });
+      return promise;
+    });
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      const lines: string[] = [];
+      const client = Object.assign(new EventEmitter(), { user: { id: IDS.bot, displayName: "Gogo" }, guilds: { cache: new Map() }, isReady: () => true });
+      const chat = await startChat({
+        client: client as unknown as Client,
+        config: { ...CHAT_CONFIG, dms: true, dmInbox: true },
+        guildId: IDS.guild,
+        siteUrl: "https://www.example.com",
+        siteApi: undefined,
+        siteSync: { url: "https://www.example.com", key: "test-key" },
+        model: fakeModel().model,
+        storeFile,
+        log: createLogger({ level: "debug", write: (line) => void lines.push(line) }),
+      });
+      client.emit(Events.ClientReady);
+      await vi.waitFor(() => expect(pending).toHaveLength(2));
+      await chat?.stop();
+      expect(pending.map(({ signal }) => signal.aborted)).toEqual([true, true]);
+      for (const { fail } of pending) fail(new Error("late"));
+      await new Promise(setImmediate);
+      expect(unhandled).not.toHaveBeenCalled();
+      expect(lines.filter((line) => /"level":"(warn|error)"/.test(line))).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+    const after = openStore(storeFile);
+    expect([after.sync.outboxSize(), after.dms.outboxSize()]).toEqual([1, 1]);
+    after.close();
+  });
+});
+
 describe("sweepLeavers (#100)", () => {
   it("deletes the notes of members Discord no longer knows in the server, and keeps the rest when it can't tell", async () => {
     const store = openStore(":memory:");
@@ -194,7 +245,9 @@ describe("the DM inbox (gdgoc-web#929)", () => {
     expect(events.map(({ op, author, text }) => [op, author, text])).toEqual([
       ["message", "person", "Kedua"], ["message", "gogo", "Halo juga!"], ["edit", undefined, "Kedua, diubah"], ["delete", undefined, undefined],
     ]);
-    chat?.stop();
+    // Gogo answers as a reply to their message (gdgoc-web#939).
+    expect(events[1]).toMatchObject({ replyTo: next.message.id });
+    await chat?.stop();
   });
 
   it("sends staff's reply as Gogo and leaves the person's next message to staff, whose text still reaches the site", async () => {
@@ -208,7 +261,7 @@ describe("the DM inbox (gdgoc-web#929)", () => {
     expect([...site.dms.messages.values()]).toMatchObject([{ author: "person", text: "Makasih kak" }]);
     await vi.advanceTimersByTimeAsync(60_000);
     expect((await write("300000000000000020", "Gogo?")).answers).toEqual(["Halo juga!"]);
-    chat?.stop();
+    await chat?.stop();
   });
 
   it.each([{ dms: true }, { dms: false, dmInbox: true }])("tells nobody and sends nothing with %o", async (config) => {
@@ -217,6 +270,6 @@ describe("the DM inbox (gdgoc-web#929)", () => {
     await write("300000000000000010", "Kedua");
     expect(sent).toEqual([]);
     expect(site.calls.some((call) => call.endpoint === "dms")).toBe(false);
-    chat?.stop();
+    await chat?.stop();
   });
 });

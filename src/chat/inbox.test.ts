@@ -1,6 +1,7 @@
-import { DiscordAPIError, MessageFlags, RESTJSONErrorCodes, type Message, type MessageCreateOptions } from "discord.js";
+import { DiscordAPIError, MessageFlags, MessageReferenceType, RESTJSONErrorCodes, type Message, type MessageCreateOptions } from "discord.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLogger } from "../log.ts";
+import { SiteApiError } from "../site/api.ts";
 import { SYNC_MAX_BACKOFF_MS } from "../site/backoff.ts";
 import { fakeGogoSite } from "../site/test-gogo.ts";
 import { openStore, type Store } from "../store/store.ts";
@@ -151,7 +152,7 @@ describe("the outbox", () => {
     // Idle, it only checks for replies.
     await vi.advanceTimersByTimeAsync(DM_INTERVAL_MS);
     expect(site.calls.at(-1)?.body).toEqual({ events: [], results: [] });
-    inbox.stop();
+    await inbox.stop();
   });
 
   it("keeps messages while the site is down, across a restart, and sends each once with the same id", async () => {
@@ -187,7 +188,7 @@ describe("the outbox", () => {
     const calls = round.mock.calls.length;
     await vi.advanceTimersByTimeAsync(SYNC_MAX_BACKOFF_MS);
     expect(round).toHaveBeenCalledTimes(calls + 1);
-    inbox.stop();
+    await inbox.stop();
   });
 
   it("splits a backlog into requests the site takes", async () => {
@@ -198,6 +199,24 @@ describe("the outbox", () => {
     expect(site.dms.messages.size).toBe(60);
     expect(store.dms.outboxSize()).toBe(0);
     for (const { body } of site.calls.slice(before)) expect(Buffer.byteLength(JSON.stringify(body))).toBeLessThan(256 * 1024);
+  });
+
+  it("says which message a reply answers by its id alone, and nothing for a forward (gdgoc-web#939)", async () => {
+    const { dm, site, inbox } = setup();
+    const secret = dm.write("Rahasia sebelum pemberitahuan");
+    await inbox.received(secret);
+    const refer = (content: string, type: MessageReferenceType | undefined, messageId = secret.id) =>
+      Object.assign(dm.write(content), { reference: { channelId: IDS.dm, guildId: undefined, messageId, type } });
+    const reply = refer("Yang ini", MessageReferenceType.Default);
+    await inbox.received(reply);
+    await inbox.received(refer("Tanpa jenis", undefined, reply.id));
+    await inbox.received(refer("Diteruskan", MessageReferenceType.Forward));
+    await inbox.received(dm.write("Biasa"));
+    inbox.answered(reply, dm.id(), "Oke!", reply.id);
+    await inbox.round();
+    const { events } = site.calls.at(-1)?.body as { events: { text: string; replyTo?: string }[] };
+    expect(events.map(({ text, replyTo }) => [text, replyTo])).toEqual([["Yang ini", secret.id], ["Tanpa jenis", reply.id], ["Diteruskan", undefined], ["Biasa", undefined], ["Oke!", reply.id]]);
+    expect(JSON.stringify(site.calls)).not.toContain("ahasia");
   });
 
   it("follows edits and deletes, not a link's preview, and only in a DM that had the notice", async () => {
@@ -302,6 +321,50 @@ describe("a staff reply", () => {
     site.dms.replies.push(reply);
     await inbox.round();
     expect(site.dms.results).toEqual([{ id: reply.id, state: "failed", reason: "gone" }]);
+  });
+});
+
+describe("a stop (#302)", () => {
+  it("waits for the round in flight, keeps what the site hasn't taken, and touches the store no more", async () => {
+    const { dm, site, store, inbox, lines } = await told(setup());
+    await inbox.received(dm.write("Tertahan saat berhenti"));
+    const { promise, reject } = Promise.withResolvers<never>();
+    vi.spyOn(site.site, "dms").mockReturnValueOnce(promise);
+    inbox.start();
+    await vi.advanceTimersByTimeAsync(0);
+    const ended = vi.fn();
+    const stopping = Promise.resolve(inbox.stop()).then(ended);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ended).not.toHaveBeenCalled();
+    reject(new SiteApiError("stopped", "/bot/v1/gogo/dms", "was given up on"));
+    await stopping;
+    expect(store.dms.outboxSize()).toBe(1);
+    store.close();
+    await vi.advanceTimersByTimeAsync(SYNC_MAX_BACKOFF_MS);
+    expect(lines.filter((line) => /"level":"(warn|error)"/.test(line))).toEqual([]);
+  });
+
+  it("lets the reply Discord is taking finish and starts no other, and each arrives once after the restart", async () => {
+    const dm = fakeDm(), store = openStore(":memory:"), site = fakeGogoSite();
+    site.dms.replies.push({ id: "balasan-1", userId: IDS.author, text: "Satu" }, { id: "balasan-2", userId: IDS.author, text: "Dua" });
+    const { inbox } = setup({ dm, store, site });
+    const { promise: taken, resolve: take } = Promise.withResolvers<void>();
+    const { send } = dm.channel;
+    dm.channel.send = async (message) => {
+      await taken;
+      return send(message);
+    };
+    const round = inbox.round();
+    await vi.advanceTimersByTimeAsync(0);
+    const stopping = inbox.stop();
+    take();
+    await Promise.all([stopping, round]);
+    expect(dm.texts()).toEqual(["Satu"]);
+    expect(site.dms.results).toEqual([]);
+    const restarted = setup({ dm, store, site }).inbox;
+    await restarted.round();
+    expect(dm.texts()).toEqual(["Satu", "Dua"]);
+    expect(site.dms.results.map(({ id, state }) => [id, state])).toEqual([["balasan-1", "sent"], ["balasan-2", "sent"]]);
   });
 });
 
