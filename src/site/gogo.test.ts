@@ -30,6 +30,12 @@ describe("the Gogo sync client (#129)", () => {
     expect(JSON.parse(init?.body as string)).toEqual({ changes: [{ op: "touch", id: "k1", lastUsedAt: 5 }] });
   });
 
+  it("says with DMs that it sends the notice before a chat staff start (gdgoc-web#947)", async () => {
+    const { site, fetch } = sync(() => json({ replies: [], takeovers: [], ...STAMP }));
+    await site.dms({ events: [], results: [] });
+    expect(JSON.parse(fetch.mock.calls[0]?.[1].body as string)).toEqual({ events: [], results: [], startsDms: true });
+  });
+
   it("refuses an answer without one result per change", async () => {
     const { site } = sync(() => json({ results: [{ status: "touched", id: "k1" }], ...STAMP }));
     const short = await site.pushFacts([{ op: "touch", id: "k1", lastUsedAt: 5 }, { op: "touch", id: "k2", lastUsedAt: 5 }]).catch((caught: unknown) => caught);

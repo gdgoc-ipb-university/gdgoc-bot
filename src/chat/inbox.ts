@@ -27,6 +27,8 @@ const ROUND_REQUESTS = 20;
 const KEPT_MS = 30 * 24 * 60 * 60_000;
 /** How far the bot's clock may be off Discord's when it looks for a message it may have sent. */
 const CLOCK_MARGIN_MS = 60_000;
+/** How long no new DM is opened after Discord said the bot opens them too fast. */
+export const OPEN_PAUSE_MS = 60_000;
 /** What the site takes of a message, a name, and an attachment's name. */
 const TEXT_LIMIT = 4_000;
 const NAME_LIMIT = 100;
@@ -36,6 +38,10 @@ const TAKEOVERS = "dmTakeovers";
 
 export const noticeText = (siteUrl: string) =>
   `Sebelum lanjut, info singkat: mulai pesanmu berikutnya, moderator GDGoC IPB bisa membaca dan membalas chat ini. Selengkapnya: ${siteUrl}/privasi#dm-gogo`;
+
+/** The same for someone staff write to first (gdgoc-web#947). Aldio's wording. */
+export const staffNoticeText = (siteUrl: string) =>
+  `Halo! Pengurus GDGoC IPB mau menghubungi kamu lewat Gogo. Moderator bisa membaca dan membalas chat ini. Selengkapnya: ${siteUrl}/privasi#dm-gogo`;
 
 /** What the inbox needs of a DM channel. */
 export interface DmChannel {
@@ -101,6 +107,12 @@ export function refusal(error: unknown): DmFailure | undefined {
   return error.status >= 400 && error.status < 500 && error.status !== 401 && error.status !== 429 ? "refused" : undefined;
 }
 
+/** The notice's id, or why it can't be sent; neither while it may still work. */
+interface Told {
+  notice?: string;
+  reason?: DmFailure;
+}
+
 /** Discord's ids grow with time. */
 const later = (id: string, than: string) => BigInt(id) > BigInt(than);
 const snowflakeAt = (ms: number) => String(BigInt(Math.max(0, ms - 1_420_070_400_000)) << 22n);
@@ -124,7 +136,9 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
   const backoff = createBackoff({ name: "dm inbox", interval: DM_INTERVAL_MS, log });
   let takeovers = new Map(JSON.parse(sync.syncState(TAKEOVERS) ?? "[]") as [string, number][]);
   /** The notice being sent to each person, so two messages at once get one. */
-  const noticing = new Map<string, Promise<string | undefined>>();
+  const noticing = new Map<string, Promise<Told>>();
+  /** No new DM is opened before then. */
+  let openAfter = 0;
   let reactedAt = 0;
   let timer: NodeJS.Timeout | undefined;
   let due = Infinity;
@@ -134,9 +148,10 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
   /**
    * Sends one message once. "sending" is in the store before Discord is asked. When it's still there afterwards, the bot
    * crashed or lost the answer, so it looks for the message in the DM before it sends again. The nonce covers the few
-   * minutes in which Discord checks it, when a message may not be in the history yet. Throws what is worth another try.
+   * minutes in which Discord checks it, when a message may not be in the history yet. `or` is another text it may have
+   * gone out with. Throws what is worth another try.
    */
-  async function sendOnce(channel: DmChannel, key: string, content: string): Promise<{ messageId: string } | { reason: DmFailure }> {
+  async function sendOnce(channel: DmChannel, key: string, content: string, or?: string): Promise<{ messageId: string } | { reason: DmFailure }> {
     const nonce = nonceOf(key);
     const known = dms.sendOf(key);
     if (known?.state === "sent") return { messageId: known.messageId };
@@ -147,7 +162,7 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
     };
     if (known) {
       const since = await channel.messages.fetch({ after: snowflakeAt(known.startedAt - CLOCK_MARGIN_MS), limit: 100 });
-      const found = [...since.values()].find((each) => each.author.bot && (each.nonce === nonce || each.content === content) && !dms.claimed(each.id));
+      const found = [...since.values()].find((each) => each.author.bot && (each.nonce === nonce || each.content === content || each.content === or) && !dms.claimed(each.id));
       if (found) return finish({ messageId: found.id });
     } else dms.startSend(key, now());
     try {
@@ -160,33 +175,38 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
     }
   }
 
-  /** Tells someone, once, that moderators can read this DM; the notice's id, or undefined while it couldn't be sent. */
-  async function notify(message: Message): Promise<string | undefined> {
-    const userId = message.author.id, key = NOTICE_KEY + userId;
+  /** Tells someone, once, that moderators can read this DM, in the words for who writes first. */
+  async function notify(userId: string, channel: DmChannel, by: "person" | "staff"): Promise<Told> {
+    const key = NOTICE_KEY + userId, texts = [noticeText(siteUrl), staffNoticeText(siteUrl)] as const;
     try {
-      const outcome = await sendOnce(message.channel as unknown as DmChannel, key, noticeText(siteUrl));
+      const outcome = await sendOnce(channel, key, texts[by === "staff" ? 1 : 0], texts[by === "staff" ? 0 : 1]);
       if ("reason" in outcome) {
-        // Nothing is stored without it; their next message tries again.
+        // Nothing is stored without it; their next message, or staff's, tries again.
         dms.dropSend(key);
         log.warn("dm inbox could not send its notice", { reason: outcome.reason });
-        return undefined;
+        return outcome;
       }
-      dms.setNotice(userId, message.channelId, outcome.messageId);
+      dms.setNotice(userId, channel.id, outcome.messageId);
       log.info("dm inbox sent its notice");
-      return outcome.messageId;
+      return { notice: outcome.messageId };
     } catch (error) {
+      slowDown(error);
       log.warn("dm inbox could not send its notice", { error });
-      return undefined;
+      return {};
     }
   }
 
-  function noticeFor(message: Message): Promise<string | undefined> {
-    const { id } = message.author;
-    const known = dms.notice(id);
-    if (known) return Promise.resolve(known);
-    const sending = noticing.get(id) ?? notify(message).finally(() => noticing.delete(id));
-    noticing.set(id, sending);
+  /** The notice someone had, sent now if they never did. Whoever writes first, it goes out once. */
+  function noticeFor(userId: string, channel: DmChannel, by: "person" | "staff"): Promise<Told> {
+    const notice = dms.notice(userId);
+    if (notice) return Promise.resolve({ notice });
+    const sending = noticing.get(userId) ?? notify(userId, channel, by).finally(() => noticing.delete(userId));
+    noticing.set(userId, sending);
     return sending;
+  }
+
+  function slowDown(error: unknown): void {
+    if (error instanceof DiscordAPIError && error.code === RESTJSONErrorCodes.OpeningDirectMessagesTooFast) openAfter = now() + OPEN_PAUSE_MS;
   }
 
   function queue(event: Parameters<typeof dms.queue>[0]): void {
@@ -220,11 +240,22 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
     }
   }
 
-  /** Sends a staff reply; false when it has to wait, and is handed out again next round. */
+  /**
+   * Sends a staff reply; false when it has to wait, and is handed out again next round. Someone staff write to first gets
+   * the notice before it, and without the notice the reply doesn't go out either.
+   */
   async function deliver(id: string, userId: string, text: string): Promise<boolean> {
+    if (!dms.notice(userId) && now() < openAfter) return false;
     try {
       const channel = await open(userId);
       if (stopped) return false;
+      const { notice, reason } = await noticeFor(userId, channel, "staff");
+      if (reason) {
+        dms.finishSend(id, { reason }, now());
+        log.info("dm inbox sent a staff reply", { failed: reason });
+        return true;
+      }
+      if (!notice || stopped) return false;
       const outcome = await sendOnce(channel, id, text);
       log.info("dm inbox sent a staff reply", "reason" in outcome ? { failed: outcome.reason } : {});
       return true;
@@ -236,6 +267,7 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
         log.info("dm inbox sent a staff reply", { failed: reason });
         return true;
       }
+      slowDown(error);
       log.warn("dm inbox could not send a staff reply yet", { error });
       return false;
     }
@@ -294,7 +326,7 @@ export function createInbox({ store, site, log, siteUrl, open, now = Date.now }:
     async received(message) {
       if (message.author.bot || message.system) return;
       try {
-        const notice = await noticeFor(message);
+        const { notice } = await noticeFor(message.author.id, message.channel as unknown as DmChannel, "person");
         if (!notice || !later(message.id, notice)) return;
         queue({ op: "message", id: message.id, author: "person", user: userOf(message), text: message.content.slice(0, TEXT_LIMIT), attachments: attachmentsOf(message), replyTo: repliedTo(message) });
       } catch (error) {
