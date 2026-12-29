@@ -102,4 +102,4 @@ A hotfix is a normal pull request to `main` followed by a release. Never push to
 - The chapter's secrets live only on the host, in `~/credentials/gdgoc-bot/` of the account that runs the bot, outside the checkout ([`docs/DEPLOY.md`](DEPLOY.md)). Your own test application's secrets stay in your local `.env`.
 - The bot never logs what members write: no message text in logs, errors or evidence.
 - Never commit real member data: exports, screenshots with names, Discord ids. Tests and fixtures use made-up people.
-- If a secret is committed, pushed or pasted, rotate it first, then remove it. Rewriting history does not undo the exposure. The bot token is shared with gdgoc-web, so after resetting it in the Discord developer portal, set the new one on both of its Convex deployments as well as on the VM.
+- If a secret is committed, pushed or pasted, rotate it first, then remove it. Rewriting history does not undo the exposure. The bot token is shared with gdgoc-web, so after resetting it in the Discord developer portal, set the new one on production's and staging's gdgoc-api as well as on the VM.

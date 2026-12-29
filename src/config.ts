@@ -251,7 +251,7 @@ export function isThinkingLevel(value: string): value is ThinkingLevel {
 }
 
 export interface SiteApiConfig {
-  /** The Convex deployment's `.convex.site` origin, without a trailing slash. */
+  /** gdgoc-api's origin, without a trailing slash. */
   url: string;
   /** Sent as `Authorization: Bearer <key>`; the deployment's `BOT_READ_KEY`. */
   key: string;
