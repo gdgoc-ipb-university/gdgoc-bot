@@ -33,3 +33,10 @@ Competition Support Hub: mencarikan mentor untuk member GDGoC IPB yang bersiap i
 - Cara mengajukan: masuk ke dashboard member dan buka form pengajuan Tech Support di https://www.gdgocipb.com/dashboard/tech-support, lalu ceritakan info lomba, progres ide atau proyek, dan bagian yang ingin dibahas. Belum member? Lihat https://www.gdgocipb.com/bergabung
 - Permintaan dibalas paling lama 3 hari kerja. Mentor dicari sesuai kebutuhan dan ketersediaan, dari mentor di halaman Tech Support maupun jaringan alumni, praktisi, dan komunitas partner. Cakupan pendampingan disepakati di konsultasi pertama.
 - Bentuk dukungan: mencari rekan tim, ideasi, konsultasi teknis, review UI/UX, umpan balik proposal, review pitch deck, mock judging, dan latihan presentasi.
+
+## Tantangan Gogo
+Sumber: https://www.gdgocipb.com/dashboard/tugas
+
+Teka-teki kecil dari Gogo yang bisa dimainkan siapa pun di browser, tanpa perlu bisa coding. Semua tantangan ada di https://challenge.gdgocipb.com. Member mengirim flag yang ditemukan di tugasnya di dashboard untuk mendapat poin.
+- Kapsul Waktu Gogo (https://challenge.gdgocipb.com/kapsul): tantangan Tahun Baru 2027, dibuka sampai 8 Januari 2027 pukul 21.00 WIB. Kirim flagnya di https://www.gdgocipb.com/dashboard/tugas/kapsul-waktu-gogo.
+- Poin Kapsul Waktu Gogo mulai dari 100, turun 1 setiap ada yang memecahkan, paling rendah 50. Membuka tutorial di halaman tugas sebelum memecahkannya mengurangi 20 poin dan menghilangkan kesempatan first blood.

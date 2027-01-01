@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EXAMPLE, SERVER_TIME } from "../site/test-examples.ts";
-import type { Knowledge } from "./knowledge.ts";
+import { readKnowledge, type Knowledge } from "./knowledge.ts";
 import { ANSWER_LIMIT, INCOMPLETE_CODE, WITHHELD, allowedLinks, citedKey, cleanAnswer, isAllowed, withoutCallMarkup } from "./reply.ts";
 
 const KNOWLEDGE: Knowledge = {
@@ -32,6 +32,28 @@ describe("allowedLinks", () => {
     const allowed = allowedLinks("https://www.example.com", KNOWLEDGE, undefined);
     expect(isAllowed("https://events.example.org/final", allowed)).toBe(false);
     expect(isAllowed("https://www.example.com/program", allowed)).toBe(true);
+  });
+});
+
+describe("the challenge links in the repository's knowledge", async () => {
+  const allowed = allowedLinks("https://www.gdgocipb.com", await readKnowledge(), undefined);
+
+  it.each(["https://challenge.gdgocipb.com", "https://challenge.gdgocipb.com/kapsul"])("keeps %s", (link) => {
+    for (const answer of [`Main di ${link} ya`, `Main di ${link}/ ya`, `Main di ${link}.`, `Main di ${link}/.`, `Main di [sini](${link}).`, `Main di [sini](${link}/).`]) {
+      expect(cleanAnswer(answer, allowed)).toBe(answer);
+    }
+  });
+
+  it.each([
+    "https://challenge.gdgocipb.com/lain",
+    "https://challenge.gdgocipb.com/kapsul/lain",
+    "https://challenge.gdgocipb.com?x=1",
+    "https://challenge.gdgocipb.com/?x=1",
+    "https://challenge.gdgocipb.com/kapsul?x=1",
+    "https://challenge.gdgocipb.com/kapsul/?x=1",
+  ])("removes %s", (link) => {
+    expect(cleanAnswer(`Main di ${link} ya`, allowed)).toBe("Main di ya");
+    expect(cleanAnswer(`Main di [sini](${link}).`, allowed)).toBe("Main di sini.");
   });
 });
 
