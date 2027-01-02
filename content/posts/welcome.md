@@ -27,6 +27,6 @@ Kenali Catalyst, Tech League, Tech Support, dan program lainnya di [gdgocipb.com
 
 🌐 Website: [gdgocipb.com](https://www.gdgocipb.com)
 📸 Instagram: [@gdgoc.ipb](https://www.instagram.com/gdgoc.ipb/)
-🔗 Ajak temanmu ke sini: https://discord.gg/afBAmDXHd3
+🔗 Ajak temanmu ke sini: https://discord.gg/a3K5Yj8aKz
 
 Selamat bergabung, semoga betah! 🚀

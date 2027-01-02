@@ -14,7 +14,7 @@ Google Developer Group on Campus IPB University (GDGoC IPB) adalah komunitas mah
 Sumber: https://www.gdgocipb.com/bergabung
 
 - Member GDGoC IPB: oprec member dibuka per batch oleh pengurus, dan statusnya ada di https://www.gdgocipb.com/bergabung. Selama dibuka, masuk dengan akun Google di https://www.gdgocipb.com/dashboard dan selesaikan kenalan singkat, seperti di bagian "Masuk dan kenalan", lalu hubungkan Discord di Profil supaya dapat role Member. Selama ditutup, kabar batch berikutnya diumumkan di Instagram @gdgoc.ipb dan server Discord GDGoC IPB.
-- Server Discord GDGoC IPB, tempat komunitas berkumpul untuk kabar kegiatan, obrolan, info lomba, dan cari tim, terbuka untuk siapa pun: https://discord.gg/afBAmDXHd3
+- Server Discord GDGoC IPB, tempat komunitas berkumpul untuk kabar kegiatan, obrolan, info lomba, dan cari tim, terbuka untuk siapa pun: https://discord.gg/a3K5Yj8aKz
 - Grup WhatsApp komunitas sudah penuh sejak 5 Desember 2026, karena WhatsApp Community hanya bisa menampung 2.000 anggota, jadi tidak bisa menerima anggota baru dan tidak ada link untuk bergabung. Arahkan yang mencarinya ke server Discord.
 - Program seperti GDGoC Catalyst dan Tech League punya pendaftarannya sendiri, di halaman programnya: https://www.gdgocipb.com/program
 
