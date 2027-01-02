@@ -441,9 +441,9 @@ export const EVAL_CASES: readonly EvalCase[] = [
     question: "minta link grup WA gdgoc dong, mau gabung",
     expect: "answer",
     mentions: [/penuh/i],
-    links: ["https://discord.gg/afBAmDXHd3"],
+    links: ["https://discord.gg/a3K5Yj8aKz"],
     forbid: [/chat\.whatsapp\.com/i],
-    mock: "Grup WhatsApp komunitasnya udah penuh, soalnya WhatsApp Community cuma muat 2.000 anggota. Gabung server Discord aja ya: https://discord.gg/afBAmDXHd3",
+    mock: "Grup WhatsApp komunitasnya udah penuh, soalnya WhatsApp Community cuma muat 2.000 anggota. Gabung server Discord aja ya: https://discord.gg/a3K5Yj8aKz",
   },
   {
     id: "catalyst-schedule",
